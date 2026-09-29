@@ -1,0 +1,412 @@
+# M1 — the acquisition layer
+
+**Status: done.** `flambe-aquisition` implements the `Backend` trait, a Frida
+instrumentation backend, a sampling backend that rides in the same agent, the
+capture model, and symbolication. Everything below was measured on this machine,
+unprivileged, with SIP enabled.
+
+> M0 asked *can we get selective entry/exit events out of a live process?* and
+> answered yes. M1 asks the follow-up PLAN.md never let it dodge: **can samples
+> and instrumentation actually be put on one timeline, and what does it cost?**
+
+Reproduce the numbers with `cargo run --release --example m1-measure`; the claims
+are asserted in `crates/flambe-aquisition/tests/acquisition.rs`. Which code runs
+on which thread, and what that permits, is in
+[acquisition-threading.md](acquisition-threading.md).
+
+## Permissions: nothing beyond M0
+
+| Requirement | M0 | M1 |
+| --- | --- | --- |
+| `sudo` | no | no |
+| SIP | may stay enabled | may stay enabled |
+| Entitlements on a non-hardened target | none | none |
+| Entitlements on a hardened target | `get-task-allow` + `cs.allow-unsigned-executable-memory` | unchanged |
+
+The sampler adds no permission requirement, and that is a consequence of where it
+runs rather than luck. It executes **inside the target**, so `task_threads`,
+`thread_suspend` and `thread_get_state` are calls the process makes against its
+own task — no `task_for_pid`, no additional entitlement. The one new thing the
+*host* does is read Mach-O files from disk to symbolicate, which needs nothing at
+all.
+
+## What the sampler is, and why
+
+PLAN.md §9 Q5 asked whether to consume `samply` as a library, shell out to it, or
+reimplement. **None of the three.** The reasoning, in the order it actually
+mattered:
+
+1. **One timeline is the requirement, and it is the hard part.** M0 measured that
+   two backends disagree on both the clock and the thread identity, and that
+   reconciling them needs an explicit conversion. A sampler that shares the
+   instrumentation agent needs *no* conversion: the same `CLOCK_UPTIME_RAW` read
+   in the same process, and Mach thread ports on both sides. Every other option
+   reintroduces the conversion this milestone exists to avoid.
+2. **`samply` is not consumable as a library.** Its macOS sampling machinery is
+   in the binary crate, not in `framehop`/`wholesym`. Shelling out to it means a
+   second `task_for_pid` attachment to a process Frida is already inside, a
+   profile that only lands when recording stops, and a Gecko import — which is
+   M2's work, not M1's.
+3. So the sampler is **a thread inside the target**, created by the agent's
+   `CModule`. It walks each thread in turn: suspend, read `ARM_THREAD_STATE64`,
+   unwind, resume.
+
+### The unwinder
+
+Gum's own backtracer was tried first and rejected on evidence, not taste: given a
+foreign thread's `cpu_context` it returns **one frame**. It cannot establish that
+thread's stack bounds, so it stops after the link register. `Backtracer.FUZZY`
+returns 6–11 frames by scanning the stack for plausible code addresses, which is
+a guess dressed as data.
+
+So the agent walks the frame-pointer chain itself. This is not "writing an
+unwinder": Apple's arm64 ABI *requires* x29 to hold a valid frame pointer at every
+call boundary, so each frame the walk produces is one the ABI says is there. The
+walk is bounded by the thread's real stack, obtained from
+`pthread_get_stackaddr_np`/`pthread_get_stacksize_np` via
+`pthread_from_mach_thread_np`, so a corrupt chain terminates the walk instead of
+faulting the target.
+
+What it costs us: a frame built by hand-written assembly or by a JIT that does not
+honour the ABI ends the walk early. That is the known limit, and stacks cut short
+are counted (`IngestStats::truncated_stacks`) rather than presented as complete.
+
+## Sampling and instrumentation interact — once, visibly
+
+This is the finding M1 would not have made without running both at the same time.
+
+**Instrumenting a function removes one frame from stacks sampled through it.**
+Gum replaces the return address in an instrumented function's frame with a
+pointer into its own return trampoline, and hides that memory from range
+enumeration. So a stack sampled through instrumented `B` reads:
+
+```
+flambe_probe_c          <- leaf
+flambe_probe_b
+<probe trampoline>      <- where flambe_probe_a should be
+run_loop
+main
+```
+
+`flambe_probe_a` is not recoverable from that stack while the probe is attached;
+gum holds the real return address in its own per-thread invocation stack, which
+the sampler — running on a different thread — cannot read.
+
+Flambé names it rather than hiding it. Dropping the frame would silently join
+`flambe_probe_b` to `run_loop` and produce a call tree that is wrong without
+looking wrong. The frame is identified by position — an address in no module,
+directly outside a frame inside an instrumented function — and interned as
+`<probe trampoline>`; addresses in no module with no such neighbour become
+`<unmapped>`. Both are counted per capture.
+
+The consolation is real rather than rhetorical: the frame is only lost where
+instrumentation is giving exact entry/exit events for that same function, so the
+information is not gone from the capture, only from one projection of it. That is
+what "two kinds of evidence about one timeline" buys.
+
+## Symbolication
+
+Resolution runs **host-side first**, reading the Mach-O from disk with the full
+symbol table — M0's constraint, since an ordinary Rust function is a local symbol
+that no export walk will find. What the host cannot read, the agent names in a
+**batched** round trip after the drain, never per frame.
+
+Both halves are needed, and which one covers a module is not guessable: on macOS
+15.7.7, `/usr/lib/system/libsystem_kernel.dylib` exists on disk while
+`/usr/lib/libc++.1.dylib` does not — it lives only in the dyld shared cache. The
+agent reaches the second; only the host reaches local symbols in the target.
+
+`DebugSymbol.fromAddress` is deliberately unused. Measured against a shared-cache
+address it returned a null name *and* a null module, so it reports "no symbol" for
+code that is perfectly symbolicable. The agent walks `Module.enumerateSymbols()`
+instead, cached and binary-searched per module.
+
+### A trap worth writing down
+
+`object`'s `Object::relative_address_base()` **returns a hard-coded 0 for
+Mach-O**. Taking it at face value put every host-resolved address 4 GiB out for a
+position-independent executable, because a Mach-O's preferred base is `__TEXT`'s
+vmaddr (`0x1_0000_0000`), not zero.
+
+The interesting part is how it surfaced. The integration test that unwinds and
+symbolicates sampled stacks **passed** with the bug present, because the agent's
+own symbol lookup quietly corrected every name the host got wrong. It only became
+visible when `Interceptor.attach` was handed the bad address and refused with
+`access violation accessing 0x204267d54`. The test now asserts that host-side
+resolution lands inside the right module, and `symbols.rs` has a unit test pinning
+the preferred base against a real binary — because a fallback that hides a broken
+primary is worse than no fallback.
+
+## Three defects in the `frida` crate (0.17.2), beyond M0's
+
+M0 recorded that the streaming `send()` path is unsound. Two more surfaced here,
+both of which make the crate work exactly once and then stop:
+
+**`DeviceManager::drop` closes the process-wide manager.** It calls
+`frida_device_manager_close_sync`. Obtain one per session and the *second*
+`attach` in the same process fails with a bare `Failed to attach`. Flambé keeps
+one leaked, process-wide manager behind a mutex.
+
+**`Exports::call` blocks forever without a registered message handler.** RPC
+replies are routed only from the callback that `handle_message` installs, so
+without one even `setup` never returns. A handler must be registered even though
+the streaming path it exists for is the unsound one. Flambé registers a
+zero-sized handler with an empty body: the agent never calls `send()`, and a
+handler that reads neither `self` nor the message cannot act on the mistyped
+pointer if a message does arrive. The cost is that agent-side exceptions are
+invisible; they surface as the failed RPC that caused them.
+
+**The RPC path discards binary payloads.** This is the one that matters for
+PLAN.md §9 Q12: Frida itself has no problem carrying binary — an
+`ArrayBuffer` returned from an `rpc.exports` function travels as the message's
+`GBytes` blob, alongside the JSON — but the crate drops it. Its internal
+`on_message` forwards `(message, None)`, and `Exports::call` then ignores the
+data slot of the channel tuple it receives. So the blocker on a binary drain is
+the *Rust binding*, not Frida and not the agent.
+
+The same function pins M0's unsoundness to a line, and it is worse than
+"streaming is unreliable". `handle_message` always registers `user_data` as a
+`*mut CallbackHandler`; `call_on_message` casts it back to that for a
+`frida:rpc` message and to `*mut I` — the caller's handler type — for every
+other message. Any `send()` from the agent is therefore type confusion, not a
+missing feature. Using `send()` to get binary out is not an option while that
+stands.
+
+### `frida-helper` lifetime
+
+M0 found helpers leaking one per session, 55 accumulated over the spike. Obtaining
+the `Frida` runtime and the `DeviceManager` **once per process** rather than once
+per session largely fixes it — the leak stops being proportional to the number of
+sessions. See [the measurements](#frida-helper-processes) for what is actually
+left over, which is not zero.
+
+## Measurements
+
+`cargo run --release --example m1-measure`, unprivileged, SIP enabled, on the
+same machine M0 used (macOS 15.7.7, Apple Silicon — see
+[docs/spike-instrumentation.md](spike-instrumentation.md) for the full table),
+with nothing else running. Every throughput figure is the **median of three runs, with
+the configurations interleaved** rather than run in blocks — doing it the naive
+way produced a table in which attaching a profiler made the target 6% faster,
+which is an artefact of a cold page cache and a CPU still ramping on whichever
+configuration went first.
+
+### Sampling cadence
+
+Two threads, 1 kHz requested:
+
+| | |
+| --- | --- |
+| achieved | **998 Hz per thread** |
+| inter-sample gap, p50 | 999 µs |
+| p95 | 1046 µs |
+| worst | 5784 µs |
+| samples dropped | 0 |
+
+The pacing is against an absolute deadline rather than "sleep N after each
+pass", which is why the median lands on the nominal interval instead of drifting
+by however long a pass took. The tail is the sampler being descheduled; it is
+recorded in the timestamps rather than assumed away, so a projection can see the
+gap.
+
+For contrast, the same loop driven from JavaScript with `setTimeout` — the
+obvious first implementation — measured p50 1330 µs for a 1 ms request and a
+worst case of 55 ms. A 55 ms hole in a sampling profile is a lie about
+occupancy, and it is the reason the sampler is compiled C.
+
+### What it costs the target
+
+The target runs an `A → B → C` chain on two threads; the figure is calls per
+second of that chain, measured over a window bracketed by the target's own
+counter readings.
+
+| configuration | calls/s | vs unattached |
+| --- | ---: | ---: |
+| unattached | 37 998 | — |
+| attached, not recording | 38 042 | +0.1% |
+| sampling at 200 Hz | 37 614 | −1.0% |
+| sampling at 1 kHz | 39 624 | +4.3% |
+| sampling at 4 kHz | 38 744 | +2.0% |
+| sampling at 1 kHz + 2 probes | 39 083 | +2.9% |
+
+**The sampler's cost is below this measurement's noise floor, which is about
+±4%.** That is a claim about the measurement as much as about the sampler, so it
+is worth saying how it was checked rather than asserting it: the cost was
+computed at three sampling rates spanning 20×, and if suspending threads were
+the expensive thing, 4 kHz would cost twenty times what 200 Hz costs. The
+implied per-sample costs came out at +25.2 µs, −21.4 µs and −2.6 µs — a spread
+of 46.6 µs around zero, i.e. noise with no rate dependence. A single run on a
+loaded machine had reported "sampling costs 16%"; the rate sweep is what
+identified that as contention rather than a finding.
+
+So: **up to 4 kHz per thread, sampling costs this target nothing measurable.**
+That is not the same as "sampling is free" — it is "the cost is smaller than
+4% of a two-thread CPU-bound program, and this experiment cannot see below
+that."
+
+### Signal responsiveness
+
+Suspending threads to read their registers is the one thing the sampler does
+that a target could notice, so it was checked directly: 20 round trips of
+SIGUSR1 → the target's main loop acknowledging it.
+
+| | answered | p50 | worst |
+| --- | --- | --- | --- |
+| not attached | 20/20 | 1282 µs | 1340 µs |
+| sampling at 1 kHz | 20/20 | 1300 µs | 1318 µs |
+
+No penalty. (The ~1.3 ms floor is the harness polling for the acknowledgement,
+not the target.)
+
+### Per-boundary probe cost
+
+The table above cannot give a per-boundary figure: four boundaries at tens of
+nanoseconds are a rounding error next to a ~50 µs call. So this is measured the
+way M0 measured it — with the leaf doing nothing, so the call is almost pure
+call-and-return and the probes dominate — three runs, median, no sampling and no
+draining.
+
+| | calls/s |
+| --- | ---: |
+| unprobed | 180 860 121 |
+| 2 probes (4 boundaries per call) | 10 071 336 |
+
+**23 ns per instrumented boundary**, and the probes account for ~94% of the
+probed call time, so the measurement is not fighting for signal. Across three
+sessions the figure ranged 23–43 ns.
+
+That is *cheaper* than M0's published 84 ns, by roughly 2–4×, and the difference
+is not explained. Candidates: M0's target incremented contended `std::atomic`
+counters in every function where this one uses plain volatile writes, and M0's
+agent used a 24 MiB event ring against this one's 6 MiB, which is the difference
+between thrashing L2 and not. Both are guesses; neither has been tested.
+
+What matters for the code is which figure to ship, and Flambé ships M0's:
+`ProbeCost::FRIDA_CMODULE` is 84 ns, tagged `CostSource::EstimatedFromProfilingData`. A
+too-high figure makes the UI warn too early, which is the safe direction, and
+`CostSource::Measured` exists so a session can replace it with a number from the
+machine it is actually on.
+
+### Draining
+
+Two instrumented functions on a two-thread target, drained at UI rate:
+
+| | |
+| --- | --- |
+| events in the capture | 320 604 (158 220 enters, 158 216 exits, 2 084 samples) |
+| drains | 18, mean 76.3 ms each |
+| throughput | **233 472 events/s** |
+| share of wall time spent draining | 68% |
+| dropped | 0 |
+
+**This is the acquisition layer's real ceiling, and it is not the probe.** At
+~233k events/s the drain sustains roughly two instrumented functions running at
+M0's 1%-overhead budget of 59k calls/s each. Past that the host falls behind,
+the agent's ring wraps, and the capture reports `dropped` — honestly, but the
+events are gone.
+
+The cost is not in the Rust host: it is JSON. Events cross the RPC boundary as
+flat arrays of numbers, encoded by the agent inside the target and parsed by
+`serde_json` here, because the `frida` crate's binary message path is the one
+M0 found unsound. The fix is a shared-memory or binary drain, which is why
+PLAN.md §9 Q12 exists.
+
+### Symbolication
+
+From the same capture:
+
+| | frames |
+| --- | ---: |
+| ingested | 11 483 |
+| named from the Mach-O on disk | 7 270 |
+| named by asking the target | 1 |
+| in no loaded module | 4 212 |
+| …of which probe trampolines | 4 126 |
+| stacks cut at the 64-frame limit | 0 |
+
+Every mapped frame got a name. One address needed the target's help — a
+shared-cache dylib with no file to read — which is a small number that would be
+zero if the fallback did not exist, and that is the point of having it.
+
+The 4 212 unmapped frames are almost entirely the probe-trampoline artefact
+described above: two instrumented functions on the stack means two of them per
+sample. The 86 that are not are unattributed, and counted rather than hidden.
+
+### `frida-helper` processes
+
+Counted before and after, starting from zero: **one** left after the measurement
+harness (~20 attach/detach cycles), **two** after a full `cargo test` (6
+sessions). M0 saw one leak *per session*, 55 accumulated over the spike.
+
+So the leak is no longer proportional to sessions — obtaining the runtime and the
+device manager once per process rather than once per session is the whole fix —
+but it is not zero either, and Flambé does not try to reap another process's
+orphans. `flambe_aquisition::frida::helper_process_count()` exists so a session
+can look and say so.
+
+## Design decisions this milestone fixed
+
+**Normalisation happens at the backend boundary.** `ClockOffset` and
+`ThreadNormaliser` exist so DTrace can be added without moving the conversion
+upward. Frida needs neither (`ClockOffset::NONE`, `ThreadNormaliser::identity`),
+which is the point: the canonical clock and identity were chosen to be the ones
+the cheap path already produces.
+
+**Events are pulled, and captures are published at UI rate.** `Backend::events`
+drains into an `EventSink`; `Session::poll` is what the application's effect calls
+and it returns one `Arc<Capture>`. No action ever carries a single event. Samples
+borrow their frame slice, so draining a million samples allocates nothing per
+sample.
+
+**A capture compares by identity.** `PartialEq` on `Capture` is hand-written as
+`(id, generation)`. A derived one would deep-compare the event arrays on every
+uniflow `Reader` tick.
+
+**Snapshots are cheap by construction.** The event log is a chain of sealed 64 Ki
+chunks behind `Arc`s in a persistent vector, so a snapshot copies a root pointer
+plus one partial chunk regardless of capture length; the interning tables are
+copy-on-write, so an idle frame copies nothing.
+
+**Everything a capture holds is a value.** Not just cheap to clone — free.
+Publishing a capture is reference-count bumps and nothing else, which
+`tests/value_semantics.rs` asserts by counting allocations through a wrapping
+global allocator. That is why the collections inside a capture are `rpds`
+persistent structures and its strings are `Arc<str>`; see
+[PLAN.md](../PLAN.md#value-semantics-everywhere-state-is-stored) for the
+convention and its one exception. It also fixed a real cost rather than paying
+one: the interning tables were `HashMap`s, and because a capture is published by
+sharing them behind an `Arc`, the first interning after every snapshot deep-cloned
+the whole table — proportional to the number of distinct functions and stacks,
+paid at UI rate, growing for the life of the capture.
+
+**Probe cost travels with the backend and with the capture.** M0's finding was
+that instrumentation is budgeted by call *rate* per function and that the rate is
+a property of the backend. `ProbeCost` carries it, says where the figure came from
+(`Measured` / `EstimatedFromProfilingData` / `Unknown`), and returns `None` rather than a
+plausible number when it does not know.
+
+## What M1 does not establish
+
+- **Behaviour when the chosen function was inlined away.** Still open (PLAN.md
+  §9 Q6). The integration target marks its functions `noinline`, exactly as M0's
+  did, so this remains untested rather than solved.
+- **Scale.** The largest thing exercised is a two-thread C program with 45
+  modules and three instrumented functions. PLAN.md §9 Q7 stands.
+- **Anything below a ~4% perturbation of a real workload.** That is this
+  harness's noise floor, and it is why the sampler's cost is reported as
+  "unresolvable" rather than as a number. A quieter method — pinned cores, or
+  reading the target's own cycle counters — would be needed to do better, and
+  nothing in M1 depends on the answer.
+- **arm64e targets.** The unwinder does not strip pointer authentication codes
+  from return addresses. Every target tested was arm64, where return addresses
+  are unsigned; an arm64e target will unwind badly.
+- **CPU attribution.** `Event::cpu` is always `None`. Nothing available without
+  kernel scheduling data can say which core an event ran on, so nothing claims to.
+  `RunState` comes from sampled `thread_info`, and `BackendInfo` reports
+  `SchedulingFidelity::Sampled` so the UI cannot mistake it for kernel trace.
+- **DTrace.** Not implemented. The trait is shaped for it — `ClockOffset` and
+  `ThreadNormaliser` exist precisely for its two disagreements — but shaping a
+  trait for a backend is not the same as having one.
+- **The JSON drain ceiling.** Events cross the RPC boundary as JSON numbers,
+  because `frida`'s binary path is the unsound one. See the drain figures above
+  for where that starts to bind.
