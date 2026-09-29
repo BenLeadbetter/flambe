@@ -20,7 +20,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use flambe_aquisition::{
-    Capture, EventKind, FunctionSpec, ProbeId, Session, capture::function_stats,
+    Capture, EventKind, FunctionSpec, ProbeId, Session, Window, capture::function_stats,
 };
 
 use support::Target;
@@ -120,7 +120,7 @@ fn the_m0_criterion_holds_through_the_backend_trait() {
     assert!(problems.is_empty(), "nesting violations: {problems:#?}");
 
     // 3. Complete calls actually happened, on more than one thread.
-    let stats = function_stats(&capture);
+    let stats = function_stats(&capture, &Window::all());
     let by_name: BTreeMap<&str, _> = stats
         .iter()
         .map(|(f, s)| (capture.function_name(*f), *s))

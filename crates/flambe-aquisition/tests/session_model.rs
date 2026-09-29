@@ -1,175 +1,18 @@
 //! The session's ingest path, driven by a scripted backend.
 //!
-//! The point of putting the `Backend` trait where it is, is that everything
-//! above it can be tested without a live process — no Frida, no `task_for_pid`,
-//! no target to build. These tests are the demonstration that the boundary is
-//! real: address resolution, interning, placeholder frames, the probe-to-
-//! function mapping and the drop accounting are all checked here against a
-//! backend that is thirty lines of scripted data.
+//! Address resolution, interning, placeholder frames, the probe-to-function
+//! mapping and the drop accounting, all checked against
+//! [`support::fake_backend`] rather than a live process — the demonstration
+//! that the `Backend` boundary is real.
 
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use flambe_aquisition::backend::{
-    Backend, BackendInfo, Capabilities, DrainReport, EventSink, FunctionSpec, InstrumentedFunction,
-    ProbeId, RawEvent, Result, SchedulingFidelity,
-};
-use flambe_aquisition::{
-    EventKind, Module, ModuleMap, ProbeCost, ResolvedFrame, RunState, Session, ThreadId,
-    ThreadIdSpace, capture::function_stats,
-};
+use flambe_aquisition::backend::{Backend, FunctionSpec, ProbeId};
+use flambe_aquisition::{EventKind, ProbeCost, Window, capture::function_stats};
 
-/// Base of the fake target's only module.
-const BASE: u64 = 0x1_0000_0000;
-/// An address in no module at all — a corrupt unwind, or Frida's hidden
-/// trampoline memory.
-const UNMAPPED: u64 = 0x9_9999_0000;
+mod support;
 
-#[derive(Debug, Clone)]
-enum Scripted {
-    Enter(u32, u32, u64),
-    Exit(u32, u32, u64),
-    Sample {
-        thread: u32,
-        timestamp: u64,
-        frames: Vec<u64>,
-    },
-}
-
-struct FakeBackend {
-    info: BackendInfo,
-    script: Arc<Mutex<Vec<Scripted>>>,
-    probes: Vec<InstrumentedFunction>,
-    next_probe: u32,
-    dropped: u64,
-    started: bool,
-    stopped: bool,
-}
-
-impl FakeBackend {
-    fn new(script: Vec<Scripted>, dropped: u64) -> FakeBackend {
-        FakeBackend {
-            info: BackendInfo {
-                name: "fake".into(),
-                engine_version: None,
-                capabilities: Capabilities {
-                    sampling: true,
-                    instrumentation: true,
-                    live_instrumented_set: true,
-                    remote_symbolication: false,
-                },
-                probe_cost: ProbeCost::FRIDA_CMODULE,
-                scheduling_fidelity: SchedulingFidelity::Sampled,
-                raw_thread_id_space: ThreadIdSpace::MachPort,
-                requires_root: false,
-            },
-            script: Arc::new(Mutex::new(script)),
-            probes: Vec::new(),
-            next_probe: 0,
-            dropped,
-            started: false,
-            stopped: false,
-        }
-    }
-}
-
-impl Backend for FakeBackend {
-    fn info(&self) -> &BackendInfo {
-        &self.info
-    }
-
-    fn start(&mut self) -> Result<()> {
-        self.started = true;
-        Ok(())
-    }
-
-    fn stop(&mut self) -> Result<()> {
-        self.stopped = true;
-        Ok(())
-    }
-
-    fn instrument(&mut self, spec: &FunctionSpec) -> Result<InstrumentedFunction> {
-        let address = match spec {
-            FunctionSpec::Address(a) => *a,
-            _ => BASE + 0x1000,
-        };
-        let probe = ProbeId(self.next_probe);
-        self.next_probe += 1;
-        let instrumented = InstrumentedFunction {
-            probe,
-            spec: spec.clone(),
-            address,
-            resolved: ResolvedFrame {
-                module: "fake".into(),
-                name: None,
-                raw_name: None,
-                module_offset: address - BASE,
-                offset_into_symbol: None,
-                function_start: Some(address),
-            },
-        };
-        self.probes.push(instrumented.clone());
-        Ok(instrumented)
-    }
-
-    fn uninstrument(&mut self, probe: ProbeId) -> Result<()> {
-        self.probes.retain(|p| p.probe != probe);
-        Ok(())
-    }
-
-    fn instrumented(&self) -> Vec<InstrumentedFunction> {
-        self.probes.clone()
-    }
-
-    fn events(&mut self, sink: &mut dyn EventSink) -> Result<DrainReport> {
-        let script = std::mem::take(&mut *self.script.lock().unwrap());
-        let mut events = 0;
-        for item in &script {
-            match item {
-                Scripted::Enter(probe, thread, timestamp) => sink.accept(RawEvent::Enter {
-                    probe: ProbeId(*probe),
-                    thread: ThreadId(*thread),
-                    timestamp: *timestamp,
-                }),
-                Scripted::Exit(probe, thread, timestamp) => sink.accept(RawEvent::Exit {
-                    probe: ProbeId(*probe),
-                    thread: ThreadId(*thread),
-                    timestamp: *timestamp,
-                }),
-                Scripted::Sample {
-                    thread,
-                    timestamp,
-                    frames,
-                } => sink.accept(RawEvent::Sample {
-                    thread: ThreadId(*thread),
-                    timestamp: *timestamp,
-                    frames,
-                    state: RunState::Running,
-                    truncated: false,
-                    agent_thread: false,
-                }),
-            }
-            events += 1;
-        }
-        let dropped = std::mem::take(&mut self.dropped);
-        Ok(DrainReport { events, dropped })
-    }
-
-    fn modules(&mut self) -> Result<ModuleMap> {
-        Ok(ModuleMap::new(vec![Module {
-            name: "fake".into(),
-            // No path: the module's symbols cannot be read from disk, which is
-            // the dyld-shared-cache case.
-            path: None,
-            base: BASE,
-            size: 0x10000,
-        }]))
-    }
-}
-
-fn session_with(script: Vec<Scripted>, dropped: u64) -> Session {
-    Session::with_backend(4242, Box::new(FakeBackend::new(script, dropped))).expect("session")
-}
+use support::fake_backend::{BASE, FakeBackend, Scripted, UNMAPPED, session_with};
 
 #[test]
 fn instrumentation_events_become_a_capture_with_real_statistics() {
@@ -195,7 +38,7 @@ fn instrumentation_events_become_a_capture_with_real_statistics() {
     assert_eq!(counts.function_exits, 2);
     assert_eq!(capture.threads().count(), 2);
 
-    let stats = function_stats(&capture);
+    let stats = function_stats(&capture, &Window::all());
     assert_eq!(stats.size(), 1);
     let (_, s) = stats.iter().next().unwrap();
     assert_eq!(s.calls, 2, "one call on each thread");

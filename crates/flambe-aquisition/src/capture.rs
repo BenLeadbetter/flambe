@@ -26,11 +26,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use rpds::{RedBlackTreeMapSync, VectorSync};
 
+use crate::calls::calls;
 use crate::clock::{DurationNanos, Nanos};
 use crate::cost::ProbeCost;
-use crate::event::{Event, EventCounts, EventKind, EventLog};
+use crate::event::{Event, EventCounts, EventLog};
 use crate::intern::{FuncId, Function, FunctionTable, StackId, StackTable, StringInterner, Symbol};
 use crate::thread::ThreadId;
+use crate::window::Window;
 
 /// Rows per sealed chunk. The unit of copying at snapshot time: 64 Ki rows is
 /// 1.5 MiB, so a snapshot copies at most that no matter how large the capture.
@@ -91,6 +93,17 @@ pub struct CaptureMeta {
     pub started_at: Nanos,
     /// Set when the capture is frozen; `None` while it is still growing.
     pub frozen_at: Option<Nanos>,
+    /// Wall-clock time corresponding to [`started_at`](CaptureMeta::started_at),
+    /// in nanoseconds since the Unix epoch.
+    ///
+    /// The capture clock is `CLOCK_UPTIME_RAW` — nanoseconds since boot — which
+    /// is the right clock for correlating events and the wrong one for saying
+    /// *when* a capture happened. Without this there is no wall-clock reference
+    /// anywhere in a capture, and a format that wants one (Gecko's
+    /// `meta.startTime` does) would have to invent it. `None` when the capture
+    /// did not come from a live session, such as one read back from a file
+    /// that did not carry the reference.
+    pub wall_clock_unix_nanos: Option<u64>,
     /// The measured or declared cost of one instrumented boundary on the backend
     /// that produced this capture. Carried with the capture because M0 found it
     /// is a property of the backend, not a constant.
@@ -452,75 +465,37 @@ impl FunctionStats {
     }
 }
 
-/// Compute per-function statistics from a capture's instrumentation events.
+/// Compute per-function statistics from the instrumentation events a window
+/// selects.
 ///
-/// Matching is **per thread**: a single global stack would make two threads'
-/// interleaved calls look like deep recursion, which is exactly the kind of
-/// plausible nonsense a profiler must not produce. A return with nothing on its
-/// thread's stack is counted as unmatched rather than attributed to whatever
-/// happened to be open.
-pub fn function_stats(capture: &Capture) -> RedBlackTreeMapSync<FuncId, FunctionStats> {
-    let mut ordered: Vec<Event> = capture
-        .events()
-        .filter(|e| {
-            matches!(
-                e.kind,
-                EventKind::FunctionEnter(_) | EventKind::FunctionExit(_)
-            )
-        })
-        .collect();
-    ordered.sort_by_key(|e| e.timestamp);
+/// A pure projection of the event stream — nothing is accumulated for it during
+/// recording. The matching itself lives in [`crate::calls`], which this shares
+/// with the call tree's exact overlay and the Gecko exporter's markers.
+pub fn function_stats(
+    capture: &Capture,
+    window: &Window,
+) -> RedBlackTreeMapSync<FuncId, FunctionStats> {
+    let matched = calls(capture, window);
 
-    let mut open: BTreeMap<ThreadId, Vec<(FuncId, Nanos)>> = BTreeMap::new();
+    // The working map is a local, so it is the fast `std` one; only the value
+    // that leaves for the model is persistent.
     let mut stats: BTreeMap<FuncId, FunctionStats> = BTreeMap::new();
-
-    for event in ordered {
-        match event.kind {
-            EventKind::FunctionEnter(f) => {
-                open.entry(event.thread)
-                    .or_default()
-                    .push((f, event.timestamp));
-            }
-            EventKind::FunctionExit(f) => {
-                let stack = open.entry(event.thread).or_default();
-                match stack.iter().rposition(|(open_f, _)| *open_f == f) {
-                    Some(position) => {
-                        let (_, entered) = stack.remove(position);
-                        // Anything left above it never returned: the target may
-                        // have longjmp'd, or the probe was removed mid-call.
-                        let orphans = stack.split_off(position);
-                        for (orphan, _) in orphans {
-                            stats.entry(orphan).or_default().unclosed += 1;
-                        }
-                        let elapsed = event.timestamp.saturating_sub(entered);
-                        let s = stats.entry(f).or_default();
-                        s.calls += 1;
-                        s.total += elapsed;
-                        s.min = if s.calls == 1 {
-                            elapsed
-                        } else {
-                            s.min.min(elapsed)
-                        };
-                        s.max = s.max.max(elapsed);
-                    }
-                    None => {
-                        // A return whose entry we never saw: the capture began
-                        // mid-call. Counted, not invented.
-                        stats.entry(f).or_default().unclosed += 1;
-                    }
-                }
-            }
-            _ => {}
-        }
+    for call in matched.calls.iter() {
+        let elapsed = call.duration();
+        let s = stats.entry(call.func).or_default();
+        s.calls += 1;
+        s.total += elapsed;
+        s.min = if s.calls == 1 {
+            elapsed
+        } else {
+            s.min.min(elapsed)
+        };
+        s.max = s.max.max(elapsed);
+    }
+    for unclosed in matched.unclosed.iter() {
+        stats.entry(unclosed.func).or_default().unclosed += 1;
     }
 
-    for (_, stack) in open {
-        for (f, _) in stack {
-            stats.entry(f).or_default().unclosed += 1;
-        }
-    }
-    // The working maps above are locals, so they are the fast std ones; only the
-    // value that leaves for the model is persistent.
     stats.into_iter().collect()
 }
 
@@ -536,6 +511,7 @@ mod tests {
             backend: Arc::from("test"),
             started_at: 1_000,
             frozen_at: None,
+            wall_clock_unix_nanos: None,
             probe_cost: ProbeCost::UNKNOWN,
             instrumented: VectorSync::new_sync(),
         }
@@ -645,7 +621,7 @@ mod tests {
         r.push(event(400, 2, EventKind::FunctionExit(f)));
         let c = r.freeze(500);
 
-        let stats = function_stats(&c);
+        let stats = function_stats(&c, &Window::all());
         let s = stats[&f];
         assert_eq!(s.calls, 2);
         assert_eq!(s.total, 100 + 250);
@@ -664,7 +640,7 @@ mod tests {
         r.push(event(200, 1, EventKind::FunctionExit(f)));
         let c = r.freeze(300);
 
-        let s = function_stats(&c)[&f];
+        let s = function_stats(&c, &Window::all())[&f];
         assert_eq!(s.calls, 2);
         assert_eq!(s.min, 40, "the inner call");
         assert_eq!(s.max, 100, "the outer call");
@@ -680,7 +656,7 @@ mod tests {
         r.push(event(200, 1, EventKind::FunctionEnter(f)));
         let c = r.freeze(300);
 
-        let s = function_stats(&c)[&f];
+        let s = function_stats(&c, &Window::all())[&f];
         assert_eq!(s.calls, 0, "neither is a complete call");
         assert_eq!(s.unclosed, 2);
     }

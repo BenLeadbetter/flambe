@@ -19,10 +19,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flambe_aquisition::capture::{Tables, ThreadInfo};
 use flambe_aquisition::{
-    Capabilities, Capture, CaptureId, CaptureMeta, ClockOffset, CoreId, CostVerdict, DrainReport,
-    Event, EventKind, EventLog, FuncId, Function, FunctionSpec, FunctionStats, IngestStats,
-    InstrumentedFunction, Nanos, ProbeCost, ProbeId, Recorder, ResolvedFrame, RunState,
-    SchedulingFidelity, StackId, Symbol, ThreadId, ThreadIdSpace,
+    Call, CallMatch, CallTree, CallTreeNode, Capabilities, Capture, CaptureId, CaptureMeta,
+    ClockOffset, CoreId, CostVerdict, DrainReport, Event, EventKind, EventLog, FuncId, Function,
+    FunctionSpec, FunctionStats, IngestStats, InstrumentedFunction, Nanos, NodeId, ProbeCost,
+    ProbeId, Recorder, ResolvedFrame, RunState, SchedulingFidelity, StackId, Symbol, ThreadId,
+    ThreadIdSpace, Unclosed, UnclosedReason, Window,
 };
 use rpds::VectorSync;
 
@@ -122,6 +123,12 @@ fn everything_the_model_can_hold_is_a_value() {
     assert_model_value::<InstrumentedFunction>();
     assert_model_value::<ResolvedFrame>();
     assert_model_value::<VectorSync<FuncId>>();
+    // The projections, which the app model holds next to the capture they came
+    // from.
+    assert_model_value::<Window>();
+    assert_model_value::<CallTree>();
+    assert_model_value::<CallTreeNode>();
+    assert_model_value::<CallMatch>();
 }
 
 #[test]
@@ -146,6 +153,10 @@ fn everything_on_the_event_path_is_plain_old_data() {
     assert_plain_old_data::<DrainReport>();
     assert_plain_old_data::<FunctionStats>();
     assert_plain_old_data::<IngestStats>();
+    assert_plain_old_data::<Call>();
+    assert_plain_old_data::<Unclosed>();
+    assert_plain_old_data::<UnclosedReason>();
+    assert_plain_old_data::<NodeId>();
 }
 
 #[test]
@@ -168,6 +179,51 @@ fn a_capture_compares_by_identity_and_its_contents_cannot_be_compared_at_all() {
              caller meant"
         )
     };
+    // A `CallTree` is watched by a `Reader` too, and for the same reason its
+    // comparison is provenance and not contents — but unlike `Capture` it is
+    // rebuilt rather than snapshotted, so it must still *have* one.
+    const { assert!(has_partial_eq!(CallTree)) };
+}
+
+#[test]
+fn a_call_tree_compares_by_provenance_rather_than_by_walking_its_nodes() {
+    // The cheap way to be sure the comparison is not structural: build a tree
+    // whose nodes are expensive to compare, and check that two trees from
+    // different snapshots differ even though their contents are identical.
+    let mut recorder = Recorder::new(meta());
+    let stack = {
+        let tables = recorder.tables_mut();
+        let module = tables.strings.intern("target");
+        let name = tables.strings.intern("hot");
+        let func = tables.functions.intern(Function {
+            name,
+            raw_name: None,
+            module,
+            address: Some(0x1_0000_0000),
+            module_offset: Some(0),
+        });
+        tables.stacks.intern_leaf_first(&[func]).unwrap()
+    };
+    recorder.push(Event {
+        timestamp: 1_000,
+        thread: ThreadId(1),
+        cpu: None,
+        kind: EventKind::Sample(stack),
+    });
+
+    let first = recorder.snapshot();
+    let second = recorder.snapshot();
+    let window = Window::all();
+    let a = CallTree::build(&first, &window);
+    let b = CallTree::build(&second, &window);
+
+    assert_eq!(a.len(), b.len());
+    assert_eq!(a.total_samples(), b.total_samples());
+    assert_ne!(
+        a, b,
+        "identical contents from different snapshots must still compare unequal"
+    );
+    assert_eq!(a, CallTree::build(&first, &window));
 }
 
 // -- the allocation test -------------------------------------------------------
@@ -178,6 +234,7 @@ fn meta() -> CaptureMeta {
         backend: Arc::from("test"),
         started_at: 1_000,
         frozen_at: None,
+        wall_clock_unix_nanos: None,
         probe_cost: ProbeCost::UNKNOWN,
         instrumented: VectorSync::new_sync(),
     }

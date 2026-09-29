@@ -56,6 +56,19 @@ pub fn now() -> Nanos {
         .unwrap_or(0)
 }
 
+/// Wall-clock time now, in nanoseconds since the Unix epoch.
+///
+/// Not the capture clock and never used as one: it is not monotonic, so
+/// ordering two events by it would be wrong. Its only job is to record *when* a
+/// capture happened, alongside the [`Nanos`] that say in what order things
+/// happened within it. `None` if the system clock is somehow before the epoch.
+pub fn wall_clock_now() -> Option<u64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_nanos() as u64)
+}
+
 /// The constant correction that puts one backend's raw timestamps onto the
 /// canonical clock.
 ///

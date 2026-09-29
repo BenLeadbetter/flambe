@@ -11,7 +11,7 @@
 //! the application, and no action that carries a single event. The drain cadence
 //! and the reducer cadence are the same number, by construction.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use rpds::VectorSync;
@@ -58,9 +58,18 @@ pub struct Session {
     /// per frame rather than a symbol lookup per frame.
     frames: HashMap<u64, FuncId>,
     probes: HashMap<ProbeId, FuncId>,
+    /// The instrumented set as *functions* rather than probes. Redundant with
+    /// `probes`' values and kept anyway: ingest asks "is this frame an
+    /// instrumented function?" once per sampled frame, and answering it by
+    /// scanning `probes` made ingest O(frames x probes).
+    probe_functions: HashSet<FuncId>,
     /// Addresses in a module whose symbols we could not read from disk, awaiting
     /// a batched round trip to the target.
     pending_remote: Vec<u64>,
+    /// Scratch for interning one sampled stack. It lives on the session and not
+    /// on [`Ingest`] because `Ingest` is rebuilt per drain, and a buffer rebuilt
+    /// per drain is a buffer allocated per sample.
+    frame_scratch: Vec<FuncId>,
     unmapped: Option<FuncId>,
     trampoline: Option<FuncId>,
     stats: IngestStats,
@@ -89,6 +98,7 @@ impl Session {
             backend: backend.info().name.clone(),
             started_at: clock::now(),
             frozen_at: None,
+            wall_clock_unix_nanos: clock::wall_clock_now(),
             probe_cost: backend.info().probe_cost,
             instrumented: VectorSync::new_sync(),
         };
@@ -100,7 +110,9 @@ impl Session {
             recorder: Recorder::new(meta),
             frames: HashMap::new(),
             probes: HashMap::new(),
+            probe_functions: HashSet::new(),
             pending_remote: Vec::new(),
+            frame_scratch: Vec::new(),
             unmapped: None,
             trampoline: None,
             stats: IngestStats::default(),
@@ -147,6 +159,7 @@ impl Session {
         let instrumented = self.instrument_resolved(spec, address, resolved)?;
         let function = self.function_for(address);
         self.probes.insert(instrumented.probe, function);
+        self.probe_functions.insert(function);
         self.recorder
             .set_instrumented(self.probes.values().copied());
         Ok(instrumented)
@@ -212,6 +225,10 @@ impl Session {
     pub fn uninstrument(&mut self, probe: ProbeId) -> Result<()> {
         self.backend.uninstrument(probe)?;
         self.probes.remove(&probe);
+        // Rebuilt rather than removed from: another probe may still stand on the
+        // same function, and dropping it from the set would make ingest stop
+        // recognising its trampolines.
+        self.probe_functions = self.probes.values().copied().collect();
         self.recorder
             .set_instrumented(self.probes.values().copied());
         Ok(())
@@ -245,6 +262,7 @@ impl Session {
             backend: self.backend.info().name.clone(),
             started_at: clock::now(),
             frozen_at: None,
+            wall_clock_unix_nanos: clock::wall_clock_now(),
             probe_cost: self.backend.info().probe_cost,
             instrumented: VectorSync::new_sync(),
         };
@@ -253,6 +271,7 @@ impl Session {
         // point into them have to go too.
         self.frames.clear();
         self.probes.clear();
+        self.probe_functions.clear();
         self.unmapped = None;
         self.trampoline = None;
         self.stats = IngestStats::default();
@@ -262,6 +281,7 @@ impl Session {
         for instrumented in self.backend.instrumented() {
             let function = self.function_for(instrumented.address);
             self.probes.insert(instrumented.probe, function);
+            self.probe_functions.insert(function);
         }
         self.recorder
             .set_instrumented(self.probes.values().copied());
@@ -291,7 +311,9 @@ impl Session {
             symbols: &mut self.symbols,
             frames: &mut self.frames,
             probes: &self.probes,
+            probe_functions: &self.probe_functions,
             pending_remote: &mut self.pending_remote,
+            scratch: &mut self.frame_scratch,
             unmapped: &mut self.unmapped,
             trampoline: &mut self.trampoline,
             stats: &mut self.stats,
@@ -396,7 +418,9 @@ impl Session {
             symbols: &mut self.symbols,
             frames: &mut self.frames,
             probes: &self.probes,
+            probe_functions: &self.probe_functions,
             pending_remote: &mut self.pending_remote,
+            scratch: &mut self.frame_scratch,
             unmapped: &mut self.unmapped,
             trampoline: &mut self.trampoline,
             stats: &mut self.stats,
@@ -415,7 +439,9 @@ struct Ingest<'a> {
     symbols: &'a mut SymbolIndex,
     frames: &'a mut HashMap<u64, FuncId>,
     probes: &'a HashMap<ProbeId, FuncId>,
+    probe_functions: &'a HashSet<FuncId>,
     pending_remote: &'a mut Vec<u64>,
+    scratch: &'a mut Vec<FuncId>,
     unmapped: &'a mut Option<FuncId>,
     trampoline: &'a mut Option<FuncId>,
     stats: &'a mut IngestStats,
@@ -524,7 +550,7 @@ impl Ingest<'_> {
         };
         self.stats.frames += 1;
         self.previous_frame_instrumented = if mapped {
-            self.probes.values().any(|&p| p == id)
+            self.probe_functions.contains(&id)
         } else {
             // A trampoline is followed by another trampoline when instrumented
             // functions nest; an `<unmapped>` frame is not evidence of anything.
@@ -586,15 +612,19 @@ impl EventSink for Ingest<'_> {
                 }
                 // Frames arrive leaf first; the stack table wants each frame's
                 // caller interned before it, so walk outwards and build inwards.
-                let mut interned: Vec<FuncId> = Vec::with_capacity(frames.len());
+                // The buffer is the session's, reused: a fresh `Vec` here would
+                // be one allocation per sample.
+                self.scratch.clear();
                 for (i, &address) in frames.iter().enumerate() {
-                    interned.push(self.frame_for(address, i == 0));
+                    let id = self.frame_for(address, i == 0);
+                    self.scratch.push(id);
                 }
+                let interned = self.scratch.as_slice();
                 let stack = self
                     .recorder
                     .tables_mut()
                     .stacks
-                    .intern_leaf_first(&interned);
+                    .intern_leaf_first(interned);
                 let Some(stack) = stack else { return };
                 self.recorder.push(Event {
                     timestamp,

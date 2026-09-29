@@ -1,4 +1,14 @@
-//! Building and running the integration target.
+//! Shared test scaffolding.
+//!
+//! Every integration test file that says `mod support;` compiles all of
+//! this, and most of them use only half — the scripted backend or the live
+//! target, rarely both. Hence the blanket allow: "unused here" is the
+//! normal case for shared scaffolding, not a smell worth a warning.
+#![allow(dead_code)]
+
+pub mod fake_backend;
+
+// Building and running the live integration target.
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, ChildStdout, Command, Stdio};

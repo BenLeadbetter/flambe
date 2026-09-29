@@ -30,6 +30,12 @@
 //! * [`Capture`] compares by identity, not by content, so
 //!   watching one does not deep-compare millions of rows.
 //!
+//! Which code runs on which thread, at which rate, and what it is therefore
+//! allowed to do is written down in `docs/acquisition-threading.md`. The short
+//! version: the only realtime code in the project is the compiled-C probe body
+//! inside the target, and everything in this crate is a batch loop at UI rate
+//! with one owner per stage.
+//!
 //! # Value semantics
 //!
 //! Flambé's application model is a uniflow store: it is cloned to be read,
@@ -75,27 +81,35 @@
 
 pub mod backend;
 mod backends;
+pub mod calls;
+pub mod calltree;
 pub mod capture;
 pub mod clock;
 pub mod cost;
 pub mod event;
+pub mod gecko;
 pub mod intern;
 pub mod session;
 pub mod symbols;
 pub mod thread;
+pub mod window;
 
 pub use backend::{
     AcquisitionError, Backend, BackendInfo, Capabilities, DrainReport, EventSink, FunctionSpec,
     InstrumentedFunction, ProbeId, RawEvent, Result, SchedulingFidelity,
 };
+pub use calls::{Call, CallMatch, Unclosed, UnclosedReason, calls};
+pub use calltree::{CallTree, CallTreeNode, NodeId, RenderOptions, render};
 pub use capture::{Capture, CaptureId, CaptureMeta, FunctionStats, Recorder, function_stats};
 pub use clock::{ClockOffset, DurationNanos, Nanos};
 pub use cost::{CostVerdict, ProbeCost, verdict};
 pub use event::{CoreId, Event, EventKind, EventLog, RunState};
+pub use gecko::{ExportReport, GeckoError, ImportReport};
 pub use intern::{FuncId, Function, StackId, Symbol};
 pub use session::{IngestStats, Session};
 pub use symbols::{Module, ModuleMap, ResolvedFrame, SymbolIndex};
 pub use thread::{ThreadId, ThreadIdSpace, ThreadNormaliser};
+pub use window::Window;
 
 /// Frida-specific entry points that do not fit behind [`Backend`].
 ///

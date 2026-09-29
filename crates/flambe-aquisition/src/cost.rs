@@ -1,6 +1,6 @@
 //! What instrumentation costs, and when it starts to lie.
 //!
-//! M0's second finding was that the question "how many functions can we
+//! One finding from research spikes was that the question "how many functions can we
 //! instrument before the target is distorted?" is the wrong one. Ten cold
 //! functions are free; one function called at 1 MHz ruins the profile on its
 //! own. The budget is a **call rate per function**, and the exchange rate
@@ -15,12 +15,8 @@
 /// Where a [`ProbeCost`] figure came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CostSource {
-    /// Measured on this machine, this session.
     Measured,
-    /// The backend's published figure from the M0 spike. Honest, but from a
-    /// different run and possibly a different machine.
-    SpikeBaseline,
-    /// We do not know.
+    EstimatedFromProfilingData,
     Unknown,
 }
 
@@ -46,7 +42,7 @@ impl ProbeCost {
     /// `-O0`. M0 took the `-O2` figure as the headline.
     pub const FRIDA_CMODULE: ProbeCost = ProbeCost {
         nanos_per_boundary: 84.0,
-        source: CostSource::SpikeBaseline,
+        source: CostSource::EstimatedFromProfilingData,
     };
 
     /// Frida with a JavaScript callback that timestamps and records. Kept here
@@ -54,13 +50,13 @@ impl ProbeCost {
     /// Flambé does not use this path.
     pub const FRIDA_JS_CALLBACK: ProbeCost = ProbeCost {
         nanos_per_boundary: 1904.0,
-        source: CostSource::SpikeBaseline,
+        source: CostSource::EstimatedFromProfilingData,
     };
 
     /// DTrace's `pid` provider, under `sudo`.
     pub const DTRACE_PID: ProbeCost = ProbeCost {
         nanos_per_boundary: 648.0,
-        source: CostSource::SpikeBaseline,
+        source: CostSource::EstimatedFromProfilingData,
     };
 
     pub fn measured(nanos_per_boundary: f64) -> ProbeCost {

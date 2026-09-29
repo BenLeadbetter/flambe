@@ -246,6 +246,19 @@ impl StackTable {
         self.frames_leaf_first(id).count()
     }
 
+    /// Every node in interning order.
+    ///
+    /// A node's prefix is always interned before it, so this order is
+    /// topological: a consumer that writes nodes out as it goes can refer to a
+    /// prefix by an index it has already emitted. The Gecko `stackTable`
+    /// depends on exactly that.
+    pub fn iter(&self) -> impl Iterator<Item = (StackId, StackNode)> + '_ {
+        self.nodes
+            .iter()
+            .enumerate()
+            .map(|(i, node)| (StackId(i as u32), *node))
+    }
+
     pub fn len(&self) -> usize {
         self.nodes.len()
     }
@@ -346,6 +359,26 @@ mod tests {
         let outer = stacks.intern_outermost_first(&[main, a]).unwrap();
         let leaf = stacks.intern_leaf_first(&[a, main]).unwrap();
         assert_eq!(outer, leaf);
+    }
+
+    #[test]
+    fn nodes_iterate_in_an_order_where_every_prefix_comes_first() {
+        let mut names = StringInterner::new();
+        let mut funcs = FunctionTable::new();
+        let mut stacks = StackTable::new();
+        let main = funcs.intern(func(&mut names, "main", 0x10));
+        let a = funcs.intern(func(&mut names, "A", 0x20));
+        let b = funcs.intern(func(&mut names, "B", 0x30));
+        stacks.intern_outermost_first(&[main, a, b]).unwrap();
+
+        // The property a columnar export relies on: a prefix is always at a
+        // lower index than the node that names it.
+        for (id, node) in stacks.iter() {
+            if let Some(prefix) = node.prefix {
+                assert!(prefix.0 < id.0, "{prefix:?} must precede {id:?}");
+            }
+        }
+        assert_eq!(stacks.iter().count(), stacks.len());
     }
 
     #[test]
