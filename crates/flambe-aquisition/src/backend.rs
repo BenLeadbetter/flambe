@@ -1,0 +1,315 @@
+//! The `Backend` trait: the only thing above this crate knows about acquisition.
+//!
+//! Nothing above `flambe-aquisition` may know whether an event came from Frida,
+//! DTrace or the sampler. That is not speculative generality — it is what keeps
+//! a Linux or Windows backend possible later, and it is what stops the "one
+//! timeline" rule from breaking the first time two backends run together.
+//!
+//! **Normalisation happens here, at the boundary, and not above it.** M0
+//! measured that Frida and DTrace agree on neither the clock nor the thread
+//! identity, and both disagreements are convertible ([`crate::clock::ClockOffset`],
+//! [`crate::thread::ThreadNormaliser`]). A `Backend` that handed raw values
+//! upward would silently place instrumentation events ~4.6 days away from the
+//! samples they belong with.
+//!
+//! **Events are pulled, never pushed.** [`Backend::events`] drains whatever has
+//! accumulated since the last call. This is M0's finding surfacing as
+//! architecture: the `frida` crate's streaming message path is unsound in
+//! 0.17.2, and independently, a push interface would deliver events at event
+//! rate to a consumer that can only run at UI rate.
+
+use std::sync::Arc;
+
+use crate::clock::Nanos;
+use crate::cost::ProbeCost;
+use crate::event::RunState;
+use crate::symbols::{ModuleMap, ResolvedFrame};
+use crate::thread::{ThreadId, ThreadIdSpace};
+
+/// Identifies one probe on the live target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ProbeId(pub u32);
+
+/// How to name the function the user wants instrumented.
+///
+/// Names are `Arc<str>`: a spec is part of the application's instrumented-set
+/// state, and state in Flambé clones by pointer. See the crate docs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FunctionSpec {
+    /// By symbol name, mangled or not. What `flambe instrument foo` gives us.
+    Name(Arc<str>),
+    /// By runtime address. What selecting a frame in a sampled stack gives us,
+    /// and the form that survives a function having no name at all.
+    Address(u64),
+    /// By module and offset from its base — ASLR-independent, so this is the
+    /// form a saved instrumented-set can be restored from.
+    ModuleOffset { module: Arc<str>, offset: u64 },
+}
+
+impl std::fmt::Display for FunctionSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FunctionSpec::Name(n) => write!(f, "{n}"),
+            FunctionSpec::Address(a) => write!(f, "{a:#x}"),
+            FunctionSpec::ModuleOffset { module, offset } => write!(f, "{module}+{offset:#x}"),
+        }
+    }
+}
+
+/// A function currently being traced on the live target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstrumentedFunction {
+    pub probe: ProbeId,
+    /// What the user asked for.
+    pub spec: FunctionSpec,
+    /// Where it resolved to.
+    pub address: u64,
+    pub resolved: ResolvedFrame,
+}
+
+/// What a backend can do. Reported rather than assumed, because the two backends
+/// M0 characterised differ on every line of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Capabilities {
+    pub sampling: bool,
+    pub instrumentation: bool,
+    /// Whether the instrumented set can change while the target runs — the M4
+    /// loop depends on this.
+    pub live_instrumented_set: bool,
+    /// Whether the backend can name addresses we could not resolve from disk.
+    pub remote_symbolication: bool,
+}
+
+/// How much to trust a [`crate::event::EventKind::ThreadSwitch`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchedulingFidelity {
+    /// From kernel scheduling trace: a transition is observed when it happens.
+    Kernel,
+    /// Inferred from sampled thread state: a transition is observed no sooner
+    /// than the next sample, and short ones are missed entirely.
+    Sampled,
+    /// No scheduling information at all.
+    None,
+}
+
+/// A backend's self-description.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BackendInfo {
+    pub name: Arc<str>,
+    /// Version of the underlying engine, for the record.
+    pub engine_version: Option<Arc<str>>,
+    pub capabilities: Capabilities,
+    /// The cost of one instrumented boundary. M0: this is a property of the
+    /// backend, not a constant, and it is what the UI must warn from.
+    pub probe_cost: ProbeCost,
+    pub scheduling_fidelity: SchedulingFidelity,
+    /// The identity space the backend's *raw* thread ids are in, before
+    /// normalisation. Reported for diagnostics; consumers above this crate only
+    /// ever see [`ThreadId`].
+    pub raw_thread_id_space: ThreadIdSpace,
+    pub requires_root: bool,
+}
+
+/// One event as a backend produces it: already normalised in time and thread,
+/// but still addressed by runtime address rather than by the capture's interned
+/// ids, because interning is the recorder's job and not the backend's.
+///
+/// `Sample` borrows its frames so that draining a million samples allocates
+/// nothing per sample.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RawEvent<'a> {
+    Enter {
+        probe: ProbeId,
+        thread: ThreadId,
+        timestamp: Nanos,
+    },
+    Exit {
+        probe: ProbeId,
+        thread: ThreadId,
+        timestamp: Nanos,
+    },
+    /// A sampled call stack, **leaf first**, as runtime addresses.
+    Sample {
+        thread: ThreadId,
+        timestamp: Nanos,
+        frames: &'a [u64],
+        state: RunState,
+        /// True when the unwinder hit its frame limit, so this stack is a
+        /// prefix of the real one rather than the whole of it.
+        truncated: bool,
+        /// True when the thread belongs to the instrumentation agent rather
+        /// than to the program being profiled.
+        agent_thread: bool,
+    },
+    ThreadState {
+        thread: ThreadId,
+        timestamp: Nanos,
+        state: RunState,
+    },
+}
+
+/// Where drained events go. Implemented by the recorder side; the backend only
+/// pushes.
+pub trait EventSink {
+    fn accept(&mut self, event: RawEvent<'_>);
+}
+
+/// What one call to [`Backend::events`] produced.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DrainReport {
+    pub events: u64,
+    /// Events the target's ring buffer overwrote before we drained it. Non-zero
+    /// means the capture is incomplete and has to say so.
+    pub dropped: u64,
+}
+
+pub type Result<T> = std::result::Result<T, AcquisitionError>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum AcquisitionError {
+    #[error("could not attach to pid {pid}: {message}")]
+    Attach { pid: u32, message: String },
+
+    #[error("not attached to a process")]
+    NotAttached,
+
+    #[error("backend is not recording")]
+    NotStarted,
+
+    #[error("no symbol named {0:?} in the target or its modules")]
+    SymbolNotFound(String),
+
+    #[error("{spec} resolved to {address:#x} but a probe could not be placed: {message}")]
+    ProbeFailed {
+        spec: FunctionSpec,
+        address: u64,
+        message: String,
+    },
+
+    #[error("no probe with id {0:?}")]
+    NoSuchProbe(ProbeId),
+
+    #[error("agent call {call} failed: {message}")]
+    Agent { call: String, message: String },
+
+    #[error("agent returned something unexpected from {call}: {message}")]
+    Protocol { call: String, message: String },
+
+    #[error("{0} is not supported by this backend")]
+    Unsupported(String),
+
+    #[error(transparent)]
+    Symbol(#[from] crate::symbols::SymbolError),
+
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+/// An acquisition engine: sampling, instrumentation, or both.
+///
+/// Implementors are private to this crate. The trait is public so the
+/// application can hold `Box<dyn Backend>` without knowing which one it has.
+pub trait Backend: Send {
+    fn info(&self) -> &BackendInfo;
+
+    /// Begin producing events. Idempotent.
+    fn start(&mut self) -> Result<()>;
+
+    /// Stop producing events. Probes stay in place, so a subsequent `start`
+    /// resumes the same instrumented set — which is what "recording is a window,
+    /// not a session" means at this layer.
+    fn stop(&mut self) -> Result<()>;
+
+    /// Place a probe on a function.
+    fn instrument(&mut self, spec: &FunctionSpec) -> Result<InstrumentedFunction>;
+
+    /// Remove a probe.
+    fn uninstrument(&mut self, probe: ProbeId) -> Result<()>;
+
+    /// The functions currently traced on the live target.
+    fn instrumented(&self) -> Vec<InstrumentedFunction>;
+
+    /// Drain everything accumulated since the last call.
+    ///
+    /// This is the pull in "pull, don't push". Called at UI rate by the session's
+    /// drain loop, never by the reducer.
+    fn events(&mut self, sink: &mut dyn EventSink) -> Result<DrainReport>;
+
+    /// The target's loaded modules. May change as the target `dlopen`s.
+    fn modules(&mut self) -> Result<ModuleMap>;
+
+    /// Name addresses that could not be resolved from disk — system dylibs in
+    /// the dyld shared cache, mostly. Backends without the capability return
+    /// `Unsupported` rather than a vector of `None`s, so the caller can tell the
+    /// two apart.
+    fn symbolicate_remote(&mut self, addresses: &[u64]) -> Result<Vec<Option<ResolvedFrame>>> {
+        let _ = addresses;
+        Err(AcquisitionError::Unsupported("remote symbolication".into()))
+    }
+
+    /// Resolve a symbol name to a runtime address using whatever the backend
+    /// itself can see.
+    ///
+    /// The caller resolves host-side first — reading the Mach-O from disk sees
+    /// the whole symbol table, including the local symbols an ordinary Rust
+    /// function compiles to. This is the second attempt, for code the host has
+    /// no file to read: on macOS 15 some system dylibs exist on disk and some
+    /// live only in the dyld shared cache, and only the target can see inside
+    /// the latter.
+    ///
+    /// `Ok(None)` means "looked, not found"; the default implementation means
+    /// "this backend cannot look".
+    fn resolve_symbol(&mut self, name: &str) -> Result<Option<u64>> {
+        let _ = name;
+        Ok(None)
+    }
+
+    /// Turn sampling on or off for subsequent captures.
+    ///
+    /// Separate from instrumentation because they are separate decisions: a
+    /// user who has narrowed a problem to three functions may not want to pay
+    /// for stacks any more, and one who has not instrumented anything yet has
+    /// nothing else to record.
+    fn set_sampling_enabled(&mut self, enabled: bool) -> Result<()> {
+        let _ = enabled;
+        Err(AcquisitionError::Unsupported("sampling".into()))
+    }
+
+    /// Set the sampling interval. Returns the interval actually achieved, which
+    /// may be coarser than asked for.
+    fn set_sampling_interval(
+        &mut self,
+        interval: std::time::Duration,
+    ) -> Result<std::time::Duration> {
+        let _ = interval;
+        Err(AcquisitionError::Unsupported("sampling".into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_spec_prints_as_the_user_wrote_it() {
+        assert_eq!(FunctionSpec::Name("B".into()).to_string(), "B");
+        assert_eq!(
+            FunctionSpec::Address(0x1020de0c0).to_string(),
+            "0x1020de0c0"
+        );
+        assert_eq!(
+            FunctionSpec::ModuleOffset {
+                module: "target".into(),
+                offset: 0x20c0
+            }
+            .to_string(),
+            "target+0x20c0"
+        );
+    }
+
+    #[test]
+    fn unsupported_is_distinguishable_from_failure() {
+        let e = AcquisitionError::Unsupported("sampling".into());
+        assert_eq!(e.to_string(), "sampling is not supported by this backend");
+    }
+}

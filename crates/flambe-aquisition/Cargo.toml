@@ -1,0 +1,28 @@
+[package]
+name = "flambe-aquisition"
+description = "Flambé's acquisition layer: the Backend trait, the capture model, symbolication."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rpds = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+object = { workspace = true }
+memmap2 = { workspace = true }
+rustc-demangle = { workspace = true }
+cpp_demangle = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+frida = { workspace = true }
+
+[dev-dependencies]
+tracing-subscriber = "0.3"

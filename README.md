@@ -4,8 +4,11 @@
 suspicious, instrument exactly that function on the still-running process, record again
 — in seconds, from the terminal.
 
-> **Status: pre-alpha. There is no code yet.** This repository currently contains the
-> design. See [PLAN.md](PLAN.md) for the architecture, milestones and open questions.
+> **Status: pre-alpha.** The acquisition layer is real and tested against live
+> processes — attach, sample, instrument a chosen function, get exact entry/exit events
+> back on the same timeline as the samples. There is no user interface yet, so there is
+> nothing to run. See [PLAN.md](../PLAN.md) for the architecture and milestones, and
+> [docs/m1-acquisition.md](../docs/m1-acquisition.md) for what has been measured.
 
 ---
 

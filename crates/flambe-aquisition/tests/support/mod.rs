@@ -1,0 +1,94 @@
+//! Building and running the integration target.
+
+use std::io::{BufRead, BufReader};
+use std::process::{Child, ChildStdout, Command, Stdio};
+
+pub struct Target {
+    child: Child,
+    pub pid: u32,
+    /// Kept alive on purpose: dropping it closes the read end of the pipe, the
+    /// target takes SIGPIPE on its next `printf`, and we end up attaching to a
+    /// process that is already dead.
+    _stdout: BufReader<ChildStdout>,
+}
+
+impl Target {
+    /// Compile and launch the target, or explain why we could not.
+    pub fn launch() -> Result<Target, String> {
+        let dir = std::env::temp_dir().join(format!("flambe-m1-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("temp dir: {e}"))?;
+        let source = dir.join("target.c");
+        std::fs::write(&source, include_str!("target.c")).map_err(|e| format!("write: {e}"))?;
+        let binary = dir.join("flambe-m1-target");
+
+        let build = Command::new("cc")
+            .args(["-O0", "-g", "-fno-omit-frame-pointer", "-o"])
+            .arg(&binary)
+            .arg(&source)
+            .output()
+            .map_err(|e| format!("cc is not available: {e}"))?;
+        if !build.status.success() {
+            return Err(format!(
+                "cc failed: {}",
+                String::from_utf8_lossy(&build.stderr)
+            ));
+        }
+
+        let mut child = Command::new(&binary)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("launching the target: {e}"))?;
+
+        let stdout = child.stdout.take().ok_or("target has no stdout")?;
+        let mut reader = BufReader::new(stdout);
+        let mut pid = 0u32;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => return Err("target exited before it was ready".into()),
+                Ok(_) => {}
+                Err(e) => return Err(format!("reading from the target: {e}")),
+            }
+            let line = line.trim();
+            if let Some(rest) = line.strip_prefix("pid=") {
+                pid = rest.parse().map_err(|_| "unparseable pid")?;
+            } else if line == "ready" {
+                break;
+            }
+        }
+
+        Ok(Target {
+            child,
+            pid,
+            _stdout: reader,
+        })
+    }
+}
+
+impl Drop for Target {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Skip a test with a visible reason rather than failing.
+///
+/// Used only for "this machine cannot run this test at all" — no compiler.
+/// A skip that could hide a real acquisition failure would defeat the point of
+/// the test, so nothing else is allowed to reach it.
+#[macro_export]
+macro_rules! skip_if_unbuildable {
+    ($result:expr) => {
+        match $result {
+            Ok(target) => target,
+            Err(reason) if reason.contains("cc is not available") => {
+                eprintln!("SKIPPED: {reason}");
+                return;
+            }
+            Err(reason) => panic!("could not start the integration target: {reason}"),
+        }
+    };
+}
