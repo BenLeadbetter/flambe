@@ -361,7 +361,6 @@ than piping, until the helper lifetime is managed.
 **Load an exported profile in the Firefox Profiler and record the result here.**
 
 ```sh
-cd flambe
 cargo run --release --example m2-export          # writes flambe.json
 ```
 
@@ -378,7 +377,6 @@ about rather than copy — `frameTable.originalLocation`, `shared.sources` and
 ## Reproducing
 
 ```sh
-cd flambe
 cargo test                                            # 100 tests, 6 of them attach to a live process
 cargo clippy --all-targets                            # the workspace denies all clippy lints
 cargo run --release --example m2-export               # record a live capture, write flambe.json
