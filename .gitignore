@@ -1,4 +1,5 @@
 target/
+.envrc.local
 
 # Profiles written by `cargo run --example m2-export`.
 /flambe.json
