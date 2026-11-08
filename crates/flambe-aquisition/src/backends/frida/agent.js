@@ -239,6 +239,14 @@ sample_thread (guint thread, guint64 ts)
   if (hi <= lo)
     return;
 
+  /*
+   * NOTE: the run state is read *before* suspending. Once we have suspended
+   * the thread it reports TH_STATE_WAITING -- it is waiting on us -- so a
+   * spinning thread would look idle.
+   */
+  if (thread_info (thread, THREAD_BASIC_INFO, &info, &info_count) != 0)
+    info.run_state = 0;
+
   if (thread_suspend (thread) != 0)
     return;
 
@@ -247,8 +255,6 @@ sample_thread (guint thread, guint64 ts)
     thread_resume (thread);
     return;
   }
-  if (thread_info (thread, THREAD_BASIC_INFO, &info, &info_count) != 0)
-    info.run_state = 0;
 
   slot = g_atomic_int_add (&shead, 1);
   r = &srecords[slot & SMASK];

@@ -40,9 +40,10 @@ pub struct CoreId(pub u16);
 /// it rather than letting the UI assume kernel fidelity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunState {
-    /// On a core.
+    /// Runnable: on a core, or queued for one. Mach does not tell the two apart
+    /// in a thread's basic info.
     Running,
-    /// Runnable but not scheduled.
+    /// Blocked in an ordinary (interruptible) wait: a sleep, a lock, IO.
     Waiting,
     /// Blocked in an uninterruptible wait.
     Uninterruptible,

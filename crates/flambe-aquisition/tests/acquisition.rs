@@ -298,6 +298,52 @@ fn sampled_stacks_unwind_and_symbolicate_to_the_real_call_chain() {
 }
 
 #[test]
+fn a_thread_spinning_in_its_leaf_samples_as_running() {
+    let _guard = serialised();
+    let target = skip_if_unbuildable!(Target::launch());
+    let mut session = Session::attach(target.pid).expect("attach");
+    let capture = record(&mut session, Duration::from_millis(600));
+
+    // Each sample is followed by the state read alongside it, on the same
+    // thread at the same timestamp. Both target threads spin in
+    // `flambe_probe_c` and never block there, so a sample whose leaf is `c`
+    // was taken from a thread that was on a core.
+    //
+    // NOTE: the sampler has to suspend a thread to read its registers. Reading
+    // the state after that reports every thread as stopped (by us), which is
+    // the bug this test exists for.
+    let mut states: BTreeMap<String, usize> = BTreeMap::new();
+    let mut in_leaf = None;
+    for event in capture.events() {
+        match event.kind {
+            EventKind::Sample(stack) => {
+                let leaf = capture.stack_frames(stack).next();
+                in_leaf = leaf
+                    .filter(|&f| capture.function_name(f) == "flambe_probe_c")
+                    .map(|_| (event.timestamp, event.thread));
+            }
+            EventKind::ThreadSwitch { state } => {
+                if in_leaf.take() == Some((event.timestamp, event.thread)) {
+                    *states.entry(format!("{state:?}")).or_default() += 1;
+                }
+            }
+            _ => in_leaf = None,
+        }
+    }
+
+    let total: usize = states.values().sum();
+    let running = states.get("Running").copied().unwrap_or(0);
+    assert!(
+        total >= 50,
+        "too few samples landed in the leaf: {states:?}"
+    );
+    assert!(
+        running * 10 >= total * 9,
+        "a spinning thread should sample as running: {states:?}"
+    );
+}
+
+#[test]
 fn instrumenting_a_function_puts_a_trampoline_in_stacks_sampled_through_it() {
     let _guard = serialised();
     let target = skip_if_unbuildable!(Target::launch());

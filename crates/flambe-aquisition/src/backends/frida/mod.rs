@@ -624,7 +624,9 @@ fn parse_address(s: &str) -> Option<u64> {
 }
 
 fn run_state(raw: u64) -> RunState {
-    // <mach/thread_info.h>: TH_STATE_RUNNING = 1 ... TH_STATE_HALTED = 5.
+    // <mach/thread_info.h>: 1 RUNNING, 2 STOPPED (suspended), 3 WAITING,
+    // 4 UNINTERRUPTIBLE, 5 HALTED. The model has one variant for "not going to
+    // run until something resumes it", so STOPPED and HALTED share it.
     match raw {
         1 => RunState::Running,
         2 => RunState::Halted,
