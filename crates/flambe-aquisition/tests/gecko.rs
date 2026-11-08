@@ -249,7 +249,12 @@ fn the_exported_json_parses_back_into_the_same_profile() {
     assert!(json.contains("\"preprocessedProfileVersion\": 71"));
     // Two field names it is easy to get wrong, pinned here rather than in prose.
     assert!(json.contains("\"prefixOffset\""), "not `prefix`");
-    assert!(json.contains("\"threadCPUDelta\""));
+    // Checked by path: the samples column has the same name, so a bare
+    // `contains` passed while `meta.sampleUnits` was spelt `threadCpuDelta`.
+    let raw: serde_json::Value = serde_json::from_str(&json).expect("json");
+    assert_eq!(raw["meta"]["sampleUnits"]["threadCPUDelta"], "ns");
+    assert!(raw["threads"][0]["samples"]["threadCPUDelta"].is_array());
+    assert!(raw["shared"]["frameTable"]["innerWindowID"].is_array());
 }
 
 // -- the round trip ------------------------------------------------------------

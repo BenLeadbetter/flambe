@@ -142,6 +142,9 @@ pub struct FlambeThread {
 pub struct SampleUnits {
     pub time: String,
     pub event_delay: String,
+    // NOTE: `camelCase` would spell this `threadCpuDelta`, which the profiler
+    // does not recognise; it then throws "Unhandled threadCPUDelta unit".
+    #[serde(rename = "threadCPUDelta")]
     pub thread_cpu_delta: String,
 }
 
@@ -229,6 +232,8 @@ pub struct FrameTable {
     pub address: Vec<i64>,
     pub lib: Vec<i64>,
     pub native_symbol: Vec<i64>,
+    // NOTE: the profiler spells it `innerWindowID`; `camelCase` would not.
+    #[serde(rename = "innerWindowID")]
     pub inner_window_id: Vec<f64>,
     pub original_location: Vec<i64>,
 }
