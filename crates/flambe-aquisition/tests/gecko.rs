@@ -315,6 +315,52 @@ fn a_round_trip_preserves_exact_calls_including_their_timestamps() {
     );
 }
 
+/// The Apple Silicon clock ticks every ~42ns, so a callee and its caller
+/// returning back to back routinely share a timestamp. Live, arrival order
+/// keeps them apart; a Gecko marker has no arrival order, only an interval, so
+/// the importer has to recover the nesting from the intervals themselves.
+#[test]
+fn a_round_trip_keeps_nested_calls_that_end_on_the_same_nanosecond() {
+    let mut session = session_with(
+        vec![
+            // outer [1.0ms, 2.0ms] contains inner [1.1ms, 2.0ms]; and a second
+            // pair that also starts together, [3.0ms, 4.0ms] around [3.0ms, 3.5ms].
+            Scripted::Enter(0, 259, 1_000_000),
+            Scripted::Enter(1, 259, 1_100_000),
+            Scripted::Exit(1, 259, 2_000_000),
+            Scripted::Exit(0, 259, 2_000_000),
+            Scripted::Enter(0, 259, 3_000_000),
+            Scripted::Enter(1, 259, 3_000_000),
+            Scripted::Exit(1, 259, 3_500_000),
+            Scripted::Exit(0, 259, 4_000_000),
+        ],
+        0,
+    );
+    for leaf in [0x20, 0x30] {
+        session
+            .instrument(&FunctionSpec::Address(BASE + leaf))
+            .expect("instrument");
+    }
+    session.start_capture().expect("start");
+    let original = session.freeze().expect("freeze");
+
+    let before = calls(&original, &Window::all());
+    assert_eq!((before.calls.len(), before.unclosed.len()), (4, 0));
+
+    let (profile, _) = export(&original, &Window::all());
+    let (reimported, _) = import(&profile).expect("import");
+    let after = calls(&reimported, &Window::all());
+
+    assert_eq!(after.unclosed.len(), 0, "{:?}", after.unclosed);
+    let shape = |m: &flambe_aquisition::CallMatch, c: &Capture| -> Vec<_> {
+        m.calls
+            .iter()
+            .map(|k| (c.function_name(k.func).to_string(), k.start, k.end, k.depth))
+            .collect()
+    };
+    assert_eq!(shape(&before, &original), shape(&after, &reimported));
+}
+
 #[test]
 fn a_round_trip_keeps_the_metadata_gecko_itself_has_no_room_for() {
     let mut session = session_with(vec![Scripted::Enter(0, 259, 1_000_000)], 9);

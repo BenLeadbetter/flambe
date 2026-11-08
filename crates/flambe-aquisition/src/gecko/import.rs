@@ -344,6 +344,7 @@ impl<'a> Importer<'a> {
     ) -> Option<Nanos> {
         let markers = &thread.markers;
         let mut first: Option<Nanos> = None;
+        let mut spans: Vec<Span> = Vec::with_capacity(markers.length);
         let note = |at: Nanos, first: &mut Option<Nanos>| {
             *first = Some(first.map_or(at, |f: Nanos| f.min(at)));
         };
@@ -365,28 +366,44 @@ impl<'a> Importer<'a> {
 
             let start = markers.start_time.get(i).copied().unwrap_or(0.0);
             let end = markers.end_time.get(i).copied().unwrap_or(0.0);
-            match markers.phase.get(i).copied().unwrap_or(phase::INSTANT) {
+            let span = match markers.phase.get(i).copied().unwrap_or(phase::INSTANT) {
                 phase::INTERVAL => {
-                    let (from, to) = (self.nanos(start), self.nanos(end));
-                    recorder.push(enter(from, id, func));
-                    recorder.push(exit(to, id, func));
-                    note(from, &mut first);
                     self.report.call_markers += 1;
+                    Span {
+                        func,
+                        start: Some(self.nanos(start)),
+                        end: Some(self.nanos(end)),
+                    }
                 }
                 phase::INTERVAL_START => {
-                    let at = self.nanos(start);
-                    recorder.push(enter(at, id, func));
-                    note(at, &mut first);
                     self.report.half_call_markers += 1;
+                    Span {
+                        func,
+                        start: Some(self.nanos(start)),
+                        end: None,
+                    }
                 }
                 phase::INTERVAL_END => {
-                    let at = self.nanos(end);
-                    recorder.push(exit(at, id, func));
-                    note(at, &mut first);
                     self.report.half_call_markers += 1;
+                    Span {
+                        func,
+                        start: None,
+                        end: Some(self.nanos(end)),
+                    }
                 }
-                _ => self.report.markers_ignored += 1,
+                _ => {
+                    self.report.markers_ignored += 1;
+                    continue;
+                }
+            };
+            if let Some(at) = span.start.or(span.end) {
+                note(at, &mut first);
             }
+            spans.push(span);
+        }
+
+        for event in nesting_order(spans, id) {
+            recorder.push(event);
         }
         first
     }
@@ -415,6 +432,64 @@ impl<'a> Importer<'a> {
             .fold(0.0f64, f64::max);
         self.nanos(last_sample.max(last_marker))
     }
+}
+
+/// One call marker, as an interval. `None` is an edge of the capture: a call
+/// already running when it started, or still running when it froze.
+struct Span {
+    func: FuncId,
+    start: Option<Nanos>,
+    end: Option<Nanos>,
+}
+
+impl Span {
+    /// `None` as +∞, so that a call that never returned outlasts everything.
+    fn end_key(&self) -> (bool, Nanos) {
+        self.end.map_or((true, 0), |end| (false, end))
+    }
+
+    fn contains(&self, inner: &Span) -> bool {
+        // `Option`'s own order already treats a missing start as -∞.
+        self.start <= inner.start && inner.end_key() <= self.end_key()
+    }
+}
+
+/// Turn one thread's call markers back into enter/exit events, in an order the
+/// call matcher will pair correctly.
+///
+/// A marker is an interval, not a pair of events, so the order the two events
+/// originally arrived in is gone. That matters because the clock is coarse
+/// (~42ns on Apple Silicon): a callee and its caller returning back to back
+/// often share a timestamp, and [`crate::calls`] breaks timestamp ties by
+/// arrival order. Emitting markers one by one would put the caller's exit
+/// ahead of the callee's and turn one call into two unclosed halves. So the
+/// nesting is rebuilt from the intervals — outermost first, then a stack —
+/// and events are emitted in the order a real call stack would produce them.
+fn nesting_order(mut spans: Vec<Span>, thread: ThreadId) -> Vec<Event> {
+    // Stable, so identical intervals (recursion, or zero-length calls) keep
+    // marker order and nest rather than interleave.
+    spans.sort_by_key(|s| (s.start, std::cmp::Reverse(s.end_key())));
+
+    let mut events = Vec::with_capacity(spans.len() * 2);
+    let mut open: Vec<Span> = Vec::new();
+    let close = |span: Span, events: &mut Vec<Event>| {
+        if let Some(at) = span.end {
+            events.push(exit(at, thread, span.func));
+        }
+    };
+    for span in spans {
+        while open.last().is_some_and(|top| !top.contains(&span)) {
+            close(open.pop().expect("checked above"), &mut events);
+        }
+        if let Some(at) = span.start {
+            events.push(enter(at, thread, span.func));
+        }
+        open.push(span);
+    }
+    while let Some(top) = open.pop() {
+        close(top, &mut events);
+    }
+    events
 }
 
 fn enter(at: Nanos, thread: ThreadId, func: FuncId) -> Event {
