@@ -124,6 +124,15 @@ pub struct FlambeMeta {
     /// means the profile is incomplete and must say so.
     pub dropped: u64,
     pub threads: Vec<FlambeThread>,
+    /// Each function's offset from its module's preferred base, indexed like
+    /// `shared.funcTable`.
+    ///
+    /// This is part of a function's identity (see
+    /// [`FunctionTable`](crate::intern::FunctionTable)), so it has to come back.
+    /// The standard place for it is `frameTable.address`, but in v71 an address
+    /// only counts when it comes with a `lib`, and Flambé writes no libs, so
+    /// the offset goes here instead.
+    pub module_offsets: Vec<Option<u64>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -223,6 +232,9 @@ pub struct StackTable {
 #[serde(default, rename_all = "camelCase")]
 pub struct FrameTable {
     pub length: usize,
+    /// Which of the optional columns hold a real value in each row, as
+    /// [`frame_flag`] bits. A column whose bit is unset holds a placeholder (we
+    /// write 0) that readers must ignore.
     pub flags: Vec<u8>,
     pub func: Vec<u32>,
     pub category: Vec<u32>,
@@ -375,6 +387,25 @@ pub mod phase {
     pub const INTERVAL: u8 = 1;
     pub const INTERVAL_START: u8 = 2;
     pub const INTERVAL_END: u8 = 3;
+}
+
+/// The `frameTable.flags` bits, as of version 71.
+///
+/// From the profiler's `FrameFlag` enum, and the snapshot of it in its v71
+/// upgrader (`processed-profile-versioning.ts`). They replace v70's in-band
+/// `null` and `-1` sentinels.
+pub mod frame_flag {
+    pub const IS_INLINED: u8 = 1 << 0;
+    /// `address` *and* `lib` are meaningful. One bit covers both: an address
+    /// only means something relative to a library.
+    pub const HAS_ADDRESS: u8 = 1 << 1;
+    /// `category` and `subcategory` are meaningful. Without it a frame takes its
+    /// caller's category, and a root frame the default one.
+    pub const HAS_CATEGORY: u8 = 1 << 2;
+    pub const HAS_NATIVE_SYMBOL: u8 = 1 << 3;
+    pub const HAS_LINE: u8 = 1 << 4;
+    pub const HAS_COLUMN: u8 = 1 << 5;
+    pub const HAS_ORIGINAL_LOCATION: u8 = 1 << 6;
 }
 
 /// Category indices, in the order [`categories`] returns them.

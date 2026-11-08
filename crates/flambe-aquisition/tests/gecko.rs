@@ -17,7 +17,9 @@
 use std::sync::Arc;
 
 use flambe_aquisition::backend::FunctionSpec;
-use flambe_aquisition::gecko::schema::{PROCESSED_PROFILE_VERSION, Profile, phase};
+use flambe_aquisition::gecko::schema::{
+    PROCESSED_PROFILE_VERSION, Profile, category, frame_flag, phase,
+};
 use flambe_aquisition::gecko::{GeckoError, export, import, to_json};
 use flambe_aquisition::{CallTree, Capture, RenderOptions, ThreadId, Window, calls, render};
 
@@ -91,6 +93,7 @@ fn validate(profile: &Profile) {
         ("address", frames.address.len()),
         ("lib", frames.lib.len()),
         ("nativeSymbol", frames.native_symbol.len()),
+        ("flags", frames.flags.len()),
     ] {
         assert_eq!(len, frames.length, "frameTable.{name} is the wrong length");
     }
@@ -123,11 +126,35 @@ fn validate(profile: &Profile) {
             "frameTable.category[{i}] = {category} is not a category"
         );
     }
-    for (i, &original) in frames.original_location.iter().enumerate() {
-        assert!(
-            original == -1 || (original as usize) < shared.source_location_table.length,
-            "frameTable.originalLocation[{i}] = {original} has nothing to point at"
+    // v71: a column only means something where its flag bit says so, and those
+    // are the only places it has to point at something.
+    let known = frame_flag::IS_INLINED
+        | frame_flag::HAS_ADDRESS
+        | frame_flag::HAS_CATEGORY
+        | frame_flag::HAS_NATIVE_SYMBOL
+        | frame_flag::HAS_LINE
+        | frame_flag::HAS_COLUMN
+        | frame_flag::HAS_ORIGINAL_LOCATION;
+    for (i, &flags) in frames.flags.iter().enumerate() {
+        assert_eq!(
+            flags & !known,
+            0,
+            "frameTable.flags[{i}] = {flags:#x} has unknown bits"
         );
+        if flags & frame_flag::HAS_ADDRESS != 0 {
+            let lib = frames.lib[i];
+            assert!(
+                lib >= 0 && (lib as usize) < profile.libs.len(),
+                "frameTable.lib[{i}] = {lib} is not a lib, but HasAddress is set"
+            );
+        }
+        if flags & frame_flag::HAS_ORIGINAL_LOCATION != 0 {
+            let original = frames.original_location[i];
+            assert!(
+                original >= 0 && (original as usize) < shared.source_location_table.length,
+                "frameTable.originalLocation[{i}] = {original} has nothing to point at"
+            );
+        }
     }
     for (i, &frame) in stacks.frame.iter().enumerate() {
         assert!(
@@ -255,6 +282,40 @@ fn the_exported_json_parses_back_into_the_same_profile() {
     assert_eq!(raw["meta"]["sampleUnits"]["threadCPUDelta"], "ns");
     assert!(raw["threads"][0]["samples"]["threadCPUDelta"].is_array());
     assert!(raw["shared"]["frameTable"]["innerWindowID"].is_array());
+}
+
+#[test]
+fn every_frame_states_its_category_so_instrumented_code_is_coloured() {
+    let capture = busy_capture();
+    let (profile, _) = export(&capture, &Window::all());
+    let frames = &profile.shared.frame_table;
+    let instrumented = capture.meta().instrumented[0];
+
+    for i in 0..frames.length {
+        // Without the flag the profiler ignores `category` and the frame takes
+        // its caller's instead, which is how every frame came out "Other".
+        assert_ne!(
+            frames.flags[i] & frame_flag::HAS_CATEGORY,
+            0,
+            "frame {i} does not set HasCategory"
+        );
+        // Flambé writes no libs, so no address can be claimed.
+        assert_eq!(
+            frames.flags[i] & frame_flag::HAS_ADDRESS,
+            0,
+            "frame {i} claims an address without a lib"
+        );
+        let expected = if frames.func[i] == instrumented.0 {
+            category::INSTRUMENTED
+        } else {
+            category::OTHER
+        };
+        assert_eq!(frames.category[i], expected, "frame {i}");
+    }
+    assert!(
+        frames.category.contains(&category::INSTRUMENTED),
+        "the instrumented function is one of the frames"
+    );
 }
 
 // -- the round trip ------------------------------------------------------------
@@ -547,4 +608,71 @@ fn a_foreign_profile_without_our_metadata_still_yields_a_call_tree() {
     // boot clock — correct durations, different absolute instants.
     assert_eq!(reimported.meta().started_at, 0);
     assert_eq!(reimported.duration(), capture.duration());
+}
+
+/// `(name, module, module_offset)` for every function, which is what a
+/// function's identity is made of.
+fn identities(capture: &Capture) -> Vec<(String, String, Option<u64>)> {
+    let mut out: Vec<_> = capture
+        .tables()
+        .functions
+        .iter()
+        .map(|(id, f)| {
+            (
+                capture.function_name(id).to_owned(),
+                capture.string(f.module).unwrap_or_default().to_owned(),
+                f.module_offset,
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn a_round_trip_keeps_each_functions_module_offset() {
+    let capture = busy_capture();
+    let (profile, _) = export(&capture, &Window::all());
+    let (reimported, _) = import(&profile).expect("import");
+    assert!(
+        identities(&capture)
+            .iter()
+            .any(|(_, _, offset)| offset.is_some()),
+        "the fixture has functions placed at an offset"
+    );
+    assert_eq!(identities(&reimported), identities(&capture));
+}
+
+#[test]
+fn a_foreign_frame_address_counts_only_when_its_flag_says_so() {
+    let capture = busy_capture();
+    let (mut profile, _) = export(&capture, &Window::all());
+    profile.meta.flambe = None;
+    let frames = &mut profile.shared.frame_table;
+    for i in 0..frames.length {
+        frames.address[i] = 0x1000 + i as i64;
+    }
+
+    // Unflagged, the address is a placeholder and must not become an offset.
+    let (reimported, _) = import(&profile).expect("import");
+    assert!(
+        identities(&reimported)
+            .iter()
+            .all(|(_, _, offset)| offset.is_none())
+    );
+
+    // Flagged, it is the frame's real address relative to its lib.
+    let frames = &mut profile.shared.frame_table;
+    frames.flags[0] |= frame_flag::HAS_ADDRESS;
+    let func = frames.func[0];
+    let (reimported, _) = import(&profile).expect("import");
+    let with_offset: Vec<_> = identities(&reimported)
+        .into_iter()
+        .filter_map(|(_, _, offset)| offset)
+        .collect();
+    assert_eq!(
+        with_offset,
+        vec![0x1000],
+        "only frame 0 (func {func}) was flagged"
+    );
 }

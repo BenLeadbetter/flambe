@@ -65,6 +65,8 @@ struct Exporter<'a> {
     window: &'a Window,
     /// Capture-clock time that Gecko's relative milliseconds count from.
     origin: Nanos,
+    /// Filled in by `shared`, indexed like `funcTable`, for `meta.flambe`.
+    module_offsets: Vec<Option<u64>>,
     report: ExportReport,
 }
 
@@ -78,6 +80,7 @@ impl<'a> Exporter<'a> {
             capture,
             window,
             origin,
+            module_offsets: Vec::new(),
             report: ExportReport::default(),
         }
     }
@@ -100,6 +103,10 @@ impl<'a> Exporter<'a> {
                 // profiler has nothing to look up — which also means we do not
                 // have to invent the `breakpadId` we do not have. Module names
                 // still reach the UI, through `resourceTable`.
+                //
+                // NOTE: with no libs, no frame can have `HasAddress` (v71 ties
+                // an address to a lib), so module offsets travel in
+                // `meta.flambe` instead.
                 libs: Vec::new(),
                 shared,
                 threads,
@@ -155,23 +162,28 @@ impl<'a> Exporter<'a> {
             funcs.column_number.push(None);
             funcs.original_location.push(None);
             funcs.length += 1;
+            self.module_offsets.push(function.module_offset);
 
             let category = if instrumented.contains(&id) {
                 schema::category::INSTRUMENTED
             } else {
                 schema::category::OTHER
             };
-            frames.flags.push(0);
+            // NOTE: every frame states its category. Without `HasCategory` a
+            // frame inherits its caller's, so the instrumented colour would
+            // never appear on the function itself, and would leak into
+            // everything it calls.
+            frames.flags.push(frame_flag::HAS_CATEGORY);
             frames.func.push(id.0);
             frames.category.push(category);
             frames.subcategory.push(0);
+            // The rest are v71 placeholders: their flag bits are unset, so the
+            // profiler ignores them.
             frames.line.push(0);
             frames.column.push(0);
-            frames
-                .address
-                .push(function.module_offset.map_or(-1, |o| o as i64));
-            frames.lib.push(-1);
-            frames.native_symbol.push(-1);
+            frames.address.push(0);
+            frames.lib.push(0);
+            frames.native_symbol.push(0);
             frames.inner_window_id.push(0.0);
             frames.original_location.push(0);
             frames.length += 1;
@@ -197,14 +209,8 @@ impl<'a> Exporter<'a> {
             native_symbols: NativeSymbols::default(),
             resource_table: resources,
             sources: SourceTable::default(),
-            // One all-null row, so that `frameTable.originalLocation`'s zeroes
-            // index something that exists.
-            source_location_table: SourceLocationTable {
-                length: 1,
-                source: vec![None],
-                line: vec![None],
-                column: vec![None],
-            },
+            // Empty: no frame sets `HasOriginalLocation`, so nothing indexes it.
+            source_location_table: SourceLocationTable::default(),
             string_array,
         }
     }
@@ -418,6 +424,7 @@ impl<'a> Exporter<'a> {
                         last_seen: t.last_seen,
                     })
                     .collect(),
+                module_offsets: self.module_offsets.clone(),
             }),
         }
     }

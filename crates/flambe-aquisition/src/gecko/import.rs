@@ -39,7 +39,7 @@ use crate::capture::{Capture, CaptureMeta, Recorder};
 use crate::clock::Nanos;
 use crate::cost::ProbeCost;
 use crate::event::{Event, EventKind};
-use crate::gecko::schema::{self, CALL_MARKER_TYPE, Profile, phase};
+use crate::gecko::schema::{self, CALL_MARKER_TYPE, Profile, frame_flag, phase};
 use crate::gecko::{GeckoError, Result};
 use crate::intern::{FuncId, Function, StackId, Symbol};
 use crate::thread::ThreadId;
@@ -217,16 +217,38 @@ impl<'a> Importer<'a> {
         // (`funcTable`); Flambé's `FuncId` is both. Several frames collapsing
         // onto one function is the expected case and is exactly what
         // `FunctionTable::intern` already deduplicates.
+        //
+        // A module offset comes from `meta.flambe` when we wrote the file, and
+        // otherwise from a frame address -- but only one whose `HasAddress`
+        // flag says it is real. An unflagged address is a placeholder, and
+        // reading it would key every such function on offset 0.
         let mut address_of_func: HashMap<u32, u64> = HashMap::new();
-        for i in 0..shared.frame_table.length {
-            let (Some(&func), Some(&address)) = (
-                shared.frame_table.func.get(i),
-                shared.frame_table.address.get(i),
-            ) else {
-                continue;
-            };
-            if address >= 0 {
-                address_of_func.entry(func).or_insert(address as u64);
+        let ours = self
+            .profile
+            .meta
+            .flambe
+            .as_ref()
+            .map(|f| &f.module_offsets)
+            .filter(|offsets| !offsets.is_empty());
+        if let Some(offsets) = ours {
+            for (func, offset) in offsets.iter().enumerate() {
+                if let Some(offset) = *offset {
+                    address_of_func.insert(func as u32, offset);
+                }
+            }
+        } else {
+            let frames = &shared.frame_table;
+            for i in 0..frames.length {
+                let (Some(&func), Some(&address), Some(&flags)) = (
+                    frames.func.get(i),
+                    frames.address.get(i),
+                    frames.flags.get(i),
+                ) else {
+                    continue;
+                };
+                if flags & frame_flag::HAS_ADDRESS != 0 && address >= 0 {
+                    address_of_func.entry(func).or_insert(address as u64);
+                }
             }
         }
 
