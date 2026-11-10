@@ -164,6 +164,9 @@ flambe-app          The application proper: tokio runtime, uniflow store, the ap
 flambe-tui          ratatui/crossterm frontend over flambe-app's model, including
                     the zoomable flamegraph widget.
 flambe              The binary: CLI parsing, logging setup, wiring.
+flambe-ipc          (planned) Remote control of a running store: intents in, model
+                    views and screen text out, over a local socket. See "Remote
+                    control" under the milestones.
 ```
 
 This replaces an earlier five-crate proposal. `flambe-core` and `flambe-gecko` are
@@ -537,6 +540,57 @@ Constraints inherited from M0 — see
 >   recorded is accepted.
 > - **Unloaded, the poll loop runs at 28 Hz with a 1.55 ms drain.** The loaded case — the
 >   threading doc's 76–85 ms — needs instrumentation from the TUI, which is M4.
+
+### Remote control — `flambe-ipc`
+
+Not a milestone of its own. It is cross-cutting tooling, and best done before M4, whose
+loop (select, instrument, record again) is the hardest thing in the plan to check by hand.
+
+**Why it is cheap.** Every user interaction is already an `Action`, and the model is
+already a value, so the whole app can be driven and observed without a terminal. An IPC
+server is a second source of actions next to the keyboard and a second reader of the
+model next to the TUI. It adds no new path into the reducer.
+
+**What it buys.**
+
+- **E2E tests of the real binary.** `crates/flambe-app/tests/store.rs` already drives the
+  store in-process. The new coverage is out-of-process: the real CLI, logging, the
+  acquisition thread and a live target, with a test or a script as the user.
+- **An agent can drive Flambé.** Today a manual check stops at "ask the user to press
+  space". With remote control, an agent can attach, record, freeze, select a window
+  and read back what is on screen, then report evidence instead of instructions.
+
+**Sketch** (to be settled when the work starts):
+
+- **Transport: newline-delimited JSON over a Unix domain socket.** It needs no
+  framework, a test can speak it with `std` alone, and `socat` can speak it by hand.
+  The server is enabled only when `FLAMBE_IPC=<socket path>` is set. The socket is
+  created mode `0600`, because whoever can reach it can attach to and instrument
+  processes as the user.
+- **What goes in: intents, not `Action`.** `Action` mixes what the user asks for
+  (`ToggleRecording`, `MoveCursor`, `Attach`) with results that only effects should
+  produce (`Attached`, `CaptureAdvanced(Arc<Capture>)`). A remote client must not be able
+  to forge the latter, and captures do not serialise. So the protocol carries a
+  serialisable intent enum that maps onto the user-facing actions, exactly what a
+  keypress can produce and no more. A new key binding should be a new intent, so the two
+  stay in step.
+- **What comes out:**
+  - _A model view_: a small, stable, serialisable summary such as the phase, the capture
+    id, generation and sample count, the cursor and the window. It is not the model
+    itself, which holds `Arc<Capture>`.
+  - _Screen text_ on request: the TUI drawn into ratatui's `TestBackend` at a given
+    size, as the lane tests already do. A client then sees what a user would see.
+    `flambe-ipc` must not depend on `flambe-tui`, so the binary supplies the renderer.
+- **Waiting, not sleeping.** The server can stream a model view on every change (it holds
+  a `Reader`, which already dedupes), and clients wait for a condition with a timeout,
+  such as "phase is frozen". Tests that sleep and hope are the flaky kind.
+- **A headless mode instead of a separate test binary.** `flambe attach <pid> --headless`
+  would run the store, acquisition and the IPC server with no terminal. That is the
+  "test binary", and it is still the shipped wiring.
+
+**Open:** whether intents should also be replayable from a file, so the same format
+serves session replay (see [Application model](#application-model)). Also whether the
+model view needs a version number from the start.
 
 ### M4 — Close the loop
 
