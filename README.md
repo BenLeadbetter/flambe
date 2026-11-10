@@ -15,8 +15,9 @@ suspicious, instrument exactly that function on the still-running process, recor
 
 ## Development
 
-The day-to-day commands are in the [justfile](justfile) (install
-[`just`](https://github.com/casey/just) with `brew install just`; `just` alone lists them):
+The day-to-day commands are in the [justfile](justfile). [`just`](https://github.com/casey/just)
+comes with the Nix dev shell (`nix develop`), or install it with `brew install just`.
+`just` alone lists the commands:
 
 | Command | What it does |
 | --- | --- |
