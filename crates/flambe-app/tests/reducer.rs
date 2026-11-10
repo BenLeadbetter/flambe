@@ -206,3 +206,141 @@ fn quitting_while_detached_is_immediate() {
     assert!(commands.is_empty());
     assert!(model.finished());
 }
+
+/// Idle over a frozen capture of [`support::three_samples`]: span 1000..=3000.
+fn frozen() -> Model {
+    let (mut session, snapshot) = support::recording();
+    let id = snapshot.id();
+    let capture = session.freeze().expect("freeze");
+    let (model, _) = run(
+        idle(),
+        [
+            Action::ToggleRecording,
+            Action::RecordingStarted(id),
+            Action::CaptureAdvanced(snapshot),
+            Action::ToggleRecording,
+            Action::CaptureFrozen(capture),
+        ],
+    );
+    assert_eq!(model.phase, Phase::Idle);
+    model
+}
+
+fn cursor(by: i32, extend: bool) -> Action {
+    Action::MoveCursor {
+        by,
+        columns: 10,
+        extend,
+    }
+}
+
+/// The first nanosecond of each of the ten columns over 1000..=3000: 2001 ns
+/// split ten ways, rounded up. Worked by hand, not by calling `TimeScale`, so
+/// this checks the arithmetic rather than repeating it.
+const STARTS: [u64; 10] = [1000, 1201, 1401, 1601, 1801, 2001, 2201, 2401, 2601, 2801];
+
+#[test]
+fn the_first_move_places_the_cursor_at_the_end_it_points_away_from() {
+    let (model, commands) = run(frozen(), [cursor(1, false)]);
+    assert_eq!(model.cursor, Some(STARTS[0]));
+    assert!(commands.is_empty());
+
+    let (model, _) = run(frozen(), [cursor(-1, false)]);
+    assert_eq!(model.cursor, Some(STARTS[9]));
+    assert_eq!(model.window, Window::all(), "moving alone selects nothing");
+}
+
+#[test]
+fn extending_selects_whole_columns_from_where_the_cursor_was() {
+    let (model, _) = run(
+        frozen(),
+        [
+            cursor(1, false),
+            cursor(3, false),
+            cursor(1, true),
+            cursor(1, true),
+        ],
+    );
+    assert_eq!(model.anchor, Some(STARTS[3]));
+    assert_eq!(model.cursor, Some(STARTS[5]));
+    // Through the *end* of column 5, not its start: the column under the
+    // cursor is in the selection.
+    assert_eq!(
+        model.window,
+        Window::all().between(STARTS[3], STARTS[6] - 1)
+    );
+
+    // Back past the anchor: the selection flips to the other side of it.
+    let (model, _) = run(model, [cursor(-4, true)]);
+    assert_eq!(model.cursor, Some(STARTS[1]));
+    assert_eq!(
+        model.window,
+        Window::all().between(STARTS[1], STARTS[4] - 1)
+    );
+}
+
+#[test]
+fn the_cursor_stops_at_the_ends_and_the_last_column_ends_at_the_capture() {
+    let (model, _) = run(frozen(), [cursor(1, false), cursor(100, true)]);
+    assert_eq!(model.cursor, Some(STARTS[9]));
+    assert_eq!(model.window, Window::all().between(STARTS[0], 3000));
+
+    let (model, _) = run(model, [cursor(-100, false)]);
+    assert_eq!(model.cursor, Some(STARTS[0]));
+}
+
+#[test]
+fn a_plain_move_or_escape_drops_the_selection() {
+    let selecting = run(frozen(), [cursor(1, false), cursor(2, true)]).0;
+    assert!(selecting.anchor.is_some());
+
+    let (moved, _) = run(selecting.clone(), [cursor(1, false)]);
+    assert_eq!((moved.anchor, moved.window), (None, Window::all()));
+
+    let (cleared, _) = run(selecting.clone(), [Action::ClearSelection]);
+    assert_eq!((cleared.anchor, cleared.window), (None, Window::all()));
+    assert_eq!(cleared.cursor, selecting.cursor, "escape keeps the cursor");
+}
+
+#[test]
+fn the_cursor_does_not_move_while_recording() {
+    let (_session, snapshot) = support::recording();
+    let (model, _) = run(
+        idle(),
+        [
+            Action::ToggleRecording,
+            Action::RecordingStarted(snapshot.id()),
+            Action::CaptureAdvanced(snapshot),
+            cursor(1, true),
+        ],
+    );
+    assert_eq!((model.cursor, model.anchor), (None, None));
+    assert_eq!(model.window, Window::all());
+}
+
+#[test]
+fn a_new_recording_forgets_the_old_cursor_and_selection() {
+    let selecting = run(frozen(), [cursor(1, false), cursor(2, true)]).0;
+    let (model, _) = run(
+        selecting,
+        [
+            Action::ToggleRecording,
+            Action::RecordingStarted(flambe_aquisition::CaptureId(999)),
+        ],
+    );
+    assert_eq!((model.cursor, model.anchor), (None, None));
+    assert_eq!(model.window, Window::all());
+}
+
+#[test]
+fn zero_columns_is_ignored_rather_than_dividing_by_zero() {
+    let (model, _) = run(
+        frozen(),
+        [Action::MoveCursor {
+            by: 1,
+            columns: 0,
+            extend: false,
+        }],
+    );
+    assert_eq!(model.cursor, None);
+}

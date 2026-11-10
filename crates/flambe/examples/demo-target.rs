@@ -10,6 +10,10 @@
 //! busy threads sampled at 1 kHz each, the header's sample count should rise by
 //! about 2,000 a second.
 //!
+//! `--sleeper` adds a third thread that works for 200 ms and sleeps for 200 ms,
+//! so the thread lanes have a waiting state to show. It is off by default to
+//! keep the sample-rate check at two threads.
+//!
 //! An example may print; the no-stdout rule exists because the TUI owns the
 //! terminal, and this is not the TUI.
 
@@ -55,6 +59,17 @@ fn work() -> ! {
     }
 }
 
+/// Alternate 200 ms of work with 200 ms asleep.
+fn sleeper() -> ! {
+    loop {
+        let began = std::time::Instant::now();
+        while began.elapsed() < std::time::Duration::from_millis(200) {
+            flambe_probe_a();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
 fn main() {
     println!("pid={}", std::process::id());
     println!(
@@ -66,8 +81,15 @@ fn main() {
         .name("worker".into())
         .spawn(work)
         .expect("worker thread");
+    if std::env::args().any(|a| a == "--sleeper") {
+        std::thread::Builder::new()
+            .name("sleeper".into())
+            .spawn(sleeper)
+            .expect("sleeper thread");
+    }
 
-    // NOTE: the main thread works too, and there is no third thread, so the
-    // capture has exactly two threads to check the sample rate against.
+    // NOTE: the main thread works too, and without `--sleeper` there is no
+    // third thread, so the capture has exactly two threads to check the sample
+    // rate against.
     work();
 }

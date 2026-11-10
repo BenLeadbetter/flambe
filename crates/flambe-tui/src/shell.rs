@@ -1,4 +1,6 @@
-//! The application shell: what Flambé shows before it has any views.
+//! The application shell: the header, the views, a notice line and the key bar.
+
+use std::cell::Cell;
 
 use flambe_app::{Action, Model, Phase, Severity};
 use ratatui::Frame;
@@ -9,6 +11,7 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 use uniflow::{Context, Deps, Read, Reader};
 
 use crate::keys::action_for;
+use crate::lanes;
 
 /// The status header, the body, a notice line and the key bar.
 ///
@@ -16,16 +19,25 @@ use crate::keys::action_for;
 pub struct Shell<D: Deps = ()> {
     model: Reader<Model>,
     context: Context<Action, D>,
+    /// How many columns the thread lanes were last drawn across.
+    ///
+    /// NOTE: layout, not model state. It is what turns "one column right" into
+    /// a span of time, and only the last draw knows it.
+    lane_columns: Cell<u16>,
 }
 
 impl<D: Deps> Shell<D> {
     pub fn new(model: Reader<Model>, context: Context<Action, D>) -> Self {
-        Shell { model, context }
+        Shell {
+            model,
+            context,
+            lane_columns: Cell::new(0),
+        }
     }
 
     /// Dispatch whatever this key means. Returns whether it meant anything.
     pub fn handle_key(&self, key: crossterm::event::KeyEvent) -> bool {
-        match action_for(key) {
+        match action_for(key, self.lane_columns.get()) {
             Some(action) => {
                 self.context.dispatch(action);
                 true
@@ -35,12 +47,15 @@ impl<D: Deps> Shell<D> {
     }
 
     pub fn draw(&self, frame: &mut Frame) {
-        draw(frame, &self.model.get());
+        self.lane_columns.set(draw(frame, &self.model.get()));
     }
 }
 
 /// Draw a model. Separate from [`Shell`] so a test can draw one directly.
-pub fn draw(frame: &mut Frame, model: &Model) {
+///
+/// Returns how many columns the thread lanes were drawn across (`0` without
+/// lanes), for [`action_for`].
+pub fn draw(frame: &mut Frame, model: &Model) -> u16 {
     let [header, body, notice, keys] = Layout::vertical([
         // Two lines inside the border: the status, then the dropped-events warning.
         Constraint::Length(4),
@@ -54,7 +69,7 @@ pub fn draw(frame: &mut Frame, model: &Model) {
         Paragraph::new(header_lines(model)).block(Block::default().borders(Borders::ALL)),
         header,
     );
-    draw_body(frame, body, model);
+    let columns = draw_body(frame, body, model);
     if let Some(n) = &model.notice {
         let style = match n.severity {
             Severity::Warning => Style::default().fg(Color::Yellow),
@@ -66,6 +81,7 @@ pub fn draw(frame: &mut Frame, model: &Model) {
         );
     }
     frame.render_widget(Paragraph::new(key_bar(model)).dim(), keys);
+    columns
 }
 
 /// The header, in PLAN.md §5's shape.
@@ -114,18 +130,20 @@ pub fn header_lines(model: &Model) -> Vec<Line<'static>> {
     vec![Line::from(first), Line::from(second)]
 }
 
-fn draw_body(frame: &mut Frame, area: Rect, model: &Model) {
+fn draw_body(frame: &mut Frame, area: Rect, model: &Model) -> u16 {
     let text = match (&model.capture, model.phase) {
         (_, Phase::Detached) => "Not attached.".to_string(),
+        (Some(c), _) if !c.is_empty() => return lanes::draw(frame, area, model, c),
         (None, Phase::Idle) => "Press space to record.".to_string(),
         (Some(c), Phase::Recording { .. }) => format!("Recording capture {}…", c.id()),
         (Some(c), _) => format!(
-            "Capture {} is frozen. Press space to record another.",
+            "Capture {} is empty. Press space to record another.",
             c.id()
         ),
         (None, _) => String::new(),
     };
     frame.render_widget(Paragraph::new(text), area);
+    0
 }
 
 fn key_bar(model: &Model) -> Line<'static> {
@@ -134,7 +152,14 @@ fn key_bar(model: &Model) -> Line<'static> {
     } else {
         "[space] record"
     };
-    Line::from(format!("{space}  [q] quit"))
+    let frozen = model.capture.as_ref().is_some_and(|c| c.is_frozen());
+    if frozen && !model.phase.is_recording() {
+        Line::from(format!(
+            "{space}  [←→] move  [shift ←→] select  [esc] whole capture  [q] quit"
+        ))
+    } else {
+        Line::from(format!("{space}  [q] quit"))
+    }
 }
 
 fn seconds(nanos: u64) -> String {

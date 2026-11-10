@@ -16,7 +16,7 @@ use uniflow::{Context, Effect};
 use crate::action::{Action, Op};
 use crate::deps::Deps;
 use crate::model::{Model, Notice, Phase};
-use flambe_aquisition::Window;
+use flambe_aquisition::{TimeScale, Window};
 
 /// How often the poll loop drains the target while recording.
 ///
@@ -84,6 +84,8 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
                 model.phase = Phase::Recording { capture: id };
                 model.capture = None;
                 model.window = Window::all();
+                model.cursor = None;
+                model.anchor = None;
                 model.notice = None;
                 Some(Command::Poll)
             } else {
@@ -136,6 +138,19 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
             model.window = window;
             None
         }
+        Action::MoveCursor {
+            by,
+            columns,
+            extend,
+        } => {
+            move_cursor(&mut model, by, columns, extend);
+            None
+        }
+        Action::ClearSelection => {
+            model.anchor = None;
+            model.window = Window::all();
+            None
+        }
         Action::Detach => detach(&mut model),
         Action::Detached => {
             model.phase = Phase::Detached;
@@ -148,6 +163,52 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
         }
     };
     (model, command)
+}
+
+/// Move the cursor and, with `extend`, the selection that trails it.
+///
+/// Only over a frozen capture. While recording, the capture's span grows every
+/// poll, so the same column is a different time on every frame and a cursor
+/// would drift under the user.
+fn move_cursor(model: &mut Model, by: i32, columns: u16, extend: bool) {
+    let Some(capture) = model.capture.as_ref().filter(|c| c.is_frozen()) else {
+        return;
+    };
+    // NOTE: the same scale the lanes are drawn with, so the cursor lands in
+    // the column the user sees it move to.
+    let Some(scale) = capture
+        .span()
+        .and_then(|span| TimeScale::new(span, columns))
+    else {
+        return;
+    };
+    let last = i32::from(columns - 1);
+    let here = model.cursor.map(|at| scale.column_of(at));
+    let next = match here {
+        Some(column) => (i32::from(column) + by).clamp(0, last) as u16,
+        // The first press puts the cursor at the end it points away from.
+        None if by < 0 => last as u16,
+        None => 0,
+    };
+
+    model.anchor = if extend {
+        model
+            .anchor
+            .or_else(|| Some(scale.start_of(here.unwrap_or(next))))
+    } else {
+        None
+    };
+    model.cursor = Some(scale.start_of(next));
+    // NOTE: there is no thread selection yet, so the window is rebuilt from
+    // the whole capture rather than narrowing whatever it was.
+    model.window = match model.anchor {
+        Some(anchor) => {
+            let anchor = scale.column_of(anchor);
+            let (from, to) = (anchor.min(next), anchor.max(next));
+            Window::all().between(scale.start_of(from), scale.end_of(to))
+        }
+        None => Window::all(),
+    };
 }
 
 fn detach(model: &mut Model) -> Option<Command> {

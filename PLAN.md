@@ -4,8 +4,9 @@
 > live processes, and a capture now projects into a call tree and round-trips through the
 > Firefox Profiler's format. (M2 has one outstanding manual check; see its milestone.)
 > M3 is under way: its first slice — the store, acquisition as an effect, logging and
-> `space` record/freeze in a bare TUI — is done. The views and everything after are still
-> design intent. This document captures that intent and the order in which to attack it.
+> `space` record/freeze in a bare TUI — is done, and its second — thread lanes with a time
+> selection — passes its tests and awaits a live run. The flame graph, the call tree and
+> everything after are still design intent. This document captures that intent and the order in which to attack it.
 
 ## 1. What we are building
 
@@ -508,12 +509,22 @@ Constraints inherited from M0 — see
 - `space` record/freeze against a live process.
 - Logging to both sinks, since from here on stdout is unavailable for debugging.
 
-> **Status: slice 1 of 4 done** — `flambe-app`, the `flambe` binary with both log sinks,
-> and a bare `flambe-tui` shell that records and freezes a live process. Findings:
-> [docs/m3-app.md](docs/m3-app.md). Next: thread lanes, then the flame graph, then the call
-> tree.
+> **Status: slice 1 of 4 done; slice 2 tested, live run pending** — `flambe-app`, the
+> `flambe` binary with both log sinks, a `flambe-tui` shell that records and freezes a live
+> process, and thread lanes coloured by sampled run state with a cursor and a time
+> selection. Findings: [docs/m3-app.md](docs/m3-app.md). Next: the flame graph, then the
+> call tree.
 >
-> The things worth carrying forward:
+> The things worth carrying forward from slice 2:
+>
+> - **One `TimeScale` maps time to columns for both the picture and the cursor**, so a
+>   column is the same nanoseconds in each. Two hand-rolled divisions disagree by one.
+> - **The model stores the cursor and selection as times; `MoveCursor` carries the lane
+>   width.** A resize moves nothing, and the reducer stays pure.
+> - **Building the lanes per draw costs ~4.8 ms per million events in release, 85 ms in
+>   debug.** Affordable at UI rate for a release build; see open question 10.
+>
+> From slice 1:
 >
 > - **The pure reducer returns a `Command`, not an `Effect`.** uniflow's `Effect` is an
 >   opaque boxed future, so a test cannot tell what one asked for. A thin layer turns the
@@ -654,8 +665,10 @@ New questions raised by M0:
     widget. (**half-answered** — M2 built the window: `Window` is a value, every projection
     takes one, and a `CallTree` compares by the `(capture, generation, window)` it came
     from, so both the window and the derived tree can live in the model without a `Reader`
-    deep-comparing anything. What is still open is whether recomputing a projection per
-    frame is affordable — M2 measured nothing about that. M3. M1 made the `Arc<Capture>` half cheap: the event log is a
+    deep-comparing anything. Whether recomputing a projection per frame is affordable is
+    answered for the thread lanes (M3 slice 2): one pass over the events, ~4.8 ms per
+    million in a release build and 85 ms in a debug one, independent of width. The call
+    tree, which walks every sample's stack, is still unmeasured. M1 made the `Arc<Capture>` half cheap: the event log is a
     chain of sealed chunks behind `Arc`s, so a snapshot copies pointers plus one partial
     chunk however long the capture has run.)
 

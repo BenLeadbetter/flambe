@@ -39,6 +39,14 @@ pub enum Scripted {
         timestamp: u64,
         frames: Vec<u64>,
     },
+    /// A sample taken while the thread was in `state`. [`Scripted::Sample`] is
+    /// always [`RunState::Running`].
+    SampleIn {
+        thread: u32,
+        timestamp: u64,
+        frames: Vec<u64>,
+        state: RunState,
+    },
     /// A sample on one of the instrumentation agent's own threads. Flagged the
     /// way a real backend flags them, so the agent-thread filter has something
     /// to filter.
@@ -158,6 +166,19 @@ impl Backend for FakeBackend {
                     timestamp: *timestamp,
                     frames,
                     state: RunState::Running,
+                    truncated: false,
+                    agent_thread: false,
+                }),
+                Scripted::SampleIn {
+                    thread,
+                    timestamp,
+                    frames,
+                    state,
+                } => sink.accept(RawEvent::Sample {
+                    thread: ThreadId(*thread),
+                    timestamp: *timestamp,
+                    frames,
+                    state: *state,
                     truncated: false,
                     agent_thread: false,
                 }),

@@ -12,7 +12,9 @@ use uniflow::{Read, Write};
 fn screen(model: &Model) -> String {
     let mut terminal = Terminal::new(TestBackend::new(100, 10)).unwrap();
     terminal
-        .draw(|f| flambe_tui::shell::draw(f, model))
+        .draw(|f| {
+            flambe_tui::shell::draw(f, model);
+        })
         .unwrap();
     let buffer = terminal.backend().buffer();
     (0..buffer.area.height)
@@ -84,7 +86,7 @@ fn press(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
 
 #[test]
 fn space_records_and_q_or_ctrl_c_quits() {
-    let action = |k| action_for(k).map(|a: Action| format!("{a:?}"));
+    let action = |k| action_for(k, 80).map(|a: Action| format!("{a:?}"));
     assert_eq!(
         action(press(KeyCode::Char(' '), KeyModifiers::NONE)).as_deref(),
         Some("ToggleRecording")
@@ -104,7 +106,7 @@ fn space_records_and_q_or_ctrl_c_quits() {
 fn releasing_space_does_not_toggle_again() {
     let mut release = press(KeyCode::Char(' '), KeyModifiers::NONE);
     release.kind = KeyEventKind::Release;
-    assert!(action_for(release).is_none());
+    assert!(action_for(release, 80).is_none());
 }
 
 #[test]
@@ -128,6 +130,48 @@ fn the_shell_reads_down_and_dispatches_up() {
 
     assert!(shell.handle_key(press(KeyCode::Char(' '), KeyModifiers::NONE)));
     assert!(!shell.handle_key(press(KeyCode::Char('x'), KeyModifiers::NONE)));
+    // An arrow moves by a column of the lanes as last drawn: 100 wide, less
+    // `tid 259 ` for the label.
+    assert!(shell.handle_key(press(KeyCode::Right, KeyModifiers::NONE)));
     uniflow::manual_spawner::step();
-    assert_eq!(sent.get(), ["ToggleRecording"]);
+    assert_eq!(
+        sent.get(),
+        [
+            "ToggleRecording",
+            "MoveCursor { by: 1, columns: 92, extend: false }"
+        ]
+    );
+}
+
+#[test]
+fn arrows_move_shift_selects_and_escape_clears() {
+    let action = |code, modifiers| action_for(press(code, modifiers), 40).map(|a| format!("{a:?}"));
+    let moved = |by: i32, extend: bool| {
+        Some(format!(
+            "MoveCursor {{ by: {by}, columns: 40, extend: {extend} }}"
+        ))
+    };
+    assert_eq!(action(KeyCode::Left, KeyModifiers::NONE), moved(-1, false));
+    assert_eq!(action(KeyCode::Right, KeyModifiers::SHIFT), moved(1, true));
+    assert_eq!(
+        action(KeyCode::Char('h'), KeyModifiers::NONE),
+        moved(-1, false)
+    );
+    assert_eq!(
+        action(KeyCode::Char('L'), KeyModifiers::SHIFT),
+        moved(1, true)
+    );
+    assert_eq!(
+        action(KeyCode::Esc, KeyModifiers::NONE).as_deref(),
+        Some("ClearSelection")
+    );
+}
+
+#[test]
+fn holding_an_arrow_keeps_moving_but_holding_space_does_not_toggle() {
+    let mut repeat = press(KeyCode::Right, KeyModifiers::NONE);
+    repeat.kind = KeyEventKind::Repeat;
+    assert!(action_for(repeat, 40).is_some());
+    repeat.code = KeyCode::Char(' ');
+    assert!(action_for(repeat, 40).is_none());
 }

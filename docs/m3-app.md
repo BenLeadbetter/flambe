@@ -1,8 +1,114 @@
-# M3, slice 1 — the application model, the binary and a bare TUI
+# M3 — the application model and the TUI
+
+M3 is built in four slices. Slice 1 (the store, the binary, a bare shell) and slice 2
+(thread lanes with a time selection) are below; the flame graph and the call tree are
+later slices.
+
+# Slice 2 — thread lanes and the time selection
+
+Status: **tests pass; live run pending** (2026-11-10).
+
+Reproduce:
+
+```sh
+cargo test                                   # everything below except the live run
+just run-example --sleeper                   # prints pid=<N>; a third thread blocks half the time
+just run attach <N>                          # space, wait, space, then ← → and shift+← →
+```
+
+## What exists
+
+| Where                      | What                                                                           | Tested by                                       |
+| -------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------- |
+| `flambe_aquisition::lanes` | `TimeScale` (time ↔ columns) and `Lanes::build`, the per-thread run-state grid | `tests/projections.rs`, the module's unit tests |
+| `flambe-app`               | `Model::cursor`/`anchor`, `Action::MoveCursor`/`ClearSelection`                | `tests/reducer.rs`                              |
+| `flambe-tui::lanes`        | the lanes view, the ruler, the info line                                       | `tests/lanes.rs`                                |
+| `flambe-tui::keys`         | `←`/`→` (or `h`/`l`) move, with shift (or `H`/`L`) select, `esc` clears        | `tests/shell.rs`                                |
+| `demo-target --sleeper`    | a third thread, 200 ms working then 200 ms asleep                              | the live run                                    |
+
+`testing::Scripted` gained `SampleIn`, a sample taken in a chosen `RunState`. `Sample`
+is always `Running`, so nothing above the backend could be tested against waiting threads.
+
+## What the lanes show
+
+One row per thread of the user's program (agent threads are left out, as in
+`Window::all()`), laid across the whole capture. Each column counts the `ThreadSwitch`
+observations that fell in it:
+
+- **Glyph** is how much of the column was on a core: `█` all of it, `▓` at least half,
+  `▒` some, `░` none. **Blank** is no observations, which is not the same as waiting.
+- **Colour** is the state seen most often: green running, blue waiting, red
+  uninterruptible, magenta halted. A tie goes to running.
+
+The lanes are always drawn over the whole capture, never zoomed into the selection: they
+are the overview the selection is made in.
+
+## Design decisions worth carrying forward
+
+**One `TimeScale` for drawing and for the cursor.** The projection buckets events with
+`TimeScale::column_of`, and the reducer moves the cursor with `TimeScale::start_of`.
+`start_of` rounds up, so `column_of(start_of(c)) == c` for every column; with two
+hand-rolled divisions a cursor would sometimes be drawn one column left of where it was
+moved to. A unit test checks the round trip at awkward widths.
+
+**The model stores times; the action carries the width.**
+
+- `Model::cursor` and `Model::anchor` are nanoseconds on the capture clock, so a resize
+  does not move what the user pointed at.
+- `MoveCursor { by, columns, extend }` carries the lane width the key was pressed
+  against. "One column" is a span of time only once the width is known, and the width is
+  the terminal's business. The reducer stays pure and the action replays exactly.
+- The `Shell` remembers the width from its last draw (a `Cell<u16>`, layout rather than
+  model state) and passes it to `action_for`.
+
+**A selection is whole columns.** Its window runs from the start of the anchor's column
+to the _end_ of the cursor's column, so the column under the cursor is in it, and the
+last column ends exactly at the capture's end.
+
+**The cursor only moves over a frozen capture.** While recording, the span grows every
+poll, so a column is a different time on every frame and the cursor would drift under
+the user. A new recording forgets the cursor and the selection with the old window.
+
+**Lanes are built at draw time, not stored.** `Lanes` is a small value (threads ×
+columns) with `rpds` storage and a real `PartialEq`, so it _could_ live in the model, but
+nothing needs it to yet.
+
+## Open question 10: is a projection per frame affordable?
+
+**For the lanes, yes, in a release build.** Building them from a 60 s capture of 8
+threads at 1 kHz (960,000 events), over 20 runs:
+
+| Build   | 80 columns p50 | 200 columns p50 |
+| ------- | -------------- | --------------- |
+| release | 4.7 ms         | 4.8 ms          |
+| debug   | 85 ms          | 85 ms           |
+
+- The cost is one pass over the events, linear in capture length and independent of
+  width. Release stays inside the 33 ms frame up to roughly 6 M events.
+- A redraw only happens when the model changes, so over a frozen capture this is paid
+  once per keypress.
+- **Debug builds are 18× slower**, and `just run` is a debug build. Moving the cursor
+  over a long capture will feel laggy there. If that bites before the flame graph lands,
+  the fix is a memo in the view keyed on `(capture id, generation, columns)`; it was not
+  added because nothing has needed it yet.
+- This answers the question for one cheap projection. The call tree walks every
+  sample's stack, so it is the one to measure next.
+
+Measured with a throwaway test over `FakeBackend` (not kept in the suite, since a timing
+assertion would be flaky). `Lanes::build` was timed alone, not the terminal draw.
+
+## Not done, on purpose
+
+- **No thread selection.** `Window` can select threads, but there is no key for it, and
+  `MoveCursor` rebuilds the window from `Window::all()`.
+- **No zoom of the lanes.** A selection on a long capture is as fine as one column. Zoom
+  arrives with the flame graph, which needs it in both axes.
+- **No mouse.**
+
+# Slice 1 — the application model, the binary and a bare TUI
 
 Status: **done** (2026-11-08). This is the first of M3's slices: the store, acquisition as an
-effect, logging, and `space` record/freeze against a live process. The views (thread
-lanes, the flame graph, the call tree) are later slices.
+effect, logging, and `space` record/freeze against a live process.
 
 Reproduce:
 
@@ -13,7 +119,7 @@ cargo run -p flambe -- attach <N>            # in another terminal: space, wait,
 log stream --level debug --predicate 'subsystem == "dev.flambe"'   # in another terminal
 ```
 
-## What exists
+## What exists (slice 1)
 
 | Crate        | What                                                                | Tested by                                                                            |
 | ------------ | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |

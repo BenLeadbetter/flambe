@@ -33,6 +33,22 @@ pub enum Action {
     /// `space`: start recording when idle, freeze when recording.
     ToggleRecording,
     SetWindow(Window),
+    /// Move the thread lanes' cursor `by` columns, in lanes `columns` wide.
+    ///
+    /// The width travels with the action because "one column" is a span of
+    /// time only once you know how many columns the capture is laid across,
+    /// and that is the terminal's business. The model stores the resulting
+    /// time, so a later resize changes nothing.
+    ///
+    /// With `extend`, the cursor drags a time selection from where it was;
+    /// without, any selection is dropped.
+    MoveCursor {
+        by: i32,
+        columns: u16,
+        extend: bool,
+    },
+    /// Drop the time selection: the window goes back to the whole capture.
+    ClearSelection,
     Quit,
 
     // From acquisition.

@@ -6,10 +6,12 @@
 //! session or a backend, so each one can be driven from a plain
 //! `uniflow::State` in a test and drawn into ratatui's `TestBackend`.
 //!
-//! For now this is only the [`Shell`]: a status header, a notice line and a key
-//! bar. The views (thread lanes, flame graph, call tree) arrive in later M3 slices.
+//! The [`Shell`] holds a status header, the views, a notice line and a key bar.
+//! The only view so far is the thread [`lanes`]; the flame graph and the call
+//! tree arrive in later M3 slices.
 
 pub mod keys;
+pub mod lanes;
 pub mod shell;
 
 pub use keys::action_for;

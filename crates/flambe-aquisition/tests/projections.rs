@@ -10,8 +10,8 @@
 
 use flambe_aquisition::backend::FunctionSpec;
 use flambe_aquisition::{
-    CallTree, CallTreeNode, Capture, NodeId, RenderOptions, Session, ThreadId, Window, calls,
-    function_stats, render,
+    CallTree, CallTreeNode, Capture, Lanes, NodeId, RenderOptions, RunState, Session, ThreadId,
+    Window, calls, function_stats, render,
 };
 
 mod support;
@@ -351,4 +351,90 @@ fn an_empty_capture_renders_as_nothing_rather_than_panicking() {
         render(&tree, &capture, &RenderOptions::default()),
         "(no samples)\n"
     );
+}
+
+fn sampled_in(thread: u32, timestamp: u64, state: RunState) -> Scripted {
+    Scripted::SampleIn {
+        thread,
+        timestamp,
+        frames: vec![BASE + 0x20],
+        state,
+    }
+}
+
+/// The run states in each column of `thread`'s lane, as `(running, waiting)`.
+fn lane_counts(lanes: &Lanes, thread: u32) -> Vec<(u32, u32)> {
+    lanes
+        .lanes()
+        .find(|l| l.thread == ThreadId(thread))
+        .expect("lane")
+        .buckets
+        .iter()
+        .map(|b| (b.count(RunState::Running), b.count(RunState::Waiting)))
+        .collect()
+}
+
+#[test]
+fn a_lane_counts_each_sampled_state_in_the_column_it_fell_in() {
+    // 0..=999 across 10 columns: column c covers [100c, 100c + 99].
+    let (_s, capture) = frozen(vec![
+        sampled_in(259, 0, RunState::Running),
+        sampled_in(259, 50, RunState::Running),
+        sampled_in(259, 99, RunState::Waiting),
+        sampled_in(259, 100, RunState::Waiting),
+        sampled_in(259, 999, RunState::Running),
+        sampled_in(515, 450, RunState::Waiting),
+    ]);
+    let lanes = Lanes::build(&capture, &Window::all(), 10).expect("lanes");
+
+    assert_eq!(lanes.len(), 2);
+    assert_eq!(
+        lane_counts(&lanes, 259),
+        [
+            (2, 1),
+            (0, 1),
+            (0, 0),
+            (0, 0),
+            (0, 0),
+            (0, 0),
+            (0, 0),
+            (0, 0),
+            (0, 0),
+            (1, 0),
+        ]
+    );
+    // A thread that was only seen once is one observation, not a filled lane:
+    // the columns either side of it are no evidence, not "waiting".
+    let other = lane_counts(&lanes, 515);
+    assert_eq!(other[4], (0, 1));
+    assert_eq!(other.iter().filter(|c| **c != (0, 0)).count(), 1);
+}
+
+#[test]
+fn lanes_cover_the_window_and_leave_out_the_agent() {
+    let (_s, capture) = frozen(vec![
+        sampled_in(259, 0, RunState::Running),
+        sampled_in(259, 500, RunState::Running),
+        sampled_in(259, 999, RunState::Running),
+        Scripted::AgentSample {
+            thread: 777,
+            timestamp: 500,
+            frames: vec![BASE + 0x20],
+        },
+    ]);
+
+    let all = Lanes::build(&capture, &Window::all(), 10).expect("lanes");
+    assert_eq!(all.len(), 1, "the agent's thread is not the user's program");
+
+    // A window over the middle: its range becomes the scale, and the samples
+    // outside it are not counted at the clamped ends.
+    let middle = Lanes::build(&capture, &Window::all().between(400, 599), 2).expect("lanes");
+    assert_eq!(middle.scale().range(), (400, 599));
+    assert_eq!(lane_counts(&middle, 259), [(0, 0), (1, 0)]);
+}
+
+#[test]
+fn an_empty_capture_has_no_lanes() {
+    let (_s, capture) = frozen(vec![]);
+    assert!(Lanes::build(&capture, &Window::all(), 10).is_none());
 }

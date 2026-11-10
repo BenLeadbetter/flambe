@@ -15,9 +15,9 @@ test:
 log:
     log stream --level debug --predicate 'subsystem == "dev.flambe"'
 
-# Start the demo target, a process to attach to; it prints its pid
-run-example:
-    cargo run -p flambe --example demo-target
+# Start the demo target, a process to attach to; it prints its pid. `--sleeper` adds a thread that blocks
+run-example *args:
+    cargo run -p flambe --example demo-target -- {{args}}
 
 # Install the git hooks (see CONTRIBUTING.md)
 install-hooks:

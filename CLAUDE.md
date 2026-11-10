@@ -19,9 +19,9 @@ milestones, and the open questions. [README.md](README.md) is the user-facing pi
 **Where the code is.** `spikes/m0/` holds the (finished) viability spike. The repo root
 is the cargo workspace, with crates under `crates/`. `flambe-aquisition` is implemented
 (M0–M2 — see [docs/m1-acquisition.md](docs/m1-acquisition.md)). `flambe-app`, `flambe-tui`
-and the `flambe` binary exist as M3's first slice: the store, logging and a bare shell
-that records and freezes (see [docs/m3-app.md](docs/m3-app.md)); the views do not exist
-yet.
+and the `flambe` binary exist as M3's first two slices: the store, logging, a shell that
+records and freezes, and the thread lanes with a time selection (see
+[docs/m3-app.md](docs/m3-app.md)); the flame graph and call tree do not exist yet.
 
 ## The one thing to keep straight
 

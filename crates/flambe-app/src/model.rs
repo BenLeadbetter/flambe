@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use flambe_aquisition::{BackendInfo, Capture, CaptureId, Window};
+use flambe_aquisition::{BackendInfo, Capture, CaptureId, Nanos, Window};
 
 /// Where the attachment and the recording are.
 ///
@@ -82,6 +82,16 @@ pub struct Model {
     /// What part of the capture the projections look at. Reset to everything
     /// when a new recording starts, because the old range means nothing in it.
     pub window: Window,
+    /// The thread lanes' cursor, on the capture clock. `None` until the user
+    /// first moves it.
+    ///
+    /// NOTE: a time, not a column. Columns depend on how wide the terminal is,
+    /// and a resize must not move what the user pointed at.
+    pub cursor: Option<Nanos>,
+    /// The fixed end of a time selection being extended with the cursor, or
+    /// `None` when nothing is selected. When set, `window`'s range runs from
+    /// here to the cursor.
+    pub anchor: Option<Nanos>,
     pub notice: Option<Notice>,
     /// The user asked to quit. The binary exits once this is set and the phase
     /// is back to [`Phase::Detached`], so the target is let go of first.

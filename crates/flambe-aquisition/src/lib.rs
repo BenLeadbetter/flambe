@@ -89,6 +89,7 @@ pub mod cost;
 pub mod event;
 pub mod gecko;
 pub mod intern;
+pub mod lanes;
 pub mod session;
 pub mod symbols;
 #[cfg(feature = "testing")]
@@ -108,6 +109,7 @@ pub use cost::{CostVerdict, ProbeCost, verdict};
 pub use event::{CoreId, Event, EventKind, EventLog, RunState};
 pub use gecko::{ExportReport, GeckoError, ImportReport};
 pub use intern::{FuncId, Function, StackId, Symbol};
+pub use lanes::{Bucket, Lane, Lanes, TimeScale};
 pub use session::{IngestStats, Session};
 pub use symbols::{Module, ModuleMap, ResolvedFrame, SymbolIndex};
 pub use thread::{ThreadId, ThreadIdSpace, ThreadNormaliser};
