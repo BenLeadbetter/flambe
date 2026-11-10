@@ -508,6 +508,18 @@ Constraints inherited from M0 — see
   data can say which core an event ran on. Run state is the scheduling evidence we
   actually have.)
 - Flame graph widget with zoom in both axes.
+
+  **Reference: [flamelens](https://github.com/YS-L/flamelens)** (MIT, v0.4.0 read
+  2026-11-10). We do not depend on it: its library API runs its own terminal loop, it
+  takes and returns collapsed-stack _text_ (so a selection cannot be mapped back to a
+  `FuncId` to instrument), its state is mutable `String`/`Vec`/`HashMap` rather than store
+  values, frame colouring is fixed, and it is on ratatui 0.29. Its algorithms are worth
+  porting onto `CallTree`: the proportional-width recursive render with zoomed ancestors
+  taking full width (`ui.rs`, `render_stacks`), `hjkl` parent/child/sibling navigation and
+  zoom-in/zoom-out-to-where-you-were (`view.rs`), keeping the selection by path across a
+  rebuilt graph (`state.rs`, `handle_flamegraph_replacement`), and its "top" table of
+  functions by own and total time.
+
 - Call tree with call-stack inspection at a chosen point.
 - `space` record/freeze against a live process.
 - Logging to both sinks, since from here on stdout is unavailable for debugging.
