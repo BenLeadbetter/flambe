@@ -1,0 +1,10 @@
+
+# <type>[optional scope]: <description>
+#   │             │
+#   │             └─⫸ e.g. acquisition, app, tui, cli, nix, deps
+#   │
+#   └─⫸  {build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test}
+#
+# [optional body]
+#
+# [optional footer(s)]

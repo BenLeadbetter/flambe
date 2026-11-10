@@ -6,13 +6,13 @@ shape.
 
 ## Five contexts
 
-| # | Context | Thread | Rate | Language | May allocate? |
-| --- | --- | --- | --- | --- | --- |
-| 1 | Probe bodies, sampler | **the target's own threads** | per event (up to MHz) | compiled C in `agent.js` | **never** |
-| 2 | Ring → RPC reply | Frida's JS thread, **inside the target** | per poll | QuickJS | freely |
-| 3 | Batch ingest, interning | whoever calls `Session::poll` | per poll, loops per event | Rust | not per event |
-| 4 | Frida actor | one owned `std::thread` | per command | Rust | freely |
-| 5 | Publish | the store's thread | per poll | Rust | one `Arc` |
+| #   | Context                 | Thread                                   | Rate                      | Language                 | May allocate? |
+| --- | ----------------------- | ---------------------------------------- | ------------------------- | ------------------------ | ------------- |
+| 1   | Probe bodies, sampler   | **the target's own threads**             | per event (up to MHz)     | compiled C in `agent.js` | **never**     |
+| 2   | Ring → RPC reply        | Frida's JS thread, **inside the target** | per poll                  | QuickJS                  | freely        |
+| 3   | Batch ingest, interning | whoever calls `Session::poll`            | per poll, loops per event | Rust                     | not per event |
+| 4   | Frida actor             | one owned `std::thread`                  | per command               | Rust                     | freely        |
+| 5   | Publish                 | the store's thread                       | per poll                  | Rust                     | one `Arc`     |
 
 "Per poll" is UI rate — tens of times a second, set by whoever drives
 `Session::poll`, not by the target.
@@ -38,7 +38,7 @@ inside a drain: ~20k events in one burst, on one thread, with nothing else
 touching the recorder. So it is written for throughput, not for latency or
 concurrency — no locks, no atomics, no lock-free structures. What it does avoid
 is allocation: the row buffer is amortised (`EventLog`), interning is per
-*distinct* function and stack, and the per-sample frame buffer is scratch owned
+_distinct_ function and stack, and the per-sample frame buffer is scratch owned
 by the `Session` and reused. Anything deferrable is deferred to context 5 —
 the batched round trip that names frames the host could not read from disk is
 `Session::poll`'s job, not the drain loop's.
@@ -58,13 +58,13 @@ the one partially-filled tail chunk, bounded by `CHUNK_ROWS` (64 Ki rows,
 ## Invariants
 
 1. **Pull, don't push.** Nothing delivers events into the application. The host
-   asks, the agent answers, and the drain cadence *is* the reducer cadence. No
+   asks, the agent answers, and the drain cadence _is_ the reducer cadence. No
    action ever carries a single event.
 2. **Hot and heavy are the same thread.** Contexts 3 and 5 run sequentially
    inside one `poll()`; they are not concurrent and are not synchronised.
    Nothing in the Rust crate is contended, which is why persistent structures
    cost a pointer chase here instead of a lock.
-3. **One owner per stage.** The rings are the *only* shared mutable state in the
+3. **One owner per stage.** The rings are the _only_ shared mutable state in the
    design: many producers (context 1), one consumer (context 2), and the
    consumer never leaves the target. Everything else is owned outright by one
    thread.
@@ -81,7 +81,7 @@ not 30, and `Session::poll` blocks its caller for that long. It must therefore
 be driven from a blocking task, never from a tokio worker. Fixing the cause is
 PLAN.md §9 Q12.
 
-**A record can be read torn.** `push_event` claims its slot atomically and *then*
+**A record can be read torn.** `push_event` claims its slot atomically and _then_
 writes the four fields, while `drainInstrumentation` reads every slot below
 `ihead`. A probe that has claimed a slot but not finished writing it when the
 host drains yields one bad record — at most one per producing thread per drain,

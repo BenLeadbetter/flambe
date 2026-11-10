@@ -5,7 +5,7 @@ instrumentation backend, a sampling backend that rides in the same agent, the
 capture model, and symbolication. Everything below was measured on this machine,
 unprivileged, with SIP enabled.
 
-> M0 asked *can we get selective entry/exit events out of a live process?* and
+> M0 asked _can we get selective entry/exit events out of a live process?_ and
 > answered yes. M1 asks the follow-up PLAN.md never let it dodge: **can samples
 > and instrumentation actually be put on one timeline, and what does it cost?**
 
@@ -16,18 +16,18 @@ on which thread, and what that permits, is in
 
 ## Permissions: nothing beyond M0
 
-| Requirement | M0 | M1 |
-| --- | --- | --- |
-| `sudo` | no | no |
-| SIP | may stay enabled | may stay enabled |
-| Entitlements on a non-hardened target | none | none |
-| Entitlements on a hardened target | `get-task-allow` + `cs.allow-unsigned-executable-memory` | unchanged |
+| Requirement                           | M0                                                       | M1               |
+| ------------------------------------- | -------------------------------------------------------- | ---------------- |
+| `sudo`                                | no                                                       | no               |
+| SIP                                   | may stay enabled                                         | may stay enabled |
+| Entitlements on a non-hardened target | none                                                     | none             |
+| Entitlements on a hardened target     | `get-task-allow` + `cs.allow-unsigned-executable-memory` | unchanged        |
 
 The sampler adds no permission requirement, and that is a consequence of where it
 runs rather than luck. It executes **inside the target**, so `task_threads`,
 `thread_suspend` and `thread_get_state` are calls the process makes against its
 own task — no `task_for_pid`, no additional entitlement. The one new thing the
-*host* does is read Mach-O files from disk to symbolicate, which needs nothing at
+_host_ does is read Mach-O files from disk to symbolicate, which needs nothing at
 all.
 
 ## What the sampler is, and why
@@ -39,7 +39,7 @@ mattered:
 1. **One timeline is the requirement, and it is the hard part.** M0 measured that
    two backends disagree on both the clock and the thread identity, and that
    reconciling them needs an explicit conversion. A sampler that shares the
-   instrumentation agent needs *no* conversion: the same `CLOCK_UPTIME_RAW` read
+   instrumentation agent needs _no_ conversion: the same `CLOCK_UPTIME_RAW` read
    in the same process, and Mach thread ports on both sides. Every other option
    reintroduces the conversion this milestone exists to avoid.
 2. **`samply` is not consumable as a library.** Its macOS sampling machinery is
@@ -60,7 +60,7 @@ returns 6–11 frames by scanning the stack for plausible code addresses, which 
 a guess dressed as data.
 
 So the agent walks the frame-pointer chain itself. This is not "writing an
-unwinder": Apple's arm64 ABI *requires* x29 to hold a valid frame pointer at every
+unwinder": Apple's arm64 ABI _requires_ x29 to hold a valid frame pointer at every
 call boundary, so each frame the walk produces is one the ABI says is there. The
 walk is bounded by the thread's real stack, obtained from
 `pthread_get_stackaddr_np`/`pthread_get_stacksize_np` via
@@ -117,7 +117,7 @@ Both halves are needed, and which one covers a module is not guessable: on macOS
 agent reaches the second; only the host reaches local symbols in the target.
 
 `DebugSymbol.fromAddress` is deliberately unused. Measured against a shared-cache
-address it returned a null name *and* a null module, so it reports "no symbol" for
+address it returned a null name _and_ a null module, so it reports "no symbol" for
 code that is perfectly symbolicable. The agent walks `Module.enumerateSymbols()`
 instead, cached and binary-searched per module.
 
@@ -143,7 +143,7 @@ M0 recorded that the streaming `send()` path is unsound. Two more surfaced here,
 both of which make the crate work exactly once and then stop:
 
 **`DeviceManager::drop` closes the process-wide manager.** It calls
-`frida_device_manager_close_sync`. Obtain one per session and the *second*
+`frida_device_manager_close_sync`. Obtain one per session and the _second_
 `attach` in the same process fails with a bare `Failed to attach`. Flambé keeps
 one leaked, process-wide manager behind a mutex.
 
@@ -162,7 +162,7 @@ PLAN.md §9 Q12: Frida itself has no problem carrying binary — an
 `GBytes` blob, alongside the JSON — but the crate drops it. Its internal
 `on_message` forwards `(message, None)`, and `Exports::call` then ignores the
 data slot of the channel tuple it receives. So the blocker on a binary drain is
-the *Rust binding*, not Frida and not the agent.
+the _Rust binding_, not Frida and not the agent.
 
 The same function pins M0's unsoundness to a line, and it is worse than
 "streaming is unreliable". `handle_message` always registers `user_data` as a
@@ -195,13 +195,13 @@ configuration went first.
 
 Two threads, 1 kHz requested:
 
-| | |
-| --- | --- |
-| achieved | **998 Hz per thread** |
-| inter-sample gap, p50 | 999 µs |
-| p95 | 1046 µs |
-| worst | 5784 µs |
-| samples dropped | 0 |
+|                       |                       |
+| --------------------- | --------------------- |
+| achieved              | **998 Hz per thread** |
+| inter-sample gap, p50 | 999 µs                |
+| p95                   | 1046 µs               |
+| worst                 | 5784 µs               |
+| samples dropped       | 0                     |
 
 The pacing is against an absolute deadline rather than "sleep N after each
 pass", which is why the median lands on the nominal interval instead of drifting
@@ -220,14 +220,14 @@ The target runs an `A → B → C` chain on two threads; the figure is calls per
 second of that chain, measured over a window bracketed by the target's own
 counter readings.
 
-| configuration | calls/s | vs unattached |
-| --- | ---: | ---: |
-| unattached | 37 998 | — |
-| attached, not recording | 38 042 | +0.1% |
-| sampling at 200 Hz | 37 614 | −1.0% |
-| sampling at 1 kHz | 39 624 | +4.3% |
-| sampling at 4 kHz | 38 744 | +2.0% |
-| sampling at 1 kHz + 2 probes | 39 083 | +2.9% |
+| configuration                | calls/s | vs unattached |
+| ---------------------------- | ------: | ------------: |
+| unattached                   |  37 998 |             — |
+| attached, not recording      |  38 042 |         +0.1% |
+| sampling at 200 Hz           |  37 614 |         −1.0% |
+| sampling at 1 kHz            |  39 624 |         +4.3% |
+| sampling at 4 kHz            |  38 744 |         +2.0% |
+| sampling at 1 kHz + 2 probes |  39 083 |         +2.9% |
 
 **The sampler's cost is below this measurement's noise floor, which is about
 ±4%.** That is a claim about the measurement as much as about the sampler, so it
@@ -250,10 +250,10 @@ Suspending threads to read their registers is the one thing the sampler does
 that a target could notice, so it was checked directly: 20 round trips of
 SIGUSR1 → the target's main loop acknowledging it.
 
-| | answered | p50 | worst |
-| --- | --- | --- | --- |
-| not attached | 20/20 | 1282 µs | 1340 µs |
-| sampling at 1 kHz | 20/20 | 1300 µs | 1318 µs |
+|                   | answered | p50     | worst   |
+| ----------------- | -------- | ------- | ------- |
+| not attached      | 20/20    | 1282 µs | 1340 µs |
+| sampling at 1 kHz | 20/20    | 1300 µs | 1318 µs |
 
 No penalty. (The ~1.3 ms floor is the harness polling for the acknowledgement,
 not the target.)
@@ -266,16 +266,16 @@ way M0 measured it — with the leaf doing nothing, so the call is almost pure
 call-and-return and the probes dominate — three runs, median, no sampling and no
 draining.
 
-| | calls/s |
-| --- | ---: |
-| unprobed | 180 860 121 |
-| 2 probes (4 boundaries per call) | 10 071 336 |
+|                                  |     calls/s |
+| -------------------------------- | ----------: |
+| unprobed                         | 180 860 121 |
+| 2 probes (4 boundaries per call) |  10 071 336 |
 
 **23 ns per instrumented boundary**, and the probes account for ~94% of the
 probed call time, so the measurement is not fighting for signal. Across three
 sessions the figure ranged 23–43 ns.
 
-That is *cheaper* than M0's published 84 ns, by roughly 2–4×, and the difference
+That is _cheaper_ than M0's published 84 ns, by roughly 2–4×, and the difference
 is not explained. Candidates: M0's target incremented contended `std::atomic`
 counters in every function where this one uses plain volatile writes, and M0's
 agent used a 24 MiB event ring against this one's 6 MiB, which is the difference
@@ -291,13 +291,13 @@ machine it is actually on.
 
 Two instrumented functions on a two-thread target, drained at UI rate:
 
-| | |
-| --- | --- |
-| events in the capture | 320 604 (158 220 enters, 158 216 exits, 2 084 samples) |
-| drains | 18, mean 76.3 ms each |
-| throughput | **233 472 events/s** |
-| share of wall time spent draining | 68% |
-| dropped | 0 |
+|                                   |                                                        |
+| --------------------------------- | ------------------------------------------------------ |
+| events in the capture             | 320 604 (158 220 enters, 158 216 exits, 2 084 samples) |
+| drains                            | 18, mean 76.3 ms each                                  |
+| throughput                        | **233 472 events/s**                                   |
+| share of wall time spent draining | 68%                                                    |
+| dropped                           | 0                                                      |
 
 **This is the acquisition layer's real ceiling, and it is not the probe.** At
 ~233k events/s the drain sustains roughly two instrumented functions running at
@@ -315,14 +315,14 @@ PLAN.md §9 Q12 exists.
 
 From the same capture:
 
-| | frames |
-| --- | ---: |
-| ingested | 11 483 |
-| named from the Mach-O on disk | 7 270 |
-| named by asking the target | 1 |
-| in no loaded module | 4 212 |
-| …of which probe trampolines | 4 126 |
-| stacks cut at the 64-frame limit | 0 |
+|                                  | frames |
+| -------------------------------- | -----: |
+| ingested                         | 11 483 |
+| named from the Mach-O on disk    |  7 270 |
+| named by asking the target       |      1 |
+| in no loaded module              |  4 212 |
+| …of which probe trampolines      |  4 126 |
+| stacks cut at the 64-frame limit |      0 |
 
 Every mapped frame got a name. One address needed the target's help — a
 shared-cache dylib with no file to read — which is a small number that would be
@@ -336,7 +336,7 @@ sample. The 86 that are not are unattributed, and counted rather than hidden.
 
 Counted before and after, starting from zero: **one** left after the measurement
 harness (~20 attach/detach cycles), **two** after a full `cargo test` (6
-sessions). M0 saw one leak *per session*, 55 accumulated over the spike.
+sessions). M0 saw one leak _per session_, 55 accumulated over the spike.
 
 So the leak is no longer proportional to sessions — obtaining the runtime and the
 device manager once per process rather than once per session is the whole fix —
@@ -380,7 +380,7 @@ the whole table — proportional to the number of distinct functions and stacks,
 paid at UI rate, growing for the life of the capture.
 
 **Probe cost travels with the backend and with the capture.** M0's finding was
-that instrumentation is budgeted by call *rate* per function and that the rate is
+that instrumentation is budgeted by call _rate_ per function and that the rate is
 a property of the backend. `ProbeCost` carries it, says where the figure came from
 (`Measured` / `EstimatedFromProfilingData` / `Unknown`), and returns `None` rather than a
 plausible number when it does not know.

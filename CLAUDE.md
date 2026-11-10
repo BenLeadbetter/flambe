@@ -6,8 +6,8 @@ Guidance for Claude Code working in this repository.
 
 Flambé is an interactive profiling workbench for macOS: a ratatui TUI that drives the
 loop **record → inspect → select a function → instrument it → record again**. It layers
-cheap statistical sampling with exact, on-demand instrumentation of a *small chosen
-subset* of functions in an already-running process.
+cheap statistical sampling with exact, on-demand instrumentation of a _small chosen
+subset_ of functions in an already-running process.
 
 Read [PLAN.md](PLAN.md) before doing design work — it holds the architecture, the
 milestones, and the open questions. [README.md](README.md) is the user-facing pitch.
@@ -22,7 +22,7 @@ milestone it belongs to; work out of order only when asked.
 
 ## The one thing to keep straight
 
-Flambé is *not* a flamegraph renderer with a nicer frontend. Its thesis is progressive
+Flambé is _not_ a flamegraph renderer with a nicer frontend. Its thesis is progressive
 disclosure:
 
 > collect just enough information to decide what information to collect next.
@@ -51,14 +51,14 @@ nothing outside the reducer mutates it. Anything asynchronous or impure — the 
 session, the `Backend`, symbol lookup, file IO — is reached through an `Effect` and
 uniflow's `Deps`, never from the reducer.
 
-**State is values; behaviour is services.** Anything Flambé *stores* is plain old data,
+**State is values; behaviour is services.** Anything Flambé _stores_ is plain old data,
 `rpds` persistent structures, or `Arc`-wrapped shared data — cheap to clone, cheap to
 compare, `Send + Sync`. This is not only the app model: it applies to every type any
 crate defines that could end up in the store, `flambe-aquisition`'s included, so that
 integrating a crate into uniflow is a re-export and not a rewrite. `String` becomes
 `Arc<str>`, `Vec<T>` becomes `rpds::VectorSync<T>`, `HashMap`/`BTreeMap` become
 `HashTrieMapSync`/`RedBlackTreeMapSync`. Anything genuinely stateful or impure — a
-`Session`, a `Backend`, a symbol index, a file handle — is a *service*, lives in
+`Session`, a `Backend`, a symbol index, a file handle — is a _service_, lives in
 uniflow's `Deps`, and is never stored in the model. Locals inside a function, transient
 errors and command payloads are exempt; `std` collections are the right choice there.
 The named exception is the per-event row array in `EventLog`, which is a flat `Vec` of

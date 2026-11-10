@@ -30,7 +30,7 @@ Conventional profilers collect everything, then let you look at it. Flambé inve
 You start with cheap statistical sampling — thread lanes, CPU occupancy, a flame graph.
 You spot that `updateNodes()` looks expensive but you cannot tell why. You put the cursor
 on it and press `i`. Flambé instruments that one function in the live process. You press
-`space` to record a two-second window. Now you have *exact* calls — count, total time,
+`space` to record a two-second window. Now you have _exact_ calls — count, total time,
 median, and what they called — laid over the same timeline as the samples. You see
 `expensiveThing()` inside it. Press `i` again. Repeat.
 
@@ -93,9 +93,9 @@ Firefox Profiler stays available when you want the large polished visualisation.
 
 ## What has to be true first
 
-The project rests on one unproven question: *can we get exact entry/exit events for a
+The project rests on one unproven question: _can we get exact entry/exit events for a
 chosen subset of functions in an already-running process on current macOS, under normal
-developer permissions, without relaunching it?*
+developer permissions, without relaunching it?_
 
 Milestone 0 is a spike that answers that with Frida, DTrace and `xctrace` before a line
 of UI is written. If the answer is no, the design changes. See PLAN.md §3.
@@ -104,7 +104,7 @@ of UI is written. If the answer is no, the design changes. See PLAN.md §3.
 
 **Flambé** is the tool; `flambe` is the crate, repo and binary.
 
-> *flamegraph* is the visualisation. *Flambé* is what you use to cook a profile.
+> _flamegraph_ is the visualisation. _Flambé_ is what you use to cook a profile.
 
 There is a deprecated Haxe game engine, a dormant ML framework, and an Erlang profiler
 called `eflambe` in the world. None is a native systems profiler; see PLAN.md §8.

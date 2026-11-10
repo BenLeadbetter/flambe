@@ -168,7 +168,7 @@ flambe              The binary: CLI parsing, logging setup, wiring.
 This replaces an earlier five-crate proposal. `flambe-core` and `flambe-gecko` are
 folded into `flambe-aquisition`: the capture model and the formats that carry it are one
 concern, and separating them bought nothing but a dependency edge. The split that
-*matters* is `app` from `tui` — it is what lets the application model be tested without a
+_matters_ is `app` from `tui` — it is what lets the application model be tested without a
 terminal, and what a future GUI would reuse.
 
 Note the crate name is spelt `flambe-aquisition` on disk today, missing the second `c`.
@@ -213,7 +213,7 @@ pure reducer over persistent structures cannot see those, and must not try.
   non-allocating structures. That crate is the only place that touches per-event data.
 - A capture crosses into the app model as **one immutable value** — an `Arc<Capture>` —
   at UI rate, tens of times a second. The acquisition `Effect` drains the backend and
-  dispatches; this is M0's *pull, don't push* finding surfacing as architecture, and the
+  dispatches; this is M0's _pull, don't push_ finding surfacing as architecture, and the
   drain cadence and the reducer cadence are the same number.
 - **Actions carry captures, never events.** `CaptureAdvanced(Arc<Capture>)`, not
   `FunctionEntered { .. }`. Dispatching a single event is the shape of the mistake.
@@ -236,14 +236,14 @@ That applies to every crate, `flambe-aquisition` included. A lower crate that re
 the store, either the model allocates on every clone or someone writes a parallel set of
 model types to wrap it. Both are worse than getting it right at the definition.
 
-| Instead of | Use | Because |
-| --- | --- | --- |
-| `String` | `Arc<str>` | cloning the model must not allocate |
-| `Vec<T>` | `rpds::VectorSync<T>` | structural sharing, not O(n) copies |
-| `HashMap<K, V>` | `rpds::HashTrieMapSync<K, V>` | ditto, and it can be shared while it grows |
-| `BTreeMap<K, V>` | `rpds::RedBlackTreeMapSync<K, V>` | ditto, ordered |
-| `Rc<T>` | `Arc<T>` | the model crosses tokio worker threads |
-| a handle, a cache, a file | a service in `Deps` | it is not a value and must not pretend to be |
+| Instead of                | Use                               | Because                                      |
+| ------------------------- | --------------------------------- | -------------------------------------------- |
+| `String`                  | `Arc<str>`                        | cloning the model must not allocate          |
+| `Vec<T>`                  | `rpds::VectorSync<T>`             | structural sharing, not O(n) copies          |
+| `HashMap<K, V>`           | `rpds::HashTrieMapSync<K, V>`     | ditto, and it can be shared while it grows   |
+| `BTreeMap<K, V>`          | `rpds::RedBlackTreeMapSync<K, V>` | ditto, ordered                               |
+| `Rc<T>`                   | `Arc<T>`                          | the model crosses tokio worker threads       |
+| a handle, a cache, a file | a service in `Deps`               | it is not a value and must not pretend to be |
 
 Always the `Sync` variants. Event-path types are `Copy` plain old data — an `Event`, a
 `ThreadId`, a `FuncId`, a `ProbeCost` — so the hot path neither allocates nor drops.
@@ -265,7 +265,7 @@ allocations through a wrapping global allocator and asserts that cloning a `Capt
 performs **zero**. Adding a `String` or a `Vec` anywhere inside a capture fails it. The
 same file asserts the trait bounds the store needs (`Clone + Send + Sync`), that the
 event-path types are `Copy`, and — with a compile-time probe — that `EventLog` and
-`Tables` still have *no* `PartialEq`, so nobody can write the deep comparison by
+`Tables` still have _no_ `PartialEq`, so nobody can write the deep comparison by
 accident.
 
 **What this bought in M1, concretely.** The interning tables were `HashMap`s. Because a
@@ -288,14 +288,14 @@ visible in Console.app and `log stream` without a file), and a rotating log file
 writing to stdout corrupts the display. This is a hard rule, not a preference — and it is
 why the unified log matters, since `eprintln!` debugging is unavailable in this project.
 
-| Level | Use |
-| --- | --- |
-| `error!` + `critical = true` | Unrecoverable: we are aborting, or the session is lost |
-| `error!` | Recoverable failure — an operation failed and we carried on |
-| `warn!` | Anything unexpected that did not actually fail |
-| `info!` | Significant events: attach, detach, capture start/freeze, instrument/uninstrument |
-| `debug!` | At least one on most meaningful execution paths |
-| `trace!` | Reserved; not part of the routine convention |
+| Level                        | Use                                                                               |
+| ---------------------------- | --------------------------------------------------------------------------------- |
+| `error!` + `critical = true` | Unrecoverable: we are aborting, or the session is lost                            |
+| `error!`                     | Recoverable failure — an operation failed and we carried on                       |
+| `warn!`                      | Anything unexpected that did not actually fail                                    |
+| `info!`                      | Significant events: attach, detach, capture start/freeze, instrument/uninstrument |
+| `debug!`                     | At least one on most meaningful execution paths                                   |
+| `trace!`                     | Reserved; not part of the routine convention                                      |
 
 `tracing` has five levels and no `CRITICAL`, so unrecoverable failures are `error!` with a
 `critical = true` field rather than an invented level — filterable, and it does not fight
@@ -428,6 +428,7 @@ spending months on a TUI.
 > `crates/flambe-aquisition/tests/acquisition.rs`, which attaches to a live process.
 >
 > The three things worth carrying forward:
+>
 > - **Sampling rides in the same agent as instrumentation** (Q5, below), so both halves
 >   of the stream already share a clock and a thread identity — no conversion at all.
 > - **Instrumenting a function costs one frame of every stack sampled through it**, and
@@ -435,7 +436,7 @@ spending months on a TUI.
 > - **Everything a capture holds is a value**, enforced by an allocation-counting test:
 >   publishing one is reference-count bumps and nothing else.
 > - The `frida` crate has two more defects beyond M0's: `DeviceManager::drop` closes the
->   *process-wide* manager, and `Exports::call` deadlocks unless a message handler is
+>   _process-wide_ manager, and `Exports::call` deadlocks unless a message handler is
 >   registered. Both are worked around; both make the crate work exactly once otherwise.
 >
 > The measured ceiling is not the probe: it is the **drain**, at ~233k events/s, because
@@ -471,31 +472,32 @@ Constraints inherited from M0 — see
 - Export a Gecko profile; verify it loads in Firefox Profiler.
 
 > **Status: code complete, one claim outstanding.** The projection layer and both
-> directions of Gecko interop are built and tested; what has *not* been done is loading an
+> directions of Gecko interop are built and tested; what has _not_ been done is loading an
 > exported file in the Firefox Profiler, which no test can do. M2 is not finished until
 > [docs/m2-profile-model.md](docs/m2-profile-model.md) records that with a date. Everything
 > else there reproduces with `cargo run --release --example m2-export` followed by
 > `cargo run --release --example m2-calltree flambe.json`.
 >
 > The four things worth carrying forward:
+>
 > - **Every projection takes a `Window`.** Time range plus thread selection, as one value
 >   the app model will hold. "Zoom in" and "select this thread" are one concept, not a
 >   parameter each projection invents.
 > - **A `CallTree` compares by provenance**, `(capture id, generation, window, thread)`,
 >   for the same reason `Capture` compares by identity. This settles half of open question
->   10: the model *can* hold a tree and a `Reader` will dedupe it correctly.
+>   10: the model _can_ hold a tree and a `Reader` will dedupe it correctly.
 > - **Gecko markers carry instrumentation faithfully and expensively.** A three-second
 >   capture of two functions is 24 MB of JSON, **99.6% of it markers**, at 2.0× the bytes
 >   Flambé spends in memory. That, not fidelity, is what decides M5.
 > - **The `<probe trampoline>` frame is now visible in a call tree.** M1 asserted it; M2
->   shows it, and shows that the instrumented function's own frame is *replaced* by it. A
+>   shows it, and shows that the instrumented function's own frame is _replaced_ by it. A
 >   user reading the tree cannot see that the function is on the stack. M4 has to deal
 >   with this.
 
 ### M3 — The application model and the TUI
 
 - `flambe-app`: the uniflow store on tokio, the action set, and acquisition wired in as
-  an `Effect`. Build and test this *without* a terminal first — the point of splitting
+  an `Effect`. Build and test this _without_ a terminal first — the point of splitting
   `app` from `tui` is that it can be.
 - Thread lanes, coloured by sampled `RunState`, with a selectable time window. (CPU lanes
   were dropped: `Event::cpu` is always `None`, because nothing without kernel scheduling
@@ -512,6 +514,7 @@ Constraints inherited from M0 — see
 > tree.
 >
 > The things worth carrying forward:
+>
 > - **The pure reducer returns a `Command`, not an `Effect`.** uniflow's `Effect` is an
 >   opaque boxed future, so a test cannot tell what one asked for. A thin layer turns the
 >   command into the effect, and every transition is asserted as two values.
@@ -584,12 +587,12 @@ Answers from M0 are recorded in full in [docs/spike-instrumentation.md](docs/spi
    instrumented before the target is distorted enough to lie to us?~~
    **Answered (M0), and the question was mis-framed.** Per instrumented boundary:
    ~85 ns with a compiled-C Frida probe, ~648 ns with DTrace, ~1.9 µs with a Frida
-   JavaScript callback. The budget is a call *rate* per function — roughly 59k, 7.7k and
+   JavaScript callback. The budget is a call _rate_ per function — roughly 59k, 7.7k and
    2.6k calls/s respectively for ~1% overhead — not a count of functions. Ten cold
    functions are free; one function called at 1 MHz ruins the profile on its own.
 3. ~~Can the Gecko format carry instrumentation events faithfully (markers?), or do we
    need our own capture format with Gecko as export-only?~~
-   **Answered (M2), and the question was mis-framed.** Markers *are* faithful: one interval
+   **Answered (M2), and the question was mis-framed.** Markers _are_ faithful: one interval
    marker per matched call, on the right thread at the right times, with half-seen calls
    riding as interval-start/end rather than being invented or dropped. Standard Gecko loses
    four things — the link from a call to the sample stack containing it, `RunState`, the
@@ -603,7 +606,7 @@ Answers from M0 are recorded in full in [docs/spike-instrumentation.md](docs/spi
 4. ~~How do we handle hardened-runtime / notarised targets — is "you must be able to
    build the target" an acceptable constraint for v1?~~
    **Answered (M0): acceptable, and sharper than stated.** The user must be able to
-   *sign* the target with `com.apple.security.get-task-allow` **and**
+   _sign_ the target with `com.apple.security.get-task-allow` **and**
    `com.apple.security.cs.allow-unsigned-executable-memory`. Non-hardened targets need
    nothing. A notarised third-party app is out of reach without `sudo`.
 5. ~~Do we consume `samply` as a library, shell out to it, or reimplement the sampler
@@ -611,7 +614,7 @@ Answers from M0 are recorded in full in [docs/spike-instrumentation.md](docs/spi
    **Answered (M1): none of the three — the sampler rides in the Frida agent.** A thread
    inside the target suspends each of the target's threads in turn, reads
    `ARM_THREAD_STATE64` and walks the frame-pointer chain. The reason is the constraint
-   attached to the question: any *external* sampler reintroduces the clock and thread-id
+   attached to the question: any _external_ sampler reintroduces the clock and thread-id
    conversion that M0 showed is the hard part, whereas one sharing the agent needs none —
    same `CLOCK_UPTIME_RAW`, same Mach thread ports, by construction. `samply`'s macOS
    sampling machinery is also not consumable as a library (it lives in the binary crate,
@@ -646,7 +649,7 @@ New questions raised by M0:
    `Info`, so `log stream --level debug` is needed for the latter. Evidence:
    [docs/m3-app.md](docs/m3-app.md).
 10. Does a frozen capture stay a single `Arc<Capture>` value, or does the app model need
-    to hold a window *into* a capture that the user can scrub without re-dispatching?
+    to hold a window _into_ a capture that the user can scrub without re-dispatching?
     The second is likely, and it decides whether zoom state lives in the model or in the
     widget. (**half-answered** — M2 built the window: `Window` is a value, every projection
     takes one, and a `CallTree` compares by the `(capture, generation, window)` it came

@@ -18,3 +18,17 @@ log:
 # Start the demo target, a process to attach to; it prints its pid
 run-example:
     cargo run -p flambe --example demo-target
+
+# Install the git hooks (see CONTRIBUTING.md)
+install-hooks:
+    pre-commit install --install-hooks
+    pre-commit install --install-hooks -t commit-msg
+
+# Remove the git hooks
+uninstall-hooks:
+    pre-commit uninstall
+    pre-commit uninstall -t commit-msg
+
+# Run every git hook against every file
+check:
+    pre-commit run --all-files

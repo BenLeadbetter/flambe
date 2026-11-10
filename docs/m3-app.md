@@ -15,11 +15,11 @@ log stream --level debug --predicate 'subsystem == "dev.flambe"'   # in another 
 
 ## What exists
 
-| Crate | What | Tested by |
-| --- | --- | --- |
+| Crate        | What                                                                | Tested by                                                                            |
+| ------------ | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
 | `flambe-app` | `Model`, `Action`, the pure `reduce`, and the `Acquisition` service | `tests/reducer.rs`, `tests/store.rs`, `tests/value.rs`: no terminal, no live process |
-| `flambe-tui` | `Shell` (header, notice line, key bar) and `action_for` | `tests/shell.rs`: drawn into `TestBackend` from a plain `uniflow::State` |
-| `flambe` | `flambe attach <pid>`, logging to both sinks | the live run below |
+| `flambe-tui` | `Shell` (header, notice line, key bar) and `action_for`             | `tests/shell.rs`: drawn into `TestBackend` from a plain `uniflow::State`             |
+| `flambe`     | `flambe attach <pid>`, logging to both sinks                        | the live run below                                                                   |
 
 `flambe-aquisition` gained a `testing` feature, which exposes `testing::FakeBackend`.
 It used to live in that crate's `tests/support/` and could not be reached from above. It
@@ -36,6 +36,7 @@ freeze" from "asked for nothing". With the split, every transition is an exact a
 on two values.
 
 **Acquisition is one thread that owns the `Session`.**
+
 - **Why not on the async runtime:**
   - `Session` is `Send` but not `Sync`, and uniflow's `Deps` must be both.
   - `Session::poll` blocks for the length of a drain.
@@ -50,12 +51,14 @@ on two values.
     real store and the real thread with no process.
 
 **The poll loop is one effect.**
+
 - `RecordingStarted` starts it. It polls, dispatches `CaptureAdvanced(Arc<Capture>)`, then
   sleeps out the rest of 33 ms.
 - It stops when a poll answers "not recording".
 - The drain cadence and the reducer cadence are the same loop. No action carries an event.
 
 **Stale snapshots are refused by the reducer.**
+
 - The poll effect and the freeze effect are separate tasks. So a snapshot taken just before
   the freeze can be dispatched just after `CaptureFrozen`.
 - `CaptureAdvanced` is accepted only while `Recording` that capture, and only for a newer
@@ -63,12 +66,14 @@ on two values.
 - Two reducer tests cover this. With the guard removed, both fail.
 
 **In-between phases exist because every acquisition call is asynchronous.**
+
 - The phases are `Attaching`, `Starting`, `Freezing` and `Detaching`.
 - A second `space` while starting does nothing, rather than racing the first.
 - `Quit` is an action too. The binary exits only once the model says `Detached`, so the
   target is let go of first.
 
 **uniflow drops actions when its channel is full.**
+
 - In release builds it drops them silently; in debug builds it fails a `debug_assert`.
 - The store is built with room for 1024, not the default 128.
 - Nothing measured comes close, but the failure mode is silent, so the margin is cheap
@@ -96,11 +101,11 @@ after q:      the process exited after detaching
 
 - **Permissions:** none beyond M1's. The binary needed nothing M1 did not.
 - **Sample count:** two threads at 1 kHz for 2.03 s predicts about 4,060 samples, and the
-  frozen capture has 4,056. The session's own freeze log agrees, at `samples=4056
-  threads=2`.
+  frozen capture has 4,056. The session's own freeze log agrees, at
+  `samples=4056 threads=2`.
 - **Poll cadence** (logged by the acquisition thread at freeze): 57 polls at **28 Hz**,
   drain **p50 1.55 ms**, max 9.0 ms.
-  - This is the *unloaded* case: nothing was instrumented, because there is no way to ask
+  - This is the _unloaded_ case: nothing was instrumented, because there is no way to ask
     for that from the TUI until M4.
   - The threading doc's 76–85 ms drain is the loaded case, and it is still unmeasured
     through the app.
@@ -115,6 +120,7 @@ samples and got 6.
 ## Open question 9: the unified-log bridge
 
 **Answered: `tracing-oslog` 0.3 works under ratatui.**
+
 - **Unified log:** every event of the live run appeared in `log stream`, under subsystem
   `dev.flambe` with category `default`, while the TUI held the terminal.
   - `tracing`'s `info!` shows up as type `Default`, and `debug!` as type `Info`.

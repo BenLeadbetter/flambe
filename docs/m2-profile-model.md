@@ -2,7 +2,7 @@
 
 > **Status: code complete, one claim outstanding.** The projection layer and both
 > directions of Gecko interop are implemented and tested. The one thing that cannot be
-> asserted in a test — that the Firefox Profiler *accepts* an exported file — has not been
+> asserted in a test — that the Firefox Profiler _accepts_ an exported file — has not been
 > done yet. See [Outstanding](#outstanding). M2 is not finished until that line has a date
 > in it.
 
@@ -42,7 +42,7 @@ Two decisions worth recording:
 
 **Agent threads are off by default and reachable on request.** The user asked to profile
 their program, not ours. But `ThreadInfo::is_agent` exists precisely so that the
-profiler's own overhead can be *shown*, so `Window::with_agent_threads()` is one call
+profiler's own overhead can be _shown_, so `Window::with_agent_threads()` is one call
 away.
 
 **A window narrows events, not threads.** A thread that was idle for the whole window
@@ -59,13 +59,13 @@ unchanged.
 
 The half-calls are the interesting part. Recording starts and stops while the target is
 running, so a capture routinely holds a return whose entry it never saw and an entry that
-had not returned when the capture froze. Neither is a call. Each is reported with *why*:
+had not returned when the capture froze. Neither is a call. Each is reported with _why_:
 
-| `UnclosedReason` | What happened |
-| --- | --- |
-| `NoEntry` | A return with nothing open on its thread — the capture began mid-call. |
-| `NeverReturned` | The capture froze with the call still open. |
-| `Abandoned` | A return closed a call *below* this one. The target may have `longjmp`'d or thrown, or the probe was removed mid-call. |
+| `UnclosedReason` | What happened                                                                                                          |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `NoEntry`        | A return with nothing open on its thread — the capture began mid-call.                                                 |
+| `NeverReturned`  | The capture froze with the call still open.                                                                            |
+| `Abandoned`      | A return closed a call _below_ this one. The target may have `longjmp`'d or thrown, or the probe was removed mid-call. |
 
 ### The call tree
 
@@ -78,8 +78,8 @@ nodes it belongs to.
     > flambe_probe_c()                    61.4%  [exact: 412 calls, 41.1ms]
 ```
 
-A node's `self_samples`/`total_samples` are *statistical* — a count of times a ~1 kHz
-sampler caught the thread there. Its `exact` is *measured* — real call counts and
+A node's `self_samples`/`total_samples` are _statistical_ — a count of times a ~1 kHz
+sampler caught the thread there. Its `exact` is _measured_ — real call counts and
 durations from entry/exit events. They are not two numbers for the same thing, and the
 renderer does not average them. Being able to see a sampled estimate and an exact
 measurement side by side, and notice when they disagree, is the entire point of the
@@ -98,7 +98,7 @@ with `PartialEq`, and a derived comparison here would walk the node array on eve
 tick — the same mistake `Capture` avoids, for the same reason. So a `CallTree` compares by
 the `(capture id, generation, window, thread)` it was built from. Two trees from the same
 capture snapshot through the same window are the same tree, and nothing else needs
-establishing. This also answers half of open question 10: the model *can* hold a
+establishing. This also answers half of open question 10: the model _can_ hold a
 `CallTree` and a `Reader` over it will dedupe correctly.
 
 `render()` returns a `String` and does not print it. Nothing in this crate may write to
@@ -135,21 +135,21 @@ reference writer rather than by guessing:
 
 ### The mapping
 
-| Flambé | Gecko v71 | Note |
-| --- | --- | --- |
-| `Tables.strings` | `shared.stringArray` | 1:1 |
-| `Tables.functions` | `shared.funcTable` | 1:1 |
-| — | `shared.frameTable` | one frame per function, `frame.func[i] == i` |
-| `Tables.stacks` | `shared.stackTable` | `prefixOffset = i - prefix`, `0` for a root |
-| `Function.module` | `shared.resourceTable` | one resource per distinct module |
-| `ThreadInfo` | `threads[]` | `tid`/`pid` as strings |
-| `EventKind::Sample` | `samples.stack` + `samples.timeDeltas` | one row per sample |
-| `EventKind::ThreadSwitch` | `samples.threadCPUDelta` | see below |
-| a matched `Call` | marker, phase 1 (interval) | schema `FlambeCall` |
-| a half-seen call | marker, phase 2 or 3 | shown as the half we saw |
-| `meta.instrumented` | category `Instrumented` on those frames | |
-| `ThreadInfo.is_agent` | category `Profiler overhead` | |
-| `probe_cost`, `dropped`, the instrumented set | `meta.flambe` | a private extension — see below |
+| Flambé                                        | Gecko v71                               | Note                                         |
+| --------------------------------------------- | --------------------------------------- | -------------------------------------------- |
+| `Tables.strings`                              | `shared.stringArray`                    | 1:1                                          |
+| `Tables.functions`                            | `shared.funcTable`                      | 1:1                                          |
+| —                                             | `shared.frameTable`                     | one frame per function, `frame.func[i] == i` |
+| `Tables.stacks`                               | `shared.stackTable`                     | `prefixOffset = i - prefix`, `0` for a root  |
+| `Function.module`                             | `shared.resourceTable`                  | one resource per distinct module             |
+| `ThreadInfo`                                  | `threads[]`                             | `tid`/`pid` as strings                       |
+| `EventKind::Sample`                           | `samples.stack` + `samples.timeDeltas`  | one row per sample                           |
+| `EventKind::ThreadSwitch`                     | `samples.threadCPUDelta`                | see below                                    |
+| a matched `Call`                              | marker, phase 1 (interval)              | schema `FlambeCall`                          |
+| a half-seen call                              | marker, phase 2 or 3                    | shown as the half we saw                     |
+| `meta.instrumented`                           | category `Instrumented` on those frames |                                              |
+| `ThreadInfo.is_agent`                         | category `Profiler overhead`            |                                              |
+| `probe_cost`, `dropped`, the instrumented set | `meta.flambe`                           | a private extension — see below              |
 
 Three decisions in there are load-bearing.
 
@@ -159,7 +159,7 @@ nothing to look up. That also means we do not have to invent the `breakpadId` we
 have. Module names still reach the UI, through `resourceTable`.
 
 **`ThreadSwitch` becomes `threadCPUDelta`, not markers.** The ingest path records a
-`Sample` *and* a `ThreadSwitch` at the same instant for every sample, so at 1 kHz across
+`Sample` _and_ a `ThreadSwitch` at the same instant for every sample, so at 1 kHz across
 eight threads a marker per switch would be 8 000 markers a second of noise. But the
 pairing is a gift: a `Running` sample contributes the elapsed time to `threadCPUDelta`, a
 non-running one contributes zero. That is precisely what the field means, and it makes the
@@ -220,7 +220,7 @@ live process, and projected. Four things in it are worth reading carefully.
 a function costs one frame of every stack sampled through it, because Gum replaces the
 return address with a trampoline pointer and hides that memory from range enumeration. Two
 instrumented functions, two trampoline frames, and `flambe_probe_b` does not appear as a
-node at all — its frame *is* the trampoline. This is the first time that has been visible
+node at all — its frame _is_ the trampoline. This is the first time that has been visible
 rather than asserted, and it is not cosmetic: a user reading this tree cannot see that
 `flambe_probe_b` is on the stack. M4 has to deal with it.
 
@@ -238,15 +238,15 @@ at 5.99s of 6.04s of thread-time.
 
 The same run, measured:
 
-| | |
-| --- | --- |
-| Exported file | 23,553,961 bytes |
-| ...without the marker tables | 86,844 bytes |
-| Markers | 240,290 |
-| Samples | 2,998 |
-| Bytes per marker | 97.7 |
+|                                     |                  |
+| ----------------------------------- | ---------------- |
+| Exported file                       | 23,553,961 bytes |
+| ...without the marker tables        | 86,844 bytes     |
+| Markers                             | 240,290          |
+| Samples                             | 2,998            |
+| Bytes per marker                    | 97.7             |
 | The same calls as Flambé event rows | 11,533,920 bytes |
-| Expansion | 2.0× |
+| Expansion                           | 2.0×             |
 
 **99.6% of that file is markers.** Three seconds of two instrumented functions at ~40k
 calls/s each produced 24 MB, and the sampled half of the same capture is 87 KB. A marker
@@ -256,10 +256,10 @@ rows), and it is JSON rather than a flat array, so it is slow to parse as well a
 This is a property of the format, not of our writer — a marker is a row in six parallel
 arrays plus a JSON object — and it bears directly on the verdict below.
 
-*(That run is also above M0's overhead budget: ~40k calls/s per function against the ~59k
+_(That run is also above M0's overhead budget: ~40k calls/s per function against the ~59k
 calls/s a single compiled-C probe sustains for ~1% overhead, with two functions
 instrumented. The demo target is deliberately busy. It is a fine stress case for the format
-and a poor one for trusting the timings to three significant figures.)*
+and a poor one for trusting the timings to three significant figures.)_
 
 ## Open question 3: can Gecko carry instrumentation?
 
@@ -274,7 +274,7 @@ Markers carry instrumentation **faithfully for display**. One interval marker pe
 call, on the right thread, at the right times, with a registered `FlambeCall` schema so the
 profiler's marker chart and marker table render them properly. Half-seen calls ride as
 interval-start or interval-end markers rather than being invented into whole ones or
-dropped. The sampled half maps exactly — Flambé's prefix-tree stack table *is* Gecko's
+dropped. The sampled half maps exactly — Flambé's prefix-tree stack table _is_ Gecko's
 `stackTable`.
 
 Four things have nowhere to go:
@@ -296,7 +296,7 @@ object. The Firefox Profiler ignores `meta` keys it does not know, so such a fil
 an ordinary Gecko profile to everyone else and a complete capture to us.
 
 **`RunState` is the exception, and it is lost even for us.** The private extension carries
-per-*capture* metadata, not a per-event column; adding one would mean writing a second copy
+per-_capture_ metadata, not a per-event column; adding one would mean writing a second copy
 of the whole event stream into the file. `ImportReport::run_states_not_recovered` counts
 what went, rather than letting it go quietly.
 

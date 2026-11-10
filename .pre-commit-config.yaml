@@ -1,0 +1,58 @@
+# Git hooks, run by pre-commit (https://pre-commit.com). `just install-hooks`
+# sets them up; see CONTRIBUTING.md.
+# NOTE: a hook without `stages` would run at every installed stage, including
+# commit-msg, against the message file. Default to commit time, and opt the hooks
+# that make sense on a message into commit-msg explicitly. trailing-whitespace is
+# not one: git already strips it from messages, and a fixer that reports a change
+# aborts the commit.
+default_stages: [pre-commit]
+repos:
+- repo: https://github.com/pre-commit/pre-commit-hooks
+  rev: v6.0.0
+  hooks:
+  - id: check-added-large-files
+  - id: check-case-conflict
+  - id: check-executables-have-shebangs
+  - id: check-merge-conflict
+  - id: check-shebang-scripts-are-executable
+  - id: check-symlinks
+  - id: check-toml
+  - id: check-yaml
+  - id: detect-private-key
+  - id: end-of-file-fixer
+  - id: mixed-line-ending
+    args: [--fix=lf]
+  - id: trailing-whitespace
+    args: [--markdown-linebreak-ext=md]
+- repo: https://github.com/AndrejOrsula/pre-commit-cargo.git
+  rev: 0.5.0
+  hooks:
+  - id: cargo-fmt
+# NOTE: Prettier rather than mdformat, which renumbers ordered lists (PLAN.md's
+# open questions are referred to by number) and rewrites `---` rules.
+- repo: local
+  hooks:
+  - id: prettier-markdown
+    name: prettier (markdown)
+    language: node
+    additional_dependencies: [prettier@3.9.10]
+    entry: prettier --write --ignore-unknown
+    types: [markdown]
+- repo: https://github.com/ComPWA/taplo-pre-commit
+  rev: v0.9.3
+  hooks:
+  - id: taplo-format
+- repo: https://github.com/codespell-project/codespell
+  rev: v2.4.3
+  hooks:
+  - id: codespell
+    # NOTE: `-w` applies the fixes. Words codespell gets wrong for this repo
+    # (crate names, Rust idiom) go in codespell-ignore, one per line, lowercase.
+    args: [-I, codespell-ignore, -w]
+    exclude: \.lock$
+    stages: [pre-commit, commit-msg]
+- repo: https://github.com/compilerla/conventional-pre-commit
+  rev: v4.5.0
+  hooks:
+  - id: conventional-pre-commit
+    stages: [commit-msg]

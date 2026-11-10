@@ -66,7 +66,7 @@ impl Target {
             }
             let line = line.trim();
             if let Some(rest) = line.strip_prefix("pid=") {
-                pid = rest.parse().map_err(|_| "unparseable pid")?;
+                pid = rest.parse().map_err(|_| "unparsable pid")?;
             } else if line == "ready" {
                 break;
             }
