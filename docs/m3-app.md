@@ -8,9 +8,8 @@ Reproduce:
 
 ```sh
 cargo test                                   # everything below except the live run
-cc -O0 -g -fno-omit-frame-pointer -o /tmp/flambe-target crates/flambe-aquisition/tests/support/target.c
-/tmp/flambe-target &                         # prints pid=<N>
-cargo run -p flambe -- attach <N>            # space, wait, space, q
+cargo run --example demo-target             # prints pid=<N>; leave it running
+cargo run -p flambe -- attach <N>            # in another terminal: space, wait, space, q
 log stream --level debug --predicate 'subsystem == "dev.flambe"'   # in another terminal
 ```
 
@@ -81,7 +80,9 @@ and drawing happens on the main task at most once a frame.
 ## The live run
 
 On 2026-11-08, macOS 26.7.1, arm64, **SIP enabled, unprivileged (uid 501)**. The target was
-`tests/support/target.c`, the same one the M1 integration tests use.
+`tests/support/target.c`, the same one the M1 integration tests use. Since then,
+`crates/flambe/examples/demo-target.rs` is the same shape in Rust (two threads,
+`flambe_probe_a -> b -> c`, unmangled names), so a manual run needs no C compiler.
 
 I drove the TUI through a pseudo-terminal (110×30): `space`, 2 s, `space`, `q`. I
 decoded the screen after each step.

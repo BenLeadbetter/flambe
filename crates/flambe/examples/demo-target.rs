@@ -1,0 +1,73 @@
+//! A process to point `flambe attach` at.
+//!
+//! ```sh
+//! cargo run --example demo-target          # prints pid=<N>, runs until Ctrl-C
+//! cargo run -p flambe -- attach <N>        # in another terminal
+//! ```
+//!
+//! Two threads call `flambe_probe_a -> flambe_probe_b -> flambe_probe_c` in a
+//! loop, the same shape as `flambe-aquisition`'s C integration target. With two
+//! busy threads sampled at 1 kHz each, the header's sample count should rise by
+//! about 2,000 a second.
+//!
+//! An example may print; the no-stdout rule exists because the TUI owns the
+//! terminal, and this is not the TUI.
+
+use std::hint::black_box;
+
+/// Iterations of work in the leaf: about 100 µs per call in a debug build, slow
+/// enough that sampled stacks land inside it.
+const WORK: u64 = 20_000;
+
+// NOTE: `no_mangle` and `extern "C"` keep the symbol names plain, so they can
+// be instrumented by name, as in the C target. `inline(never)` keeps each one a
+// real function with its own frame, at any optimisation level.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub extern "C" fn flambe_probe_c() {
+    // NOTE: a `while`, not `for i in 0..WORK`: unoptimised, a range iterator is
+    // several calls deep, and the samples would land in `Range::next` instead of
+    // here.
+    let mut sink = 0u64;
+    let mut i = 0;
+    while i < WORK {
+        sink = sink.wrapping_add(i);
+        i += 1;
+    }
+    black_box(sink);
+}
+
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub extern "C" fn flambe_probe_b() {
+    flambe_probe_c();
+}
+
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub extern "C" fn flambe_probe_a() {
+    flambe_probe_b();
+}
+
+fn work() -> ! {
+    loop {
+        flambe_probe_a();
+    }
+}
+
+fn main() {
+    println!("pid={}", std::process::id());
+    println!(
+        "attach with: cargo run -p flambe -- attach {}",
+        std::process::id()
+    );
+
+    std::thread::Builder::new()
+        .name("worker".into())
+        .spawn(work)
+        .expect("worker thread");
+
+    // NOTE: the main thread works too, and there is no third thread, so the
+    // capture has exactly two threads to check the sample rate against.
+    work();
+}
