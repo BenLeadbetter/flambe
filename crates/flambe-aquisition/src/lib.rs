@@ -91,6 +91,8 @@ pub mod gecko;
 pub mod intern;
 pub mod session;
 pub mod symbols;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod thread;
 pub mod window;
 

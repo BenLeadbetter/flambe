@@ -1,0 +1,151 @@
+//! The whole store, end to end, without a terminal or a live process.
+//!
+//! A real uniflow store on tokio, the real acquisition thread, and a real
+//! `Session` whose backend is scripted. This is the test PLAN.md's split of
+//! `flambe-app` from `flambe-tui` exists to make possible.
+
+mod support;
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use flambe_app::{Acquisition, Action, Deps, Model, Phase, Severity, Store, store};
+use flambe_aquisition::AcquisitionError;
+use flambe_aquisition::testing::session_with;
+use uniflow::{Dispatch, Read};
+
+fn start_executor() {
+    // NOTE: the executor is process-global and every test calls this; only the
+    // first call wins, and the rest are harmless errors.
+    let _ = uniflow::any_spawner::Executor::init_tokio();
+}
+
+fn fake_store() -> Store {
+    start_executor();
+    // NOTE: the scripted session is always pid 4242, whatever was asked for.
+    let acquisition = Acquisition::spawn(Arc::new(|_pid| {
+        Ok(session_with(support::three_samples(), 0))
+    }))
+    .expect("acquisition thread");
+    store(Deps { acquisition })
+}
+
+/// Wait for the model to satisfy `pred`, or fail with what it looked like.
+async fn wait_until(store: &Store, what: &str, pred: impl Fn(&Model) -> bool) -> Model {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let model = store.get();
+        if pred(&model) {
+            return model;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}; the model is {model:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn space_records_and_space_freezes_through_the_real_session() {
+    let store = fake_store();
+
+    let generations = Arc::new(Mutex::new(Vec::new()));
+    let seen = generations.clone();
+    store.watch(move |model: &Model| {
+        if let Some(capture) = &model.capture {
+            let mut seen = seen.lock().unwrap();
+            if seen.last() != Some(&capture.generation()) {
+                seen.push(capture.generation());
+            }
+        }
+    });
+
+    store.dispatch(Action::Attach(4242));
+    let model = wait_until(&store, "the attach", |m| m.phase == Phase::Idle).await;
+    assert_eq!(model.target.map(|t| t.pid), Some(4242));
+
+    store.dispatch(Action::ToggleRecording);
+    let model = wait_until(&store, "two snapshots", |m| {
+        m.phase.is_recording() && m.capture.as_ref().is_some_and(|c| c.generation() >= 2)
+    })
+    .await;
+    let recording = model.capture.unwrap().id();
+
+    store.dispatch(Action::ToggleRecording);
+    let model = wait_until(&store, "the freeze", |m| m.phase == Phase::Idle).await;
+    let frozen = model.capture.expect("a frozen capture");
+    assert_eq!(frozen.id(), recording);
+    assert!(frozen.is_frozen());
+    assert_eq!(frozen.counts().samples, 3, "exactly the scripted samples");
+
+    // The poll loop has stopped: nothing replaces the frozen capture.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(Arc::ptr_eq(store.get().capture.as_ref().unwrap(), &frozen));
+
+    let generations = generations.lock().unwrap().clone();
+    assert!(
+        generations.windows(2).all(|w| w[0] < w[1]),
+        "generations only rise: {generations:?}"
+    );
+    assert!(
+        generations.len() >= 3,
+        "several snapshots and a freeze: {generations:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recording_again_makes_a_new_capture() {
+    let store = fake_store();
+    store.dispatch(Action::Attach(4242));
+    wait_until(&store, "the attach", |m| m.phase == Phase::Idle).await;
+
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        store.dispatch(Action::ToggleRecording);
+        wait_until(&store, "recording", |m| {
+            m.phase.is_recording() && m.capture.is_some()
+        })
+        .await;
+        store.dispatch(Action::ToggleRecording);
+        let model = wait_until(&store, "the freeze", |m| m.phase == Phase::Idle).await;
+        ids.push(model.capture.unwrap().id());
+    }
+    assert_ne!(ids[0], ids[1]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_attach_is_a_notice_not_a_crash() {
+    start_executor();
+    let acquisition = Acquisition::spawn(Arc::new(|pid| {
+        Err(AcquisitionError::Attach {
+            pid,
+            message: "no such process".into(),
+        })
+    }))
+    .expect("acquisition thread");
+    let store = store(Deps { acquisition });
+
+    store.dispatch(Action::Attach(1));
+    let model = wait_until(&store, "the failure", |m| m.notice.is_some()).await;
+    assert_eq!(model.phase, Phase::Detached);
+    let notice = model.notice.unwrap();
+    assert_eq!(notice.severity, Severity::Error);
+    assert!(
+        notice.message.contains("no such process"),
+        "{}",
+        notice.message
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn quitting_mid_recording_detaches_and_finishes() {
+    let store = fake_store();
+    store.dispatch(Action::Attach(4242));
+    wait_until(&store, "the attach", |m| m.phase == Phase::Idle).await;
+    store.dispatch(Action::ToggleRecording);
+    wait_until(&store, "recording", |m| m.phase.is_recording()).await;
+
+    store.dispatch(Action::Quit);
+    wait_until(&store, "the detach", Model::finished).await;
+}

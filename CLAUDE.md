@@ -12,10 +12,12 @@ subset* of functions in an already-running process.
 Read [PLAN.md](PLAN.md) before doing design work — it holds the architecture, the
 milestones, and the open questions. [README.md](README.md) is the user-facing pitch.
 
-**Where the code is.** `spikes/m0/` holds the (finished) viability spike. `flambe/` is
-the cargo workspace; `flambe-aquisition` is implemented (M0 and M1 are done — see
-[docs/m1-acquisition.md](docs/m1-acquisition.md)), and the `app`, `tui` and binary crates
-do not exist yet. If you are asked to implement something, check PLAN.md for which
+**Where the code is.** `spikes/m0/` holds the (finished) viability spike. The repo root
+is the cargo workspace, with crates under `crates/`. `flambe-aquisition` is implemented
+(M0–M2 — see [docs/m1-acquisition.md](docs/m1-acquisition.md)). `flambe-app`, `flambe-tui`
+and the `flambe` binary exist as M3's first slice: the store, logging and a bare shell
+that records and freezes (see [docs/m3-app.md](docs/m3-app.md)); the views do not exist
+yet. If you are asked to implement something, check PLAN.md for which
 milestone it belongs to; work out of order only when asked.
 
 ## The one thing to keep straight
@@ -139,7 +141,7 @@ pid and capture id without threading them by hand.
 
 ## Verification
 
-Run `cargo test` and `cargo clippy` from `flambe/` before reporting work complete, and
+Run `cargo test` and `cargo clippy` from the repo root before reporting work complete, and
 say plainly if something fails. The integration tests in `flambe-aquisition` build a
 small C target and attach to it, so they need `cc` and take a few seconds; they are the
 ones that would actually catch an acquisition regression. Profiling work is easy to

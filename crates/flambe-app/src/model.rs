@@ -1,0 +1,96 @@
+//! The application model: everything the UI shows, as one value.
+//!
+//! Every field is plain data, an `Arc`, or a persistent structure, so cloning a
+//! [`Model`] is reference-count bumps and comparing one is cheap. The capture in
+//! particular compares by `(id, generation)`, never by its events — see
+//! [`Capture`]'s `PartialEq`. `tests/value.rs` asserts both properties.
+
+use std::sync::Arc;
+
+use flambe_aquisition::{BackendInfo, Capture, CaptureId, Window};
+
+/// Where the attachment and the recording are.
+///
+/// The in-between phases (`Attaching`, `Starting`, `Freezing`, `Detaching`)
+/// exist because every acquisition call is asynchronous: between asking and
+/// hearing back, a second `space` must not start a second operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Phase {
+    #[default]
+    Detached,
+    Attaching {
+        pid: u32,
+    },
+    /// Attached, not recording.
+    Idle,
+    Starting,
+    Recording {
+        capture: CaptureId,
+    },
+    Freezing,
+    Detaching,
+}
+
+impl Phase {
+    pub fn is_recording(&self) -> bool {
+        matches!(self, Phase::Recording { .. })
+    }
+}
+
+/// The process we are attached to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Target {
+    pub pid: u32,
+    pub backend: BackendInfo,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    Warning,
+    Error,
+}
+
+/// The last thing worth telling the user that is not part of the capture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub severity: Severity,
+    pub message: Arc<str>,
+}
+
+impl Notice {
+    pub fn warning(message: impl Into<Arc<str>>) -> Notice {
+        Notice {
+            severity: Severity::Warning,
+            message: message.into(),
+        }
+    }
+
+    pub fn error(message: impl Into<Arc<str>>) -> Notice {
+        Notice {
+            severity: Severity::Error,
+            message: message.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Model {
+    pub phase: Phase,
+    pub target: Option<Target>,
+    /// The latest snapshot while recording, or the last frozen capture.
+    pub capture: Option<Arc<Capture>>,
+    /// What part of the capture the projections look at. Reset to everything
+    /// when a new recording starts, because the old range means nothing in it.
+    pub window: Window,
+    pub notice: Option<Notice>,
+    /// The user asked to quit. The binary exits once this is set and the phase
+    /// is back to [`Phase::Detached`], so the target is let go of first.
+    pub quitting: bool,
+}
+
+impl Model {
+    /// True once it is safe for the binary to exit.
+    pub fn finished(&self) -> bool {
+        self.quitting && self.phase == Phase::Detached
+    }
+}

@@ -1,5 +1,10 @@
 [workspace]
-members = ["crates/flambe-aquisition"]
+members = [
+    "crates/flambe-aquisition",
+    "crates/flambe-app",
+    "crates/flambe-tui",
+    "crates/flambe",
+]
 resolver = "3"
 
 [workspace.package]
@@ -20,6 +25,18 @@ object = { version = "0.36", default-features = false, features = ["read_core", 
 memmap2 = "0.9"
 rustc-demangle = "0.1"
 cpp_demangle = "0.4"
+flambe-aquisition = { path = "crates/flambe-aquisition" }
+flambe-app = { path = "crates/flambe-app" }
+flambe-tui = { path = "crates/flambe-tui" }
+uniflow = "0.4.0"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+futures = "0.3"
+ratatui = "0.30"
+crossterm = { version = "0.29", features = ["event-stream"] }
+clap = { version = "4", features = ["derive"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-appender = "0.2"
+tracing-oslog = "0.3"
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }

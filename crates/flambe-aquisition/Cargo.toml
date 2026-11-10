@@ -24,5 +24,12 @@ cpp_demangle = { workspace = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 frida = { workspace = true }
 
+[features]
+# NOTE: exposes `testing::FakeBackend`, a scripted backend for testing anything
+# above the `Backend` trait without a live process. Never enable it in the binary.
+testing = []
+
 [dev-dependencies]
+# NOTE: the crate depends on itself so its own integration tests get `testing`.
+flambe-aquisition = { path = ".", features = ["testing"] }
 tracing-subscriber = "0.3"

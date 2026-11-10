@@ -3,8 +3,9 @@
 > **Status:** M0, M1 and M2 are done — the acquisition layer exists and is tested against
 > live processes, and a capture now projects into a call tree and round-trips through the
 > Firefox Profiler's format. (M2 has one outstanding manual check; see its milestone.)
-> M3 onwards is still design intent. This document captures that intent
-> and the order in which to attack it.
+> M3 is under way: its first slice — the store, acquisition as an effect, logging and
+> `space` record/freeze in a bare TUI — is done. The views and everything after are still
+> design intent. This document captures that intent and the order in which to attack it.
 
 ## 1. What we are building
 
@@ -496,11 +497,32 @@ Constraints inherited from M0 — see
 - `flambe-app`: the uniflow store on tokio, the action set, and acquisition wired in as
   an `Effect`. Build and test this *without* a terminal first — the point of splitting
   `app` from `tui` is that it can be.
-- Thread lanes and CPU lanes with a selectable time window.
+- Thread lanes, coloured by sampled `RunState`, with a selectable time window. (CPU lanes
+  were dropped: `Event::cpu` is always `None`, because nothing without kernel scheduling
+  data can say which core an event ran on. Run state is the scheduling evidence we
+  actually have.)
 - Flame graph widget with zoom in both axes.
 - Call tree with call-stack inspection at a chosen point.
 - `space` record/freeze against a live process.
 - Logging to both sinks, since from here on stdout is unavailable for debugging.
+
+> **Status: slice 1 of 4 done** — `flambe-app`, the `flambe` binary with both log sinks,
+> and a bare `flambe-tui` shell that records and freezes a live process. Findings:
+> [docs/m3-app.md](docs/m3-app.md). Next: thread lanes, then the flame graph, then the call
+> tree.
+>
+> The things worth carrying forward:
+> - **The pure reducer returns a `Command`, not an `Effect`.** uniflow's `Effect` is an
+>   opaque boxed future, so a test cannot tell what one asked for. A thin layer turns the
+>   command into the effect, and every transition is asserted as two values.
+> - **Acquisition is one thread owning the `Session`**, reached through a cloneable handle
+>   in `Deps`. `Session` is not `Sync` and its `poll` blocks, so it cannot live on a tokio
+>   worker; requests are serialised, so a freeze cannot interleave with a poll.
+> - **The reducer refuses stale snapshots.** The poll and freeze effects are separate tasks,
+>   so a snapshot can land after the freeze. Only a newer generation of the capture being
+>   recorded is accepted.
+> - **Unloaded, the poll loop runs at 28 Hz with a 1.55 ms drain.** The loaded case — the
+>   threading doc's 76–85 ms — needs instrumentation from the TUI, which is M4.
 
 ### M4 — Close the loop
 
@@ -612,12 +634,17 @@ New questions raised by M0:
 7. Does the picture hold at scale — dozens of instrumented functions across a large
    binary and its dylibs, rather than three functions in a toy target? (**still open** —
    M1 exercised three functions in a 45-module process, which is not scale.)
-8. `uniflow` is ours and unpublished (0.4.0, edition 2024). Path dependency, git
-   dependency, or publish it before Flambé depends on it? (**open** — M3, but the answer
-   affects the workspace manifest sooner than that.)
-9. Which `tracing` → unified-log bridge, and does it behave under a ratatui frontend that
-   owns the terminal? Assume nothing here works until it is seen in `log stream`.
-   (**open** — M3.)
+8. ~~`uniflow` is ours and unpublished (0.4.0, edition 2024). Path dependency, git
+   dependency, or publish it before Flambé depends on it?~~
+   **Answered (M3): published.** The workspace depends on `uniflow = "0.4.0"` from
+   crates.io.
+9. ~~Which `tracing` → unified-log bridge, and does it behave under a ratatui frontend that
+   owns the terminal? Assume nothing here works until it is seen in `log stream`.~~
+   **Answered (M3): `tracing-oslog` 0.3, and yes.** Every event of a live TUI session was
+   seen in `log stream` under subsystem `dev.flambe`, and in the rotating file in
+   `~/Library/Logs/flambe/`. `info!` lands as unified-log type `Default` and `debug!` as
+   `Info`, so `log stream --level debug` is needed for the latter. Evidence:
+   [docs/m3-app.md](docs/m3-app.md).
 10. Does a frozen capture stay a single `Arc<Capture>` value, or does the app model need
     to hold a window *into* a capture that the user can scrub without re-dispatching?
     The second is likely, and it decides whether zoom state lives in the model or in the

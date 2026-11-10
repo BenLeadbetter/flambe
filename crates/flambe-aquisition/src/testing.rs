@@ -6,17 +6,21 @@
 //! events standing in for a running program, so the session's ingest path and
 //! every projection over a capture can be checked with exact, chosen inputs.
 //!
-//! `tests/support/mod.rs`'s [`Target`](super::Target) is the other half — the
-//! live process the integration tests attach to. Use this one wherever the
-//! thing under test is above the trait.
+//! The integration tests' live `Target` (in `tests/support`) is the other
+//! half: the process they attach to. Use this one wherever the thing under test
+//! is above the trait, including in the crates above this one.
+//!
+//! Only compiled with the `testing` feature. It is test support, not a backend
+//! the application may choose, which is why it can be public when the real
+//! backends are not.
 
 use std::sync::{Arc, Mutex};
 
-use flambe_aquisition::backend::{
+use crate::backend::{
     Backend, BackendInfo, Capabilities, DrainReport, EventSink, FunctionSpec, InstrumentedFunction,
     ProbeId, RawEvent, Result, SchedulingFidelity,
 };
-use flambe_aquisition::{
+use crate::{
     Module, ModuleMap, ProbeCost, ResolvedFrame, RunState, Session, ThreadId, ThreadIdSpace,
 };
 
@@ -188,6 +192,7 @@ impl Backend for FakeBackend {
     }
 }
 
+/// A session over a [`FakeBackend`], as pid 4242.
 pub fn session_with(script: Vec<Scripted>, dropped: u64) -> Session {
     Session::with_backend(4242, Box::new(FakeBackend::new(script, dropped))).expect("session")
 }
