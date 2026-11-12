@@ -180,12 +180,23 @@ async fn no_frida_helper_holds_flambes_stdout_after_it_quits() {
         .unwrap();
 }
 
-/// Issue #1: the target exiting mid-capture used to wedge Flambé, so quitting
-/// hung. Quitting must still exit, and promptly.
-#[tokio::test(flavor = "multi_thread")]
-async fn quit_exits_after_the_target_dies_mid_capture() {
+/// Record, do `to_target` to the target mid-capture, and expect Flambé to end
+/// the session on its own with a notice containing `expect`, keep the capture,
+/// and still quit promptly.
+///
+/// With `orphans_helper`, Flambé is expected to leave its `frida-helper`
+/// behind, and the test reaps it.
+async fn the_session_survives_the_target(
+    to_target: impl FnOnce(&mut Child),
+    expect: &str,
+    orphans_helper: bool,
+) {
     let (mut target, pid) = start_demo_target();
-    let socket = std::env::temp_dir().join(format!("fl-e2e-died-{}.sock", std::process::id()));
+    let socket = std::env::temp_dir().join(format!(
+        "fl-e2e-lost-{}-{}.sock",
+        std::process::id(),
+        expect.len()
+    ));
     let mut flambe = Reap(
         Command::new(env!("CARGO_BIN_EXE_flambe"))
             .args(["serve", "--attach", &pid.to_string(), "--socket"])
@@ -211,20 +222,31 @@ async fn quit_exits_after_the_target_dies_mid_capture() {
         .await
         .unwrap();
 
-    target.0.kill().unwrap();
-    target.0.wait().unwrap();
-    // NOTE: the hang needs a poll to reach the dead target before the quit
-    // does, as it would while a user switches windows. Give it a second of
-    // polling; noticing the death and saying so is fine too.
-    let _ = client
-        .wait_until(Duration::from_secs(1), |m| m["notice"].is_object())
-        .await;
+    to_target(&mut target.0);
+
+    let model = client
+        .wait_until(TIMEOUT, phase_is("Detached"))
+        .await
+        .unwrap();
+    let notice = model["notice"]["message"].as_str().unwrap_or_default();
+    assert!(notice.contains(expect), "{model}");
+    assert_eq!(model["capture"]["frozen"], true, "{model}");
+    assert!(
+        model["capture"]["counts"]["samples"].as_u64() > Some(200),
+        "{model}"
+    );
+
+    let helpers = Command::new("/usr/bin/pgrep")
+        .args(["-P", &flambe.0.id().to_string(), "frida-helper"])
+        .output()
+        .unwrap();
+    let helpers = String::from_utf8(helpers.stdout).unwrap();
 
     client.intent(Intent::Quit).await.unwrap();
     drop(client);
 
-    // NOTE: poll with a deadline rather than `wait`, so the hang this guards
-    // against fails the test instead of hanging it.
+    // NOTE: poll with a deadline rather than `wait`, so a hang fails the test
+    // instead of hanging it.
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     let status = loop {
         if let Some(status) = flambe.0.try_wait().unwrap() {
@@ -232,9 +254,48 @@ async fn quit_exits_after_the_target_dies_mid_capture() {
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "flambe did not exit after quit; the target's death wedged it"
+            "flambe did not exit after quit"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     assert!(status.success(), "{status}");
+
+    if orphans_helper {
+        for helper in helpers.split_whitespace() {
+            let _ = Command::new("/bin/kill").arg(helper).status();
+        }
+    }
+}
+
+/// Issue #1: the target exiting mid-capture used to wedge Flambé, so that
+/// quitting hung.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_target_exiting_mid_capture_ends_the_session() {
+    the_session_survives_the_target(
+        |target| {
+            target.kill().unwrap();
+            target.wait().unwrap();
+        },
+        "has exited",
+        false,
+    )
+    .await;
+}
+
+/// A stopped target never answers, so this takes the call timeout path, with
+/// the agent thread left parked in its call while Flambé quits.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_target_ends_the_session_after_the_call_timeout() {
+    the_session_survives_the_target(
+        |target| {
+            let status = Command::new("/bin/kill")
+                .args(["-STOP", &target.id().to_string()])
+                .status()
+                .unwrap();
+            assert!(status.success());
+        },
+        "stopped answering",
+        true,
+    )
+    .await;
 }

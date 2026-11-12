@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use tracing::debug;
 use uniflow::{Context, Effect};
 
+use crate::acquisition::Failure;
 use crate::action::{Action, Op};
 use crate::deps::Deps;
 use crate::model::{Model, Notice, Phase};
@@ -134,6 +135,17 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
                 Op::Poll => None,
             }
         }
+        Action::SessionEnded { message, capture } => {
+            // NOTE: acquisition has already let go of the target, so there is
+            // nothing to detach. A quit waiting on a detach finishes here.
+            model.notice = Some(Notice::error(message));
+            model.phase = Phase::Detached;
+            model.target = None;
+            if capture.is_some() {
+                model.capture = capture;
+            }
+            None
+        }
         Action::SetWindow(window) => {
             model.window = window;
             None
@@ -240,17 +252,11 @@ pub fn effect(command: Command) -> Effect<Action, Deps> {
         match command {
             Command::Attach(pid) => ctx.dispatch(match acquisition.attach(pid).await {
                 Ok(target) => Action::Attached(target),
-                Err(message) => Action::AcquisitionFailed {
-                    op: Op::Attach,
-                    message,
-                },
+                Err(failure) => failed(Op::Attach, failure),
             }),
             Command::Start => ctx.dispatch(match acquisition.start().await {
                 Ok(id) => Action::RecordingStarted(id),
-                Err(message) => Action::AcquisitionFailed {
-                    op: Op::Start,
-                    message,
-                },
+                Err(failure) => failed(Op::Start, failure),
             }),
             Command::Poll => loop {
                 let began = Instant::now();
@@ -258,11 +264,8 @@ pub fn effect(command: Command) -> Effect<Action, Deps> {
                     Ok(Some(capture)) => ctx.dispatch(Action::CaptureAdvanced(capture)),
                     // Not recording any more: the freeze has happened.
                     Ok(None) => break,
-                    Err(message) => {
-                        ctx.dispatch(Action::AcquisitionFailed {
-                            op: Op::Poll,
-                            message,
-                        });
+                    Err(failure) => {
+                        ctx.dispatch(failed(Op::Poll, failure));
                         break;
                     }
                 }
@@ -270,10 +273,7 @@ pub fn effect(command: Command) -> Effect<Action, Deps> {
             },
             Command::Freeze => ctx.dispatch(match acquisition.freeze().await {
                 Ok(capture) => Action::CaptureFrozen(capture),
-                Err(message) => Action::AcquisitionFailed {
-                    op: Op::Freeze,
-                    message,
-                },
+                Err(failure) => failed(Op::Freeze, failure),
             }),
             Command::Detach => {
                 acquisition.detach().await;
@@ -281,4 +281,12 @@ pub fn effect(command: Command) -> Effect<Action, Deps> {
             }
         }
     })
+}
+
+/// The action a failed acquisition call reports.
+fn failed(op: Op, failure: Failure) -> Action {
+    match failure {
+        Failure::Failed(message) => Action::AcquisitionFailed { op, message },
+        Failure::Ended { message, capture } => Action::SessionEnded { message, capture },
+    }
 }

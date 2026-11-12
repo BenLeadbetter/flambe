@@ -249,5 +249,8 @@ samples and got 6.
   them; see `.ben/m2-bugs.md`, B3.
 - **Exit when the terminal is gone.** If stdin closes, the binary exits without detaching.
   The session is then torn down by process exit, not by `Detach`.
-- **Exit when a detach hangs.** If the actor hangs in a detach, `q` cannot get out. Nothing
-  has hung yet, so there is no timeout.
+- **Exit when a detach hangs.** If the actor hangs in a detach, `q` cannot get out. One
+  did (issue #1, a target exiting mid-capture). That was fixed at its source: no
+  acquisition wait on the target is unbounded, and a target that goes away ends the
+  session as `SessionEnded` (see `docs/m1-acquisition.md`). The app adds no timeout of
+  its own.

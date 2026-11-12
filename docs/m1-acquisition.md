@@ -348,6 +348,39 @@ with `SIGKILL` still orphans its helper, and Flambé does not reap other process
 orphans. `flambe_aquisition::frida::helper_process_count()` exists so a session can
 look and say so. No permissions beyond the attach itself are involved.
 
+The close is skipped once any call into a target has timed out (next section),
+because it would never return. A helper can then outlive Flambé.
+
+### A target that goes away (issue #1)
+
+frida-rust 0.17.2's `Exports::call` posts the RPC and then blocks on a channel with
+no timeout. A target that exits or is stopped mid-call never replies, so the agent
+thread blocked forever. The acquisition thread was blocked behind it, the detach
+queued behind that, and `q` never got out. The stack sample showed exactly that,
+and the log of the user's report ends with `capture started` and nothing after it.
+
+Three changes fix it:
+
+- **The agent thread checks `Session::is_detached` around every call.** A target
+  that has already exited is reported at once as `AcquisitionError::TargetExited`.
+- **No host wait on the agent thread is unbounded.** `FridaBackend::send` gives
+  up after `CALL_TIMEOUT` (2 s, over 20× the slowest measured drain). It then
+  reports `TargetExited` if the pid is gone, or `Unresponsive` if not, and the
+  backend never sends to that thread again. `Drop` leaves a parked agent thread
+  where it is, without joining it.
+- **The device manager's close at exit is skipped after a timeout.** Closing it
+  detaches every session, and detaching from a stopped target waits on that
+  target forever. Measured: a `SIGSTOP`ped target hung exit in
+  `frida_device_manager_close_sync`.
+
+Either error ends the session (`AcquisitionError::ends_session`). The app freezes
+the capture from what was already drained (`Session::freeze_drained`), drops the
+session, and the model goes to `Detached` with the error as its notice. Events
+from after the last poll are lost: at most one poll interval, 33 ms. A target
+that dies while a call is in flight can take the timeout path, so ending the
+session can take up to 2 s. Otherwise it happens at the next poll. Both cases are E2E tests in
+`crates/flambe/tests/remote.rs`, using `SIGKILL` and `SIGSTOP`.
+
 ## Design decisions this milestone fixed
 
 **Normalisation happens at the backend boundary.** `ClockOffset` and

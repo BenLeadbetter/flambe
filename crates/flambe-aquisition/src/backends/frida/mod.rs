@@ -26,11 +26,29 @@
 //! process killed with `SIGKILL` still orphans its helper.
 //! [`helper_process_count`] exists so a session can check, and warn, rather than
 //! assume.
+//!
+//! # A target that goes away
+//!
+//! frida-rust 0.17.2's `Exports::call` posts the RPC and then waits for the
+//! reply with no timeout. A target that exits, or is stopped, mid-call never
+//! replies, so that wait never ends (issue #1). Two things keep it from taking
+//! Flambé down with it. The agent thread checks `Session::is_detached` around
+//! every call, so a target that has already gone is reported at once as
+//! [`AcquisitionError::TargetExited`]. And the host never waits on the agent
+//! thread for longer than [`CALL_TIMEOUT`]: past that, the backend gives up on
+//! the target for good and leaves the agent thread parked in its call.
+//!
+//! A parked call also blocks closing the device manager at exit, because that
+//! detaches every session and detaching waits on the target too. So once any
+//! call has been given up on, the close is skipped (see [`GAVE_UP`]), and this
+//! process's `frida-helper` may then outlive it.
 
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use frida::{Frida, Message, ScriptHandler, ScriptOption};
 use serde_json::{Value, json};
@@ -51,6 +69,13 @@ const AGENT: &str = include_str!("agent.js");
 /// Default sampling interval. 1 kHz per thread is the rate PLAN.md assumes and
 /// the rate the agent's C sampler was measured holding to within 0.04%.
 pub const DEFAULT_SAMPLING_INTERVAL: Duration = Duration::from_millis(1);
+
+/// The longest the host waits on any one call into the target.
+///
+/// NOTE: the slowest call measured is a drain under a heavy instrumented set,
+/// at a mean of 76 ms (`docs/m1-acquisition.md`), so this is over twenty times
+/// that. It is also how long a quit can take when the target dies mid-call.
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The process-wide Frida runtime.
 ///
@@ -89,6 +114,14 @@ unsafe impl Sync for ManagerHandle {}
 
 static MANAGER: OnceLock<Mutex<ManagerHandle>> = OnceLock::new();
 
+/// Set once any backend in this process has given up on a call into its target.
+///
+/// Closing the device manager detaches every session, and detaching waits on the
+/// target, so with a call parked on a target that will never answer the close
+/// never returns and the process never exits. Skipping it costs at most an
+/// orphaned `frida-helper`; not skipping it costs the exit.
+static GAVE_UP: AtomicBool = AtomicBool::new(false);
+
 fn device_manager() -> &'static Mutex<ManagerHandle> {
     MANAGER.get_or_init(|| {
         let manager = Box::into_raw(Box::new(frida::DeviceManager::obtain(runtime())));
@@ -115,6 +148,12 @@ extern "C" fn close_device_manager() {
     let Some(mutex) = MANAGER.get() else {
         return;
     };
+    if GAVE_UP.load(Ordering::Acquire) {
+        // NOTE: no logging here. This runs after `main` has returned, and the
+        // log file's writer thread may already be gone. The give-up itself
+        // was logged when it happened.
+        return;
+    }
     let mut handle = mutex.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(manager) = handle.0.take() {
         // SAFETY: `manager` came from `Box::into_raw` in `device_manager`, so it
@@ -180,6 +219,23 @@ enum Command {
     Shutdown,
 }
 
+impl Command {
+    /// The agent call this becomes, for errors and logs.
+    fn name(&self) -> &'static str {
+        match self {
+            Command::Instrument { .. } => "instrument",
+            Command::Uninstrument { .. } => "uninstrument",
+            Command::Resolve(_) => "resolve",
+            Command::Modules => "modules",
+            Command::Symbolicate(_) => "symbolicate",
+            Command::StartSampling(_) => "startSampling",
+            Command::StopSampling => "stopSampling",
+            Command::Drain { .. } => "drain",
+            Command::Shutdown => "shutdown",
+        }
+    }
+}
+
 enum Reply {
     Value(Value),
     Modules(Vec<Module>),
@@ -215,6 +271,9 @@ pub struct FridaBackend {
     sampling_interval: Duration,
     started: bool,
     sampling_requested: bool,
+    /// Set once a call has timed out. The agent thread is then parked in that
+    /// call for good, so nothing is sent to it again and it is never joined.
+    wedged: Cell<bool>,
 }
 
 impl FridaBackend {
@@ -272,6 +331,7 @@ impl FridaBackend {
             sampling_interval: DEFAULT_SAMPLING_INTERVAL,
             started: false,
             sampling_requested: true,
+            wedged: Cell::new(false),
         })
     }
 
@@ -296,11 +356,48 @@ impl FridaBackend {
     }
 
     fn send(&self, command: Command) -> Result<Reply> {
+        let call = command.name();
+        if self.wedged.get() {
+            return Err(self.lost(call));
+        }
         let (tx, rx) = channel();
         self.requests
             .send(Request { command, reply: tx })
             .map_err(|_| AcquisitionError::NotAttached)?;
-        rx.recv().map_err(|_| AcquisitionError::NotAttached)?
+        match rx.recv_timeout(CALL_TIMEOUT) {
+            Ok(reply) => reply,
+            Err(RecvTimeoutError::Disconnected) => Err(AcquisitionError::NotAttached),
+            Err(RecvTimeoutError::Timeout) => {
+                self.wedged.set(true);
+                GAVE_UP.store(true, Ordering::Release);
+                let lost = self.lost(call);
+                error!(
+                    pid = self.pid,
+                    call,
+                    critical = true,
+                    "{lost}; the session is lost"
+                );
+                warn!(
+                    pid = self.pid,
+                    "the frida device manager will not be closed at exit, so a \
+                     frida-helper may outlive this process"
+                );
+                Err(lost)
+            }
+        }
+    }
+
+    /// Why a call that got no answer got none.
+    fn lost(&self, call: &'static str) -> AcquisitionError {
+        if process_exists(self.pid) {
+            AcquisitionError::Unresponsive {
+                pid: self.pid,
+                call,
+                after: CALL_TIMEOUT,
+            }
+        } else {
+            AcquisitionError::TargetExited { pid: self.pid }
+        }
     }
 
     fn send_value(&self, command: Command) -> Result<Value> {
@@ -636,17 +733,54 @@ impl Drop for FridaBackend {
         // M0 found that Frida leaks a helper process per session, and that
         // `std::process::exit` hangs in frida-core teardown.
         let _ = self.send(Command::Shutdown);
-        if let Some(worker) = self.worker.take() {
-            if worker.join().is_err() {
-                error!(
-                    pid = self.pid,
-                    critical = true,
-                    "frida agent thread panicked"
-                );
-            }
+        let Some(worker) = self.worker.take() else {
+            return;
+        };
+        // NOTE: never wait on the agent thread without a deadline (issue #1).
+        // Dropping the handle of a thread still running leaves it parked; it
+        // holds nothing this process needs.
+        let deadline = Instant::now() + CALL_TIMEOUT;
+        while !self.wedged.get() && !worker.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if !worker.is_finished() {
+            warn!(
+                pid = self.pid,
+                "the frida agent thread is stuck in a call into the target; leaving it parked"
+            );
+            return;
+        }
+        if worker.join().is_err() {
+            error!(
+                pid = self.pid,
+                critical = true,
+                "frida agent thread panicked"
+            );
         }
         debug!(pid = self.pid, "detached");
     }
+}
+
+unsafe extern "C" {
+    fn kill(pid: std::ffi::c_int, signal: std::ffi::c_int) -> std::ffi::c_int;
+}
+
+/// Whether a process with this pid exists, by signal 0, which checks without
+/// sending anything.
+///
+/// NOTE: a zombie still exists until its parent reaps it, so a target that has
+/// exited but not been waited for counts as existing.
+fn process_exists(pid: u32) -> bool {
+    let Ok(pid) = std::ffi::c_int::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: `kill` is libSystem's; with signal 0 it only checks the pid.
+    if unsafe { kill(pid, 0) } == 0 {
+        return true;
+    }
+    const ESRCH: i32 = 3;
+    // NOTE: EPERM means it exists but is not ours to signal.
+    std::io::Error::last_os_error().raw_os_error() != Some(ESRCH)
 }
 
 fn agent_error(value: &Value) -> String {
@@ -808,7 +942,20 @@ fn agent_thread(pid: u32, requests: Receiver<Request>, ready: Sender<Result<Agen
             let _ = reply.send(Ok(Reply::Done));
             break;
         }
-        let result = handle(&mut script, epoch, command);
+        // NOTE: a call into a target that has gone may never return (see the
+        // module docs), so check first. Checking after too turns a call that
+        // failed because the target went mid-call into the reason it failed.
+        let result = if session.is_detached() {
+            Err(AcquisitionError::TargetExited { pid })
+        } else {
+            handle(&mut script, epoch, command).map_err(|e| {
+                if session.is_detached() {
+                    AcquisitionError::TargetExited { pid }
+                } else {
+                    e
+                }
+            })
+        };
         // A dropped receiver means the caller gave up; that is not fatal.
         let _ = reply.send(result);
     }

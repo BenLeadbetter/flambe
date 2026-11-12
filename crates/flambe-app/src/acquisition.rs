@@ -30,10 +30,21 @@ use crate::model::Target;
 /// `flambe_aquisition::testing::FakeBackend` in tests.
 pub type Connector = Arc<dyn Fn(u32) -> Result<Session, AcquisitionError> + Send + Sync>;
 
-/// An acquisition failure, as the message the model will show. Errors are
-/// transient, but this one goes straight into a `Notice`, so it is an
-/// `Arc<str>` from the start.
-pub type Failure = Arc<str>;
+/// An acquisition failure, as the model will show it. Errors are transient, but
+/// these go straight into a `Notice`, so the message is an `Arc<str>` from the
+/// start.
+#[derive(Debug, Clone)]
+pub enum Failure {
+    /// The call failed. The session, if there is one, carries on.
+    Failed(Arc<str>),
+    /// The target exited or stopped answering, so the session is over and this
+    /// thread has already let go of it. A capture that was recording comes
+    /// back frozen, with everything drained before the end.
+    Ended {
+        message: Arc<str>,
+        capture: Option<Arc<Capture>>,
+    },
+}
 
 type Reply<T> = oneshot::Sender<Result<T, Failure>>;
 
@@ -102,11 +113,44 @@ impl Acquisition {
 }
 
 fn gone() -> Failure {
-    "the acquisition thread has stopped".into()
+    Failure::Failed("the acquisition thread has stopped".into())
 }
 
 fn failure(e: AcquisitionError) -> Failure {
-    e.to_string().into()
+    Failure::Failed(e.to_string().into())
+}
+
+type Attached = Option<(Session, tracing::Span)>;
+
+/// Turn a session call's result into a reply, logging a failure as `what`.
+///
+/// An error that [ends the session](AcquisitionError::ends_session) ends it
+/// here: the capture is frozen with what was drained and the session is
+/// dropped, so a later detach has nothing left to wait on.
+fn settle<T>(
+    attached: &mut Attached,
+    result: Result<T, AcquisitionError>,
+    what: &str,
+) -> Result<T, Failure> {
+    let e = match result {
+        Ok(value) => return Ok(value),
+        Err(e) => e,
+    };
+    let Some((mut session, span)) = attached.take_if(|_| e.ends_session()) else {
+        if let Some((_, span)) = attached {
+            span.in_scope(|| error!("{what}: {e}"));
+        }
+        return Err(failure(e));
+    };
+    let _entered = span.enter();
+    error!(critical = true, "{what}: {e}; ending the session");
+    let capture = session.is_recording().then(|| session.freeze_drained());
+    drop(session);
+    info!("detached");
+    Err(Failure::Ended {
+        message: e.to_string().into(),
+        capture,
+    })
 }
 
 /// How long each poll of one capture took, reported when it freezes.
@@ -149,7 +193,7 @@ impl PollTimes {
 
 /// The thread body. Owns the session for its whole life.
 fn run(connector: Connector, inbox: mpsc::Receiver<Request>) {
-    let mut attached: Option<(Session, tracing::Span)> = None;
+    let mut attached: Attached = None;
     let mut polls = PollTimes::default();
 
     // NOTE: a failed `send` on a reply means the effect waiting for it was
@@ -158,7 +202,8 @@ fn run(connector: Connector, inbox: mpsc::Receiver<Request>) {
         match request {
             Request::Attach { pid, reply } => {
                 if attached.is_some() {
-                    let _ = reply.send(Err("already attached to a process".into()));
+                    let _ =
+                        reply.send(Err(Failure::Failed("already attached to a process".into())));
                     continue;
                 }
                 let span = info_span!("session", pid);
@@ -180,46 +225,48 @@ fn run(connector: Connector, inbox: mpsc::Receiver<Request>) {
                 });
             }
             Request::Start { reply } => {
-                let _ = reply.send(match attached.as_mut() {
+                let result = match attached.as_mut() {
                     Some((session, span)) => {
                         let _entered = span.enter();
                         polls.start();
-                        session.start_capture().map_err(|e| {
-                            error!("could not start recording: {e}");
-                            failure(e)
-                        })
+                        session.start_capture()
                     }
-                    None => Err(failure(AcquisitionError::NotAttached)),
-                });
+                    None => Err(AcquisitionError::NotAttached),
+                };
+                let _ = reply.send(settle(&mut attached, result, "could not start recording"));
             }
             Request::Poll { reply } => {
-                let _ = reply.send(match attached.as_mut() {
+                let result = match attached.as_mut() {
                     Some((session, span)) if session.is_recording() => {
                         let _entered = span.enter();
                         let began = Instant::now();
                         let result = session.poll();
                         polls.times.push(began.elapsed());
-                        result.map(Some).map_err(|e| {
-                            error!("drain failed: {e}");
-                            failure(e)
-                        })
+                        result.map(Some)
                     }
                     _ => Ok(None),
-                });
+                };
+                let result = settle(&mut attached, result, "drain failed");
+                if let Err(Failure::Ended { .. }) = result {
+                    polls.report();
+                }
+                let _ = reply.send(result);
             }
             Request::Freeze { reply } => {
-                let _ = reply.send(match attached.as_mut() {
+                let result = match attached.as_mut() {
                     Some((session, span)) => {
                         let _entered = span.enter();
                         let result = session.freeze();
                         polls.report();
-                        result.map_err(|e| {
-                            error!("could not freeze the capture: {e}");
-                            failure(e)
-                        })
+                        result
                     }
-                    None => Err(failure(AcquisitionError::NotAttached)),
-                });
+                    None => Err(AcquisitionError::NotAttached),
+                };
+                let _ = reply.send(settle(
+                    &mut attached,
+                    result,
+                    "could not freeze the capture",
+                ));
             }
             Request::Detach { reply } => {
                 if let Some((session, span)) = attached.take() {

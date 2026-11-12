@@ -344,3 +344,35 @@ fn zero_columns_is_ignored_rather_than_dividing_by_zero() {
     );
     assert_eq!(model.cursor, None);
 }
+
+#[test]
+fn a_session_ending_keeps_the_capture_and_lets_a_waiting_quit_finish() {
+    let (mut session, snapshot) = support::recording();
+    let (model, _) = run(
+        idle(),
+        [
+            Action::ToggleRecording,
+            Action::RecordingStarted(snapshot.id()),
+            Action::Quit,
+        ],
+    );
+    assert_eq!(model.phase, Phase::Detaching);
+    assert!(!model.finished());
+
+    let frozen = session.freeze_drained();
+    let (model, commands) = run(
+        model,
+        [Action::SessionEnded {
+            message: "the target process (pid 4242) has exited".into(),
+            capture: Some(frozen.clone()),
+        }],
+    );
+    assert_eq!(commands, []);
+    assert_eq!(
+        (model.phase, model.target.is_none()),
+        (Phase::Detached, true)
+    );
+    assert_eq!(model.capture, Some(frozen));
+    assert!(model.finished());
+    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Error));
+}

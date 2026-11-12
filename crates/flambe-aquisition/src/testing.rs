@@ -17,8 +17,8 @@
 use std::sync::{Arc, Mutex};
 
 use crate::backend::{
-    Backend, BackendInfo, Capabilities, DrainReport, EventSink, FunctionSpec, InstrumentedFunction,
-    ProbeId, RawEvent, Result, SchedulingFidelity,
+    AcquisitionError, Backend, BackendInfo, Capabilities, DrainReport, EventSink, FunctionSpec,
+    InstrumentedFunction, ProbeId, RawEvent, Result, SchedulingFidelity,
 };
 use crate::{
     Module, ModuleMap, ProbeCost, ResolvedFrame, RunState, Session, ThreadId, ThreadIdSpace,
@@ -29,6 +29,8 @@ pub const BASE: u64 = 0x1_0000_0000;
 /// An address in no module at all — a corrupt unwind, or Frida's hidden
 /// trampoline memory.
 pub const UNMAPPED: u64 = 0x9_9999_0000;
+/// The pid [`session_with`] pretends to be attached to.
+pub const PID: u32 = 4242;
 
 #[derive(Debug, Clone)]
 pub enum Scripted {
@@ -55,6 +57,10 @@ pub enum Scripted {
         timestamp: u64,
         frames: Vec<u64>,
     },
+    /// The target exits here. The drain that reaches this delivers what came
+    /// before it and then fails, as does every call after, with
+    /// [`AcquisitionError::TargetExited`].
+    TargetExits,
 }
 
 pub struct FakeBackend {
@@ -65,6 +71,7 @@ pub struct FakeBackend {
     dropped: u64,
     started: bool,
     stopped: bool,
+    exited: bool,
 }
 
 impl FakeBackend {
@@ -90,7 +97,17 @@ impl FakeBackend {
             dropped,
             started: false,
             stopped: false,
+            exited: false,
         }
+    }
+}
+
+impl FakeBackend {
+    fn alive(&self) -> Result<()> {
+        if self.exited {
+            return Err(AcquisitionError::TargetExited { pid: PID });
+        }
+        Ok(())
     }
 }
 
@@ -100,11 +117,13 @@ impl Backend for FakeBackend {
     }
 
     fn start(&mut self) -> Result<()> {
+        self.alive()?;
         self.started = true;
         Ok(())
     }
 
     fn stop(&mut self) -> Result<()> {
+        self.alive()?;
         self.stopped = true;
         Ok(())
     }
@@ -143,6 +162,7 @@ impl Backend for FakeBackend {
     }
 
     fn events(&mut self, sink: &mut dyn EventSink) -> Result<DrainReport> {
+        self.alive()?;
         let script = std::mem::take(&mut *self.script.lock().unwrap());
         let mut events = 0;
         for item in &script {
@@ -194,6 +214,10 @@ impl Backend for FakeBackend {
                     truncated: false,
                     agent_thread: true,
                 }),
+                Scripted::TargetExits => {
+                    self.exited = true;
+                    return self.alive().map(|()| DrainReport::default());
+                }
             }
             events += 1;
         }
@@ -213,7 +237,7 @@ impl Backend for FakeBackend {
     }
 }
 
-/// A session over a [`FakeBackend`], as pid 4242.
+/// A session over a [`FakeBackend`], as [`PID`].
 pub fn session_with(script: Vec<Scripted>, dropped: u64) -> Session {
-    Session::with_backend(4242, Box::new(FakeBackend::new(script, dropped))).expect("session")
+    Session::with_backend(PID, Box::new(FakeBackend::new(script, dropped))).expect("session")
 }

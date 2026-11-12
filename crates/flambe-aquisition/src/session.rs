@@ -366,6 +366,25 @@ impl Session {
             self.recorder.record_dropped(report.dropped);
         }
         self.name_pending_frames();
+        Ok(self.finish())
+    }
+
+    /// Freeze what has been drained so far, without asking the backend for
+    /// anything more.
+    ///
+    /// For when the target is gone (see [`AcquisitionError::ends_session`]):
+    /// every event already drained is as good as it was, so the capture keeps
+    /// them rather than being thrown away with the session.
+    pub fn freeze_drained(&mut self) -> Arc<Capture> {
+        warn!(
+            pid = self.pid,
+            capture = %self.recorder.id(),
+            "freezing without a final drain; events after the last poll are lost"
+        );
+        self.finish()
+    }
+
+    fn finish(&mut self) -> Arc<Capture> {
         self.recording = false;
 
         let capture = self.recorder.freeze(clock::now());
@@ -398,7 +417,7 @@ impl Session {
                  this capture is incomplete"
             );
         }
-        Ok(capture)
+        capture
     }
 
     pub fn is_recording(&self) -> bool {

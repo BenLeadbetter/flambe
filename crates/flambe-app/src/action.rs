@@ -61,4 +61,11 @@ pub enum Action {
         op: Op,
         message: Arc<str>,
     },
+    /// The target exited or stopped answering, and acquisition has let go of
+    /// it. Carries the capture that was recording, frozen with what was
+    /// drained before the end.
+    SessionEnded {
+        message: Arc<str>,
+        capture: Option<Arc<Capture>>,
+    },
 }

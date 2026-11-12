@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use flambe_app::{Acquisition, Action, Deps, Model, Phase, Severity, Store, store};
 use flambe_aquisition::AcquisitionError;
-use flambe_aquisition::testing::session_with;
+use flambe_aquisition::testing::{Scripted, session_with};
 use uniflow::{Dispatch, Read};
 
 fn start_executor() {
@@ -148,4 +148,34 @@ async fn quitting_mid_recording_detaches_and_finishes() {
 
     store.dispatch(Action::Quit);
     wait_until(&store, "the detach", Model::finished).await;
+}
+
+/// Issue #1: the target exiting mid-recording ends the session, keeps what was
+/// drained, and leaves nothing for a quit to wait on.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_target_exiting_mid_recording_ends_the_session_and_keeps_the_capture() {
+    start_executor();
+    let acquisition = Acquisition::spawn(Arc::new(|_pid| {
+        let mut script = support::three_samples();
+        script.push(Scripted::TargetExits);
+        Ok(session_with(script, 0))
+    }))
+    .expect("acquisition thread");
+    let store = store(Deps { acquisition });
+
+    store.dispatch(Action::Attach(4242));
+    wait_until(&store, "the attach", |m| m.phase == Phase::Idle).await;
+    store.dispatch(Action::ToggleRecording);
+    let model = wait_until(&store, "the session to end", |m| m.phase == Phase::Detached).await;
+
+    assert!(model.target.is_none());
+    let notice = model.notice.expect("a notice");
+    assert_eq!(notice.severity, Severity::Error);
+    assert!(notice.message.contains("has exited"), "{}", notice.message);
+    let capture = model.capture.expect("the capture is kept");
+    assert!(capture.is_frozen());
+    assert_eq!(capture.counts().samples, 3);
+
+    store.dispatch(Action::Quit);
+    wait_until(&store, "the quit", Model::finished).await;
 }

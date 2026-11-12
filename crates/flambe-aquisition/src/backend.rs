@@ -203,6 +203,42 @@ pub enum AcquisitionError {
 
     #[error(transparent)]
     Io(#[from] std::io::Error),
+
+    /// The target is gone. Nothing more can be drained from it, but what
+    /// already was is still good.
+    #[error("the target process (pid {pid}) has exited")]
+    TargetExited { pid: u32 },
+
+    /// A call into the target got no answer in time. The backend cannot tell
+    /// a dead target from a stopped one here, and either way it will not ask
+    /// again.
+    #[error("the target process (pid {pid}) stopped answering: {call} took over {after:?}")]
+    Unresponsive {
+        pid: u32,
+        call: &'static str,
+        after: std::time::Duration,
+    },
+}
+
+impl AcquisitionError {
+    /// True when the session can do nothing more with its target, so the
+    /// caller should freeze what it has and let go.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use flambe_aquisition::AcquisitionError;
+    ///
+    /// assert!(AcquisitionError::TargetExited { pid: 1 }.ends_session());
+    /// let after = Duration::from_secs(2);
+    /// assert!(AcquisitionError::Unresponsive { pid: 1, call: "drain", after }.ends_session());
+    /// assert!(!AcquisitionError::NotStarted.ends_session());
+    /// ```
+    pub fn ends_session(&self) -> bool {
+        matches!(
+            self,
+            AcquisitionError::TargetExited { .. } | AcquisitionError::Unresponsive { .. }
+        )
+    }
 }
 
 /// An acquisition engine: sampling, instrumentation, or both.
