@@ -69,7 +69,7 @@ pub struct InstrumentedFunction {
 
 /// What a backend can do. Reported rather than assumed, because the two backends
 /// M0 characterised differ on every line of it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct Capabilities {
     pub sampling: bool,
     pub instrumentation: bool,
@@ -81,7 +81,7 @@ pub struct Capabilities {
 }
 
 /// How much to trust a [`crate::event::EventKind::ThreadSwitch`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum SchedulingFidelity {
     /// From kernel scheduling trace: a transition is observed when it happens.
     Kernel,
@@ -93,7 +93,7 @@ pub enum SchedulingFidelity {
 }
 
 /// A backend's self-description.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct BackendInfo {
     pub name: Arc<str>,
     /// Version of the underlying engine, for the record.

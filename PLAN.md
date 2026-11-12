@@ -163,10 +163,11 @@ flambe-app          The application proper: tokio runtime, uniflow store, the ap
                     data model, acquisition driven as a side effect.
 flambe-tui          ratatui/crossterm frontend over flambe-app's model, including
                     the zoomable flamegraph widget.
-flambe              The binary: CLI parsing, logging setup, wiring.
-flambe-ipc          (planned) Remote control of a running store: intents in, model
-                    views and screen text out, over a local socket. See "Remote
-                    control" under the milestones.
+flambe-ipc          Remote control of a running store: intents in, the model and
+                    screen text out, over a Unix socket. See "Remote control"
+                    under the milestones.
+flambe              The binary: CLI parsing, logging setup, wiring; `serve`
+                    (headless) and `mcp` (an MCP server over flambe-ipc).
 ```
 
 This replaces an earlier five-crate proposal. `flambe-core` and `flambe-gecko` are
@@ -572,37 +573,28 @@ model next to the TUI. It adds no new path into the reducer.
   space". With remote control, an agent can attach, record, freeze, select a window
   and read back what is on screen, then report evidence instead of instructions.
 
-**Sketch** (to be settled when the work starts):
-
-- **Transport: newline-delimited JSON over a Unix domain socket.** It needs no
-  framework, a test can speak it with `std` alone, and `socat` can speak it by hand.
-  The server is enabled only when `FLAMBE_IPC=<socket path>` is set. The socket is
-  created mode `0600`, because whoever can reach it can attach to and instrument
-  processes as the user.
-- **What goes in: intents, not `Action`.** `Action` mixes what the user asks for
-  (`ToggleRecording`, `MoveCursor`, `Attach`) with results that only effects should
-  produce (`Attached`, `CaptureAdvanced(Arc<Capture>)`). A remote client must not be able
-  to forge the latter, and captures do not serialise. So the protocol carries a
-  serialisable intent enum that maps onto the user-facing actions, exactly what a
-  keypress can produce and no more. A new key binding should be a new intent, so the two
-  stay in step.
-- **What comes out:**
-  - _A model view_: a small, stable, serialisable summary such as the phase, the capture
-    id, generation and sample count, the cursor and the window. It is not the model
-    itself, which holds `Arc<Capture>`.
-  - _Screen text_ on request: the TUI drawn into ratatui's `TestBackend` at a given
-    size, as the lane tests already do. A client then sees what a user would see.
-    `flambe-ipc` must not depend on `flambe-tui`, so the binary supplies the renderer.
-- **Waiting, not sleeping.** The server can stream a model view on every change (it holds
-  a `Reader`, which already dedupes), and clients wait for a condition with a timeout,
-  such as "phase is frozen". Tests that sleep and hope are the flaky kind.
-- **A headless mode instead of a separate test binary.** `flambe attach <pid> --headless`
-  would run the store, acquisition and the IPC server with no terminal. That is the
-  "test binary", and it is still the shipped wiring.
-
-**Open:** whether intents should also be replayable from a file, so the same format
-serves session replay (see [Application model](#application-model)). Also whether the
-model view needs a version number from the start.
+> **Status: done** (2026-11-11). `flambe-ipc`, `flambe serve`, `flambe mcp`, and E2E
+> tests of the real binary on a live `demo-target`, over the socket and over MCP.
+> Reference and reproduction: [docs/remote-control.md](docs/remote-control.md).
+>
+> How the sketch was settled:
+>
+> - **The wire format is derived, never written by hand.** There are three requests:
+>   `intent`, `state` and `screen`. They speak `Intent`'s `Deserialize` and `Model`'s
+>   `Serialize`, so a new key binding or a new model field reaches remote clients with no
+>   change to `flambe-ipc`. The one written choice is `Capture`'s `Serialize`: a
+>   summary, never the events. The price is that the format is not a stable API.
+> - **`Intent` lives in `flambe-app`, and the TUI's key map returns it.** Before, "a new
+>   binding is a new intent" was a convention. Now the types enforce it.
+> - **No separate model view, no subscription, no handshake.** Clients poll `state`
+>   against a deadline. That makes the open "version number" question moot.
+> - **Headless is `flambe serve [--attach PID]`, not `attach --headless`.** An agent
+>   starting Flambé does not know the pid yet.
+> - **MCP is an adapter over the socket** (`flambe mcp`, on `rmcp`). An agent can drive
+>   the user's TUI or a headless instance of its own.
+>
+> Still open: replaying intents from a file. The NDJSON intent lines are already a
+> replay format; nothing reads them back.
 
 ### M4 — Close the loop
 

@@ -15,4 +15,4 @@ pub mod lanes;
 pub mod shell;
 
 pub use keys::action_for;
-pub use shell::Shell;
+pub use shell::{Shell, screen_text};

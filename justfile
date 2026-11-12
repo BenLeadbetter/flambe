@@ -7,6 +7,10 @@ default:
 run *args:
     cargo run -p flambe -- {{args}}
 
+# Run flambe headless, driven over a Unix socket (docs/remote-control.md); e.g. `just serve --attach <pid> --socket /tmp/f.sock`
+serve *args:
+    cargo run -p flambe -- serve {{args}}
+
 # Run every test in the workspace, with all features enabled
 test:
     cargo test --workspace --all-features

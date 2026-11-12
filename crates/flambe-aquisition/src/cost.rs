@@ -13,7 +13,7 @@
 //! an M4 nicety.
 
 /// Where a [`ProbeCost`] figure came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum CostSource {
     Measured,
     EstimatedFromProfilingData,
@@ -24,7 +24,7 @@ pub enum CostSource {
 ///
 /// A call across an instrumented function crosses two boundaries, so the cost
 /// of a call is twice this.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 pub struct ProbeCost {
     nanos_per_boundary: f64,
     source: CostSource,

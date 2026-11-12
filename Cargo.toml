@@ -3,6 +3,7 @@ members = [
     "crates/flambe-aquisition",
     "crates/flambe-app",
     "crates/flambe-tui",
+    "crates/flambe-ipc",
     "crates/flambe",
 ]
 resolver = "3"
@@ -15,10 +16,13 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/BenLeadbetter/flambe"
 
 [workspace.dependencies]
-rpds = "1.2"
+rpds = { version = "1.2", features = ["serde"] }
 frida = { version = "0.17.2", features = ["auto-download"] }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
+schemars = "1"
+# NOTE: pinned exactly; the MCP SDK moves fast and its macros are its API.
+rmcp = { version = "=3.9.0", features = ["transport-io"] }
 thiserror = "2"
 tracing = "0.1"
 object = { version = "0.36", default-features = false, features = ["read_core", "macho", "std"] }
@@ -28,12 +32,13 @@ cpp_demangle = "0.4"
 flambe-aquisition = { path = "crates/flambe-aquisition" }
 flambe-app = { path = "crates/flambe-app" }
 flambe-tui = { path = "crates/flambe-tui" }
+flambe-ipc = { path = "crates/flambe-ipc" }
 uniflow = "0.4.0"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 futures = "0.3"
 ratatui = "0.30"
 crossterm = { version = "0.29", features = ["event-stream"] }
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
 tracing-oslog = "0.3"

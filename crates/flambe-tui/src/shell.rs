@@ -3,11 +3,12 @@
 use std::cell::Cell;
 
 use flambe_app::{Action, Model, Phase, Severity};
-use ratatui::Frame;
+use ratatui::backend::TestBackend;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::{Frame, Terminal};
 use uniflow::{Context, Deps, Read, Reader};
 
 use crate::keys::action_for;
@@ -38,8 +39,8 @@ impl<D: Deps> Shell<D> {
     /// Dispatch whatever this key means. Returns whether it meant anything.
     pub fn handle_key(&self, key: crossterm::event::KeyEvent) -> bool {
         match action_for(key, self.lane_columns.get()) {
-            Some(action) => {
-                self.context.dispatch(action);
+            Some(intent) => {
+                self.context.dispatch(intent.into());
                 true
             }
             None => false,
@@ -82,6 +83,34 @@ pub fn draw(frame: &mut Frame, model: &Model) -> u16 {
     }
     frame.render_widget(Paragraph::new(key_bar(model)).dim(), keys);
     columns
+}
+
+/// Draw a model off-screen at a size, as text: what a user at a terminal that
+/// size would see. Remote control's `screen` request.
+///
+/// Returns the screen, one line per row, and the thread lanes' width as
+/// [`draw`] does.
+pub fn screen_text(model: &Model, width: u16, height: u16) -> (String, u16) {
+    let mut columns = 0;
+    // NOTE: a `TestBackend` cannot fail to draw; the error type is `Infallible`.
+    let mut terminal = match Terminal::new(TestBackend::new(width, height)) {
+        Ok(terminal) => terminal,
+        Err(never) => match never {},
+    };
+    if let Err(never) = terminal.draw(|f| columns = draw(f, model)) {
+        match never {}
+    }
+    let buffer = terminal.backend().buffer();
+    let text = (0..buffer.area.height)
+        .map(|y| {
+            let row: String = (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect();
+            row.trim_end().to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    (text, columns)
 }
 
 /// The header, in PLAN.md §5's shape.

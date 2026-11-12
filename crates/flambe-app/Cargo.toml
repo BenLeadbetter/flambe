@@ -16,6 +16,9 @@ uniflow = { workspace = true }
 tokio = { workspace = true }
 futures = { workspace = true }
 tracing = { workspace = true }
+serde = { workspace = true }
+schemars = { workspace = true }
 
 [dev-dependencies]
 flambe-aquisition = { workspace = true, features = ["testing"] }
+serde_json = { workspace = true }

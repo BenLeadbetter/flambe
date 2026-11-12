@@ -24,7 +24,7 @@ use crate::thread::ThreadId;
 /// `Window::all()` selects everything the user's program did; note that this
 /// still excludes the profiler's own threads, which are opt-in rather than
 /// default. See [`Window::include_agent_threads`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Window {
     /// Inclusive time range on the capture clock, or `None` for the whole
     /// capture. Inclusive at both ends because a capture's

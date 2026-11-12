@@ -19,12 +19,14 @@
 pub mod acquisition;
 pub mod action;
 pub mod deps;
+pub mod intent;
 pub mod model;
 pub mod reducer;
 
 pub use acquisition::{Acquisition, Connector, Failure};
 pub use action::{Action, Op};
 pub use deps::Deps;
+pub use intent::Intent;
 pub use model::{Model, Notice, Phase, Severity, Target};
 pub use reducer::{Command, POLL_INTERVAL, reduce, reducer};
 

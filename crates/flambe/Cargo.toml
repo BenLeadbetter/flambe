@@ -3,7 +3,9 @@ name = "flambe"
 description = "Flambé: an interactive profiling workbench for macOS."
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# NOTE: above the workspace's 1.85, because rmcp needs 1.88. The libraries
+# stay at the workspace version; only the binary carries the MCP server.
+rust-version = "1.88"
 license.workspace = true
 repository.workspace = true
 
@@ -13,8 +15,13 @@ workspace = true
 [dependencies]
 flambe-app = { workspace = true }
 flambe-tui = { workspace = true }
+flambe-ipc = { workspace = true }
+rmcp = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 uniflow = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["signal"] }
 futures = { workspace = true }
 ratatui = { workspace = true }
 crossterm = { workspace = true }
@@ -25,3 +32,9 @@ tracing-appender = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 tracing-oslog = { workspace = true }
+
+[dev-dependencies]
+flambe-app = { workspace = true }
+flambe-ipc = { workspace = true }
+tokio = { workspace = true }
+serde_json = { workspace = true }

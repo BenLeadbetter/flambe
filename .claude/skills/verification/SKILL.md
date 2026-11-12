@@ -1,14 +1,14 @@
 ---
 name: verification
-description: How to prove a change to Flambé works. Use this before you report any Flambé work as done, fixed or complete, and whenever you decide how to test something. That includes writing or choosing tests, checking a bug fix, running the flambe binary against the demo target, reading Flambé's logs to confirm behaviour, and checking that a measurement is right. Use it even when the user only asks "does it work?" or "is this done?".
+description: How to prove a change to Flambé works. Use this before you report any Flambé work as done, fixed or complete, and whenever you decide how to test something. That includes writing or choosing tests, checking a bug fix, running the flambe binary against the demo target, driving Flambé through its MCP server or IPC socket, writing E2E tests that run it headless, reading Flambé's logs to confirm behaviour, and checking that a measurement is right. Use it even when the user only asks "does it work?" or "is this done?".
 ---
 
 # Verifying Flambé changes
 
 ## Pick the cheapest test that covers the change
 
-The order of preference is **unit > integration > E2E > manual**. Use the first one that
-covers the behaviour, and stop there. A lower rung is faster, more deterministic and
+The order of preference is **unit (or doctest) > integration > E2E > manual**. Use the
+first one that covers the behaviour, and stop there. A lower rung is faster, more deterministic and
 stays in the suite, so it guards against regressions. A manual check proves something
 once.
 
@@ -22,6 +22,14 @@ Draw a view into ratatui's `TestBackend` from a plain model and assert on the sc
 text. `crates/flambe-tui/tests/shell.rs` shows the pattern. `flambe_aquisition::testing`
 has `Scripted` backends and `session_with` for building sessions without a process.
 
+**Doctests** are for what the docs promise. When a doc comment states behaviour (a wire
+format, an error case, a guarantee such as a socket's mode), show it as an example on
+the item that makes the claim, and assert in the example. `cargo test` runs it, so the
+docs cannot drift from the code. Don't write a separate test that re-checks a doc's
+claim: put the claim's example in the doc. `flambe-ipc`'s crate docs and
+`Server::bind` show the pattern. Hide setup lines with `# `, and give each doctest its
+own socket name: edition 2024 runs a crate's doctests in one process.
+
 **Integration tests** are for behaviour that needs a real process. The tests in
 `crates/flambe-aquisition/tests/` build a small C target and attach to it. They need `cc`
 and take a few seconds, and they are the ones that would catch an acquisition
@@ -30,14 +38,39 @@ tokio and the acquisition thread against a scripted backend, with no terminal an
 process. Reach for it when the behaviour depends on effects or threading rather than
 on the reducer alone.
 
-**E2E or manual** is only for what the lower rungs can't reach:
+**E2E tests** run the real `flambe` binary headless and drive it over its socket. Use
+them for what the lower rungs can't reach:
 
-- real terminal handling
-- a live attach through the `flambe` binary
-- process lifecycle, such as the target exiting mid-capture (issue #1)
+- a live attach through the binary: CLI, logging, the acquisition thread, a real target
+- the whole loop a user runs (attach, record, freeze, select), checked on the model and
+  on the screen
+- process lifecycle, such as the target exiting mid-capture (issue #1), or Flambé
+  detaching cleanly on quit
+
+`crates/flambe/tests/remote.rs` is the pattern to copy. It starts the `demo-target`
+example (cargo builds it beside the binary, under `examples/`), runs
+`flambe serve --attach <pid> --socket <tmp>`, and drives it with `flambe_ipc::Client`:
+
+- `client.intent(Intent::…)` sends what a keypress would. It returns at once.
+- `client.wait_until(timeout, |model| …)` polls the model, which is JSON, until a
+  condition holds. **Never `sleep` and then assert.** Wait for a condition with a
+  deadline, and wait for an error `notice` too, so a failed attach fails fast with the
+  model in the message.
+- `client.screen(w, h)` returns the TUI drawn at that size, plus `lane_columns` for
+  `Intent::MoveCursor`.
+- End by sending `Intent::Quit` and asserting that the process exits 0. Wrap each child
+  in a guard that kills it on drop, so a failed assert leaves nothing running.
+
+`crates/flambe/tests/mcp.rs` does the same through `flambe mcp`. Only extend it for
+changes to the MCP adapter itself. For anything else, `remote.rs` is cheaper and gives
+better messages. Both are live tests and run in `just test`, as the acquisition crate's
+do. The wire format is in [docs/remote-control.md](../../../docs/remote-control.md).
+
+**Manual** is only for what no test reaches: real terminal handling (key events,
+resizing, colours), and a one-off look at something before deciding what to test.
 
 If a manual check finds a bug, try to pin the bug down with a test on a lower rung
-before you fix it.
+before you fix it. An E2E test over the socket counts.
 
 ## Always, before reporting done
 
@@ -53,26 +86,54 @@ output. Never report a milestone as done because the code compiles.
 
 ## The manual recipe
 
-Use this only when the rungs above don't cover the change.
+Use this only when the rungs above don't cover the change. **Drive Flambé yourself
+through MCP.** Don't hand the user steps to follow.
 
-1. In one terminal, run `just run-example`. This starts `demo-target`, which prints
-   `pid=<N>` and runs until Ctrl-C. Two threads call
-   `flambe_probe_a -> flambe_probe_b -> flambe_probe_c` in a loop.
-2. In another terminal, run `just run attach <N>`. The TUI owns that terminal.
+1. Start the target in the background with `just run-example`. It prints `pid=<N>` and
+   runs until it is killed. Two threads call
+   `flambe_probe_a -> flambe_probe_b -> flambe_probe_c` in a loop, and `--sleeper` adds a
+   third thread that blocks half the time.
+2. Drive Flambé with the `flambe` MCP server's tools:
+   - `intent` with `{"Attach":{"pid":N}}`, then `wait_for` phase `Idle`.
+   - `intent` `"ToggleRecording"`, then `wait_for` `Recording`. Let it run, send
+     `"ToggleRecording"` again, then `wait_for` `Idle`.
+   - `state` gives the numbers. `screen` gives what a user would see, at any size.
+   - `MoveCursor` takes `lane_columns` from `screen`.
+
+   With no `--socket`, `flambe mcp` starts and stops a headless Flambé of its own. To
+   drive a TUI the user has open, they start it with
+   `FLAMBE_IPC=/tmp/f.sock just run attach <N>`, and you use an MCP server registered
+   with `--socket /tmp/f.sock`.
+
+   **If the `flambe` tools are not available**, ask the user to register the server and
+   restart Claude Code:
+   `cargo build -p flambe && claude mcp add flambe -- "$PWD/target/debug/flambe" mcp`.
+   Note that the server runs whatever binary was last built, so rebuild before a check.
+   Until it is registered, get the same results with
+   `just serve --attach <N> --socket /tmp/f.sock` in the background, sending request
+   lines with `socat` (see docs/remote-control.md).
+
 3. Read Flambé's own logs. It never prints to the terminal.
    - `just log` streams the unified log (subsystem `dev.flambe`).
-   - The file sink is `~/Library/Logs/flambe/flambe.log.<date>`.
-   - `FLAMBE_LOG=debug just run attach <N>` raises the level. The default is `info`.
+   - The file sink is `~/Library/Logs/flambe/flambe.log.<date>`. Every intent sent over
+     MCP is logged at `info`.
+   - `FLAMBE_LOG=debug` raises the level. The default is `info`.
+4. Clean up. Kill `demo-target` and any `flambe serve` you started, and check with
+   `pgrep -fl flambe`.
 
 Expected values you can check against:
 
-- About 2,000 samples a second in the header, from two busy threads sampled at 1 kHz.
-- The freeze log line reports the same sample count as the frozen capture.
+- About 2,000 samples a second, from two busy threads sampled at 1 kHz.
+- The freeze log line reports the same sample count as the frozen capture in `state`.
 
-**Who presses the keys.** You can't drive the interactive TUI from here. Give the user
-the exact steps (which terminal, which keys, in what order, and what they should see).
-Then read the log file yourself and report what it shows. Don't claim a manual check
-passed until you have seen evidence of it.
+**Only hand steps to the user for real terminal behaviour**, such as key handling,
+resizing or colours, which remote control does not exercise. Then give the exact
+steps: which terminal, which keys, in what order, and what they should see. Either
+way, read the log yourself and report what it shows. Don't claim a check passed until
+you have seen evidence of it.
+
+If a check was worth doing once by hand, consider making it an E2E test so it is
+checked every time.
 
 ## Measurements
 

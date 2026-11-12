@@ -22,6 +22,8 @@ is the cargo workspace, with crates under `crates/`. `flambe-aquisition` is impl
 and the `flambe` binary exist as M3's first two slices: the store, logging, a shell that
 records and freezes, and the thread lanes with a time selection (see
 [docs/m3-app.md](docs/m3-app.md)); the flame graph and call tree do not exist yet.
+`flambe-ipc` drives a running Flambé over a socket, and `flambe serve` / `flambe mcp`
+run it headless or as an MCP server (see [docs/remote-control.md](docs/remote-control.md)).
 
 ## The one thing to keep straight
 

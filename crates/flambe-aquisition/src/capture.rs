@@ -39,7 +39,8 @@ use crate::window::Window;
 pub const CHUNK_ROWS: usize = 64 * 1024;
 
 /// Identifies a capture for the lifetime of the process.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+#[serde(transparent)]
 pub struct CaptureId(pub u64);
 
 impl CaptureId {
@@ -139,6 +140,69 @@ impl PartialEq for Capture {
 }
 
 impl Eq for Capture {}
+
+/// A summary, never the events.
+///
+/// The application model holds an `Arc<Capture>` and is serialised whole for
+/// remote control (`flambe-ipc`). A capture's events run to tens of megabytes
+/// a second, so what goes on the wire is what the header shows: identity,
+/// size and health. Anything that wants the events exports a capture instead
+/// (see [`crate::gecko`]).
+///
+/// ```
+/// use flambe_aquisition::testing::{BASE, Scripted, session_with};
+///
+/// // 50,000 samples: as events, megabytes of JSON.
+/// let script = (0..50_000)
+///     .map(|i| Scripted::Sample {
+///         thread: 259,
+///         timestamp: 1_000 + i * 1_000,
+///         frames: vec![BASE + 0x10, BASE + 0x20],
+///     })
+///     .collect();
+/// let mut session = session_with(script, 0);
+/// let id = session.start_capture()?;
+/// let capture = session.poll()?;
+///
+/// let json = serde_json::to_value(&*capture)?;
+/// assert_eq!(json["id"], id.0);
+/// assert_eq!(json["counts"]["samples"], 50_000);
+/// assert_eq!(json["threads"], 1);
+/// assert_eq!(json["frozen"], false);
+/// assert!(json.to_string().len() < 1024, "{json}");
+/// # Ok::<_, Box<dyn std::error::Error>>(())
+/// ```
+impl serde::Serialize for Capture {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(serde::Serialize)]
+        struct Summary<'a> {
+            id: CaptureId,
+            generation: u64,
+            pid: u32,
+            backend: &'a str,
+            frozen: bool,
+            duration_ns: DurationNanos,
+            span: Option<(Nanos, Nanos)>,
+            threads: usize,
+            counts: EventCounts,
+            dropped: u64,
+        }
+        Summary {
+            id: self.id,
+            generation: self.generation,
+            pid: self.meta.pid,
+            backend: &self.meta.backend,
+            frozen: self.is_frozen(),
+            duration_ns: self.duration(),
+            span: self.span,
+            // NOTE: the user's threads, as the header counts them.
+            threads: self.threads().filter(|t| !t.is_agent).count(),
+            counts: self.counts,
+            dropped: self.dropped,
+        }
+        .serialize(serializer)
+    }
+}
 
 impl Capture {
     pub fn id(&self) -> CaptureId {

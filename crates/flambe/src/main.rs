@@ -2,7 +2,9 @@
 //! terminal. Everything with behaviour lives in `flambe-app` and `flambe-tui`.
 
 mod logging;
+mod mcp;
 
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,7 +15,8 @@ use futures::StreamExt;
 use tracing::{error, info};
 use uniflow::{Dispatch, Read};
 
-use flambe_app::{Acquisition, Action, Deps};
+use flambe_app::{Acquisition, Action, Deps, Store};
+use flambe_ipc::{Screen, Server};
 use flambe_tui::Shell;
 
 /// Redraws are coalesced to this. The model can change faster (a keypress and
@@ -34,7 +37,33 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Attach to a running process. `space` records and freezes; `q` quits.
-    Attach { pid: u32 },
+    Attach {
+        pid: u32,
+        /// Also accept remote control on this Unix socket.
+        #[arg(long, env = "FLAMBE_IPC")]
+        socket: Option<PathBuf>,
+    },
+    /// Run without a terminal, driven only by remote control.
+    ///
+    /// Exits once told to quit, or on SIGINT or SIGTERM, after letting go of
+    /// any process it is attached to.
+    Serve {
+        /// Attach to this process at once, rather than waiting to be told to.
+        #[arg(long)]
+        attach: Option<u32>,
+        /// The Unix socket to listen on. Defaults to `$TMPDIR/flambe-<pid>.sock`.
+        #[arg(long, env = "FLAMBE_IPC")]
+        socket: Option<PathBuf>,
+    },
+    /// Speak MCP on stdin and stdout, so an agent can drive Flambé.
+    ///
+    /// Register it with an MCP client, e.g. `claude mcp add flambe -- flambe mcp`.
+    Mcp {
+        /// Drive the Flambé already listening here, such as a TUI started with
+        /// `FLAMBE_IPC`. Without it, start a headless one and stop it on exit.
+        #[arg(long)]
+        socket: Option<PathBuf>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -65,7 +94,12 @@ fn main() -> ExitCode {
         }
     };
     let result = match cli.command {
-        Command::Attach { pid } => runtime.block_on(attach(pid)),
+        Command::Attach { pid, socket } => runtime.block_on(attach(pid, socket)),
+        Command::Serve { attach, socket } => runtime.block_on(serve(
+            attach,
+            socket.unwrap_or_else(flambe_ipc::default_socket_path),
+        )),
+        Command::Mcp { socket } => runtime.block_on(mcp::run(socket)),
     };
     match result {
         Ok(()) => {
@@ -88,20 +122,76 @@ impl Drop for Teardown {
     }
 }
 
-async fn attach(pid: u32) -> std::io::Result<()> {
+/// The store over live acquisition. Needs to run inside the tokio runtime.
+fn live_store() -> std::io::Result<Store> {
     uniflow::any_spawner::Executor::init_tokio()
         .map_err(|e| std::io::Error::other(format!("uniflow executor: {e}")))?;
-    let store = flambe_app::store(Deps {
+    Ok(flambe_app::store(Deps {
         acquisition: Acquisition::live()?,
-    });
+    }))
+}
 
-    // NOTE: watchers run on the reducer's task, so this only flags a redraw.
-    // Drawing happens below, on this task, at most once a frame.
+/// Accept remote control of `store` on `socket`.
+fn remote_control(store: &Store, socket: &Path) -> std::io::Result<Server> {
+    Server::bind(
+        socket,
+        store.reader(),
+        store.context().map(Action::from),
+        Arc::new(|model, width, height| {
+            let (text, lane_columns) = flambe_tui::screen_text(model, width, height);
+            Screen { text, lane_columns }
+        }),
+    )
+}
+
+/// Flag a change of the model. Watchers run on the reducer's task, so this is
+/// all one may do there; the waiting happens elsewhere.
+fn notify_on_change(store: &Store) -> Arc<tokio::sync::Notify> {
     let changed = Arc::new(tokio::sync::Notify::new());
-    {
-        let changed = changed.clone();
-        store.watch(move |_| changed.notify_one());
+    let notify = changed.clone();
+    store.watch(move |_| notify.notify_one());
+    changed
+}
+
+async fn serve(pid: Option<u32>, socket: PathBuf) -> std::io::Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let store = live_store()?;
+    let _server = remote_control(&store, &socket)?;
+    let changed = notify_on_change(&store);
+    if let Some(pid) = pid {
+        store.dispatch(Action::Attach(pid));
     }
+
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    loop {
+        if store.get().finished() {
+            return Ok(());
+        }
+        tokio::select! {
+            () = changed.notified() => {}
+            _ = interrupt.recv() => {
+                info!("interrupted; detaching before exit");
+                store.dispatch(Action::Quit);
+            }
+            _ = terminate.recv() => {
+                info!("terminated; detaching before exit");
+                store.dispatch(Action::Quit);
+            }
+        }
+    }
+}
+
+async fn attach(pid: u32, socket: Option<PathBuf>) -> std::io::Result<()> {
+    let store = live_store()?;
+    let _server = socket
+        .map(|socket| remote_control(&store, &socket))
+        .transpose()?;
+
+    // NOTE: this only flags a redraw. Drawing happens below, on this task, at
+    // most once a frame.
+    let changed = notify_on_change(&store);
 
     store.dispatch(Action::Attach(pid));
 

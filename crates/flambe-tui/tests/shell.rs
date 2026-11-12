@@ -2,7 +2,7 @@
 //! no terminal, no process.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use flambe_app::{Action, Model, Notice, Target, reduce};
+use flambe_app::{Action, Intent, Model, Notice, Target, reduce};
 use flambe_aquisition::testing::{BASE, Scripted, session_with};
 use flambe_tui::{Shell, action_for};
 use ratatui::Terminal;
@@ -86,7 +86,7 @@ fn press(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
 
 #[test]
 fn space_records_and_q_or_ctrl_c_quits() {
-    let action = |k| action_for(k, 80).map(|a: Action| format!("{a:?}"));
+    let action = |k| action_for(k, 80).map(|a: Intent| format!("{a:?}"));
     assert_eq!(
         action(press(KeyCode::Char(' '), KeyModifiers::NONE)).as_deref(),
         Some("ToggleRecording")

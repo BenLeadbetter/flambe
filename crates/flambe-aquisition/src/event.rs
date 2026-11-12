@@ -247,7 +247,7 @@ fn decode(row: &Row) -> Event {
 }
 
 /// Per-kind event counts.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub struct EventCounts {
     pub samples: u64,
     pub function_enters: u64,

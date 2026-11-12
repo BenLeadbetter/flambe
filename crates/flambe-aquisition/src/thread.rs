@@ -22,7 +22,8 @@ use std::collections::HashMap;
 /// see the same `ThreadId` refer to two different threads. Nothing in M1 relies
 /// on the id being unique for all time; a capture that needs to distinguish
 /// them will have to pair the id with a first-seen timestamp.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+#[serde(transparent)]
 pub struct ThreadId(pub u32);
 
 impl std::fmt::Display for ThreadId {
@@ -32,7 +33,7 @@ impl std::fmt::Display for ThreadId {
 }
 
 /// Which of macOS's two thread identities a backend's raw ids are expressed in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum ThreadIdSpace {
     /// Mach thread port name — the canonical space. Frida.
     MachPort,
