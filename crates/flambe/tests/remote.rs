@@ -179,3 +179,62 @@ async fn no_frida_helper_holds_flambes_stdout_after_it_quits() {
         .expect("flambe's stdout never closed: a frida-helper outlived it")
         .unwrap();
 }
+
+/// Issue #1: the target exiting mid-capture used to wedge Flambé, so quitting
+/// hung. Quitting must still exit, and promptly.
+#[tokio::test(flavor = "multi_thread")]
+async fn quit_exits_after_the_target_dies_mid_capture() {
+    let (mut target, pid) = start_demo_target();
+    let socket = std::env::temp_dir().join(format!("fl-e2e-died-{}.sock", std::process::id()));
+    let mut flambe = Reap(
+        Command::new(env!("CARGO_BIN_EXE_flambe"))
+            .args(["serve", "--attach", &pid.to_string(), "--socket"])
+            .arg(&socket)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("flambe serve"),
+    );
+
+    let mut client = Client::connect(&socket, TIMEOUT).await.expect("connect");
+    let model = client
+        .wait_until(TIMEOUT, |m| phase_is("Idle")(m) || m["notice"].is_object())
+        .await
+        .unwrap();
+    assert!(phase_is("Idle")(&model), "the attach failed: {model}");
+
+    client.intent(Intent::ToggleRecording).await.unwrap();
+    client
+        .wait_until(TIMEOUT, |m| {
+            m["capture"]["counts"]["samples"].as_u64() > Some(200)
+        })
+        .await
+        .unwrap();
+
+    target.0.kill().unwrap();
+    target.0.wait().unwrap();
+    // NOTE: the hang needs a poll to reach the dead target before the quit
+    // does, as it would while a user switches windows. Give it a second of
+    // polling; noticing the death and saying so is fine too.
+    let _ = client
+        .wait_until(Duration::from_secs(1), |m| m["notice"].is_object())
+        .await;
+
+    client.intent(Intent::Quit).await.unwrap();
+    drop(client);
+
+    // NOTE: poll with a deadline rather than `wait`, so the hang this guards
+    // against fails the test instead of hanging it.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = flambe.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "flambe did not exit after quit; the target's death wedged it"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(status.success(), "{status}");
+}
