@@ -340,9 +340,13 @@ sessions). M0 saw one leak _per session_, 55 accumulated over the spike.
 
 So the leak is no longer proportional to sessions — obtaining the runtime and the
 device manager once per process rather than once per session is the whole fix —
-but it is not zero either, and Flambé does not try to reap another process's
-orphans. `flambe_aquisition::frida::helper_process_count()` exists so a session
-can look and say so.
+but it was not zero either. The rest of it (issue #2) was that the leaked device
+manager is never closed, and closing it is what tells this process's helper to exit.
+It is now closed from `atexit`, which takes about 3 ms, including with a session
+still attached. With that, a full `cargo test` leaves **no** orphans. A Flambé killed
+with `SIGKILL` still orphans its helper, and Flambé does not reap other processes'
+orphans. `flambe_aquisition::frida::helper_process_count()` exists so a session can
+look and say so. No permissions beyond the attach itself are involved.
 
 ## Design decisions this milestone fixed
 

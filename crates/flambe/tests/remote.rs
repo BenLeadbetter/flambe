@@ -133,3 +133,49 @@ async fn serve_records_and_freezes_a_live_process_by_remote_control() {
     assert!(status.success(), "{status}");
     assert!(!socket.exists(), "the socket outlived flambe");
 }
+
+/// Issue #2: a `frida-helper` that outlived Flambé held its inherited stdout, so
+/// `flambe serve | anything` never finished. Flambé never writes to stdout, so
+/// the pipe reaches EOF exactly when nothing that inherited it is left alive.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_frida_helper_holds_flambes_stdout_after_it_quits() {
+    let (_target, pid) = start_demo_target();
+    let socket = std::env::temp_dir().join(format!("fl-e2e-pipe-{}.sock", std::process::id()));
+    let mut flambe = Reap(
+        Command::new(env!("CARGO_BIN_EXE_flambe"))
+            .args(["serve", "--attach", &pid.to_string(), "--socket"])
+            .arg(&socket)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("flambe serve"),
+    );
+    let mut stdout = flambe.0.stdout.take().unwrap();
+
+    let mut client = Client::connect(&socket, TIMEOUT).await.expect("connect");
+    let model = client
+        .wait_until(TIMEOUT, |m| phase_is("Idle")(m) || m["notice"].is_object())
+        .await
+        .unwrap();
+    assert!(phase_is("Idle")(&model), "the attach failed: {model}");
+
+    client.intent(Intent::Quit).await.unwrap();
+    drop(client);
+    let status = tokio::task::spawn_blocking(move || flambe.0.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(status.success(), "{status}");
+
+    // NOTE: a plain thread, not `spawn_blocking`: if the pipe never closes the
+    // read never returns, and the runtime would wait for it on shutdown, turning
+    // this failure into a hang.
+    let (eof, at_eof) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = eof.send(std::io::Read::read_to_end(&mut stdout, &mut Vec::new()));
+    });
+    at_eof
+        .recv_timeout(Duration::from_secs(5))
+        .expect("flambe's stdout never closed: a frida-helper outlived it")
+        .unwrap();
+}

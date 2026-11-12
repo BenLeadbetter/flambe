@@ -18,11 +18,14 @@
 //! # `frida-helper` lifetime
 //!
 //! M0 found that Frida leaks a `frida-helper` process per session and does not
-//! reap them (55 accumulated over the spike). Two things here address it: the
-//! `Frida` runtime is obtained **once per process** rather than per session, and
+//! reap them (55 accumulated over the spike). Three things here address it: the
+//! `Frida` runtime is obtained **once per process** rather than per session,
 //! shutdown unloads the script and detaches the session explicitly instead of
-//! letting the process exit do it. [`helper_process_count`] exists so a session
-//! can check, and warn, rather than assume.
+//! letting the process exit do it, and the device manager is closed at process
+//! exit, which is what makes the helper itself exit (see [`ManagerHandle`]). A
+//! process killed with `SIGKILL` still orphans its helper.
+//! [`helper_process_count`] exists so a session can check, and warn, rather than
+//! assume.
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -61,31 +64,69 @@ fn runtime() -> &'static Frida {
     RUNTIME.get_or_init(|| unsafe { Frida::obtain() })
 }
 
-/// A `DeviceManager` that is never dropped.
+/// The process-wide `DeviceManager`, closed only at process exit.
 ///
-/// This is not a leak we are tolerating, it is the fix for a real bug:
 /// `DeviceManager::drop` calls `frida_device_manager_close_sync`, which closes
 /// the **process-wide** manager. A per-session manager therefore works exactly
 /// once — the second `attach` in the same process fails with "Failed to attach",
-/// which is what the integration tests found. One manager, leaked, for the life
-/// of the process.
-struct ManagerHandle(&'static frida::DeviceManager<'static>);
+/// which is what the integration tests found. So there is one manager, leaked,
+/// for the life of the process.
+///
+/// It must still be closed before the process ends, because closing it is what
+/// tells this process's `frida-helper` to exit. Left open, the helper is orphaned
+/// to launchd and holds the stdout and stderr it inherited, so a pipeline
+/// reading Flambé's output never sees EOF (issue #2). [`close_device_manager`]
+/// does it from `atexit`, and sets this to `None` so nothing uses it afterwards.
+struct ManagerHandle(Option<*mut frida::DeviceManager<'static>>);
 
 // SAFETY: frida-core's device manager is internally thread-safe — it owns a
 // GLib main loop and the `_sync` entry points marshal onto it. The Rust type is
 // not `Send`/`Sync` only because it holds a raw pointer. The handle is reachable
 // solely through the `Mutex` below, so at most one thread touches it at a time,
-// and it is never dropped, so there is no cross-thread destruction to order.
+// and it is destroyed only by `close_device_manager`, under that same lock.
 unsafe impl Send for ManagerHandle {}
 unsafe impl Sync for ManagerHandle {}
 
+static MANAGER: OnceLock<Mutex<ManagerHandle>> = OnceLock::new();
+
 fn device_manager() -> &'static Mutex<ManagerHandle> {
-    static MANAGER: OnceLock<Mutex<ManagerHandle>> = OnceLock::new();
     MANAGER.get_or_init(|| {
-        let manager: &'static frida::DeviceManager<'static> =
-            Box::leak(Box::new(frida::DeviceManager::obtain(runtime())));
-        Mutex::new(ManagerHandle(manager))
+        let manager = Box::into_raw(Box::new(frida::DeviceManager::obtain(runtime())));
+        // SAFETY: `atexit` is libSystem's, and `close_device_manager` is an
+        // `extern "C" fn()` that does not unwind. `get_or_init` runs this once.
+        if unsafe { atexit(close_device_manager) } != 0 {
+            warn!("could not register the frida-helper cleanup; helpers will outlive this process");
+        }
+        Mutex::new(ManagerHandle(Some(manager)))
     })
+}
+
+unsafe extern "C" {
+    fn atexit(callback: extern "C" fn()) -> std::ffi::c_int;
+}
+
+/// Close the process-wide `DeviceManager`, so this process's `frida-helper` exits.
+///
+/// Runs from `atexit`, so it covers a normal return from `main`, the end of a
+/// test binary and `std::process::exit`. It cannot run on `SIGKILL` or an abort,
+/// and helpers orphaned that way are still left behind. Measured at about 3 ms,
+/// including with a session still attached and its script loaded.
+extern "C" fn close_device_manager() {
+    let Some(mutex) = MANAGER.get() else {
+        return;
+    };
+    let mut handle = mutex.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(manager) = handle.0.take() {
+        // SAFETY: `manager` came from `Box::into_raw` in `device_manager`, so it
+        // is valid and its provenance allows the mutation `drop_in_place` does.
+        // `take()` under the lock removes the only path to it, so nothing can use
+        // it after this. Dropping it in place runs the crate's own `Drop`:
+        // `close_sync` then `unref`. The allocation itself is not freed, which is
+        // harmless at exit.
+        unsafe {
+            std::ptr::drop_in_place(manager);
+        }
+    }
 }
 
 /// One drained batch, owned so it can cross the channel from the agent thread.
@@ -663,8 +704,16 @@ fn agent_thread(pid: u32, requests: Receiver<Request>, ready: Sender<Result<Agen
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .0
-        .get_local_device()
-    {
+        .ok_or_else(|| "the process is exiting".to_string())
+        // SAFETY: the pointer is from `Box::into_raw` and is only ever destroyed
+        // by `close_device_manager`, at exit, after taking it out from under
+        // this lock. While it is `Some` it is valid, and everything else only
+        // reads through it.
+        .and_then(|manager| {
+            unsafe { &*manager }
+                .get_local_device()
+                .map_err(|e| e.to_string())
+        }) {
         Ok(device) => device,
         Err(e) => {
             let _ = ready.send(Err(AcquisitionError::Attach {
@@ -968,9 +1017,9 @@ fn parse_drain(value: &Value, epoch: Nanos, batch: &mut DrainBatch) -> Result<()
 
 /// How many `frida-helper` processes are alive right now.
 ///
-/// M0 found these leak one per session and are never reaped — 55 accumulated
-/// over the spike. Flambé cannot reap another user's orphans safely, so it
-/// counts them and says so rather than littering silently.
+/// Flambé's own helper exits when this process does (see [`ManagerHandle`]),
+/// but helpers orphaned by a killed Flambé, or by any other Frida user, are not
+/// ours to reap. So this counts every helper and says so rather than hiding them.
 pub fn helper_process_count() -> Option<usize> {
     let output = std::process::Command::new("/bin/ps")
         .args(["-Ao", "comm="])

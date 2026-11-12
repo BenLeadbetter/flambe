@@ -353,8 +353,8 @@ cargo run --release --example m2-export | tail -40   # never terminates
 
 — because `tail` waits for an EOF that the leaked helper is still holding open. Twelve
 helpers were alive on this machine during M2's work, the oldest from 8 September. The
-exported file is written and complete; only the pipeline hangs. Redirect to a file rather
-than piping, until the helper lifetime is managed.
+exported file is written and complete; only the pipeline hangs. Fixed by closing the
+device manager at exit (issue #2; see `docs/m1-acquisition.md`): pipelines now finish.
 
 ## Outstanding
 
