@@ -5,9 +5,11 @@ them in the still-running process, see exactly their calls, follow the slow one 
 its call stack, instrument more, record again — in seconds, from the terminal.
 
 > **Status: pre-alpha.** The acquisition layer is real and tested against live
-> processes — attach, sample, instrument a chosen function, get exact entry/exit events
-> back on the same timeline as the samples. The TUI is a bare shell so far: it attaches,
-> records and freezes a capture, and has no views yet. See [PLAN.md](PLAN.md) for the
+> processes. It attaches, polls each thread's run state, instruments chosen functions,
+> and gets exact entry and exit events back on the same timeline. The TUI attaches,
+> records and freezes a capture, and draws thread lanes. Its symbol browser
+> instruments and uninstruments functions on the live process. The flame graph comes
+> next. See [PLAN.md](PLAN.md) for the
 > architecture and milestones, and [docs/m1-acquisition.md](docs/m1-acquisition.md)
 > for what has been measured. To build, test or run it, see
 > [CONTRIBUTING.md](CONTRIBUTING.md).

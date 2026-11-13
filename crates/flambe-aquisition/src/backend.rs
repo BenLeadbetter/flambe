@@ -275,6 +275,11 @@ pub trait Backend: Send {
     /// The target's loaded modules. May change as the target `dlopen`s.
     fn modules(&mut self) -> Result<ModuleMap>;
 
+    /// The target's main executable, if the backend knows which module it is.
+    fn main_module(&self) -> Option<crate::symbols::Module> {
+        None
+    }
+
     /// Name addresses that could not be resolved from disk — system dylibs in
     /// the dyld shared cache, mostly. Backends without the capability return
     /// `Unsupported` rather than a vector of `None`s, so the caller can tell the

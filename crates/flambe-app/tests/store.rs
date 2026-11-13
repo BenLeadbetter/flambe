@@ -9,9 +9,11 @@ mod support;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use flambe_app::{Acquisition, Action, Deps, Model, Phase, Severity, Store, store};
-use flambe_aquisition::AcquisitionError;
-use flambe_aquisition::testing::{Scripted, session_with};
+use flambe_app::{
+    Acquisition, Action, Deps, Functions, Model, Phase, Probe, Severity, Store, store,
+};
+use flambe_aquisition::testing::{BASE, Scripted, session_with};
+use flambe_aquisition::{AcquisitionError, FunctionEntry, FunctionList};
 use uniflow::{Dispatch, Read};
 
 fn start_executor() {
@@ -27,7 +29,7 @@ fn fake_store() -> Store {
         Ok(session_with(support::three_states(), 0))
     }))
     .expect("acquisition thread");
-    store(Deps { acquisition })
+    store(Deps::new(acquisition))
 }
 
 /// Wait for the model to satisfy `pred`, or fail with what it looked like.
@@ -128,7 +130,7 @@ async fn a_failed_attach_is_a_notice_not_a_crash() {
         })
     }))
     .expect("acquisition thread");
-    let store = store(Deps { acquisition });
+    let store = store(Deps::new(acquisition));
 
     store.dispatch(Action::Attach(1));
     let model = wait_until(&store, "the failure", |m| m.notice.is_some()).await;
@@ -165,7 +167,7 @@ async fn the_target_exiting_mid_recording_ends_the_session_and_keeps_the_capture
         Ok(session_with(script, 0))
     }))
     .expect("acquisition thread");
-    let store = store(Deps { acquisition });
+    let store = store(Deps::new(acquisition));
 
     store.dispatch(Action::Attach(4242));
     wait_until(&store, "the attach", |m| m.phase == Phase::Idle).await;
@@ -179,6 +181,55 @@ async fn the_target_exiting_mid_recording_ends_the_session_and_keeps_the_capture
     let capture = model.capture.expect("the capture is kept");
     assert!(capture.is_frozen());
     assert_eq!(capture.counts().thread_switches, 3);
+
+    store.dispatch(Action::Quit);
+    wait_until(&store, "the quit", Model::finished).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn attaching_reads_the_functions_and_i_instruments_one_on_the_session() {
+    start_executor();
+    let acquisition = Acquisition::spawn(Arc::new(|_pid| {
+        Ok(session_with(support::three_states(), 0))
+    }))
+    .expect("acquisition thread");
+    let mut deps = Deps::new(acquisition);
+    let read_from = Arc::new(Mutex::new(None));
+    let seen = read_from.clone();
+    // NOTE: the scripted backend's module has no file, so the real reader
+    // would fail. This stands in for it, and records what it was asked for.
+    deps.functions = Arc::new(move |module| {
+        *seen.lock().unwrap() = Some(module.name.to_string());
+        Ok(FunctionList::new(
+            module.name.clone(),
+            vec![FunctionEntry {
+                name: "update_scene".into(),
+                address: BASE + 0x1000,
+            }],
+        ))
+    });
+    let store = store(deps);
+
+    store.dispatch(Action::Attach(4242));
+    let model = wait_until(&store, "the functions", |m| {
+        matches!(m.functions, Functions::Loaded(_))
+    })
+    .await;
+    assert_eq!(read_from.lock().unwrap().as_deref(), Some("fake"));
+    assert_eq!(model.browser.selected, Some(BASE + 0x1000));
+
+    store.dispatch(Action::Instrument(BASE + 0x1000));
+    let model = wait_until(&store, "the probe", |m| {
+        matches!(m.instrumented.get(&(BASE + 0x1000)), Some(Probe::On(_)))
+    })
+    .await;
+    assert!(model.notice.is_none(), "{:?}", model.notice);
+
+    store.dispatch(Action::Uninstrument(BASE + 0x1000));
+    wait_until(&store, "the probe to come off", |m| {
+        m.instrumented.is_empty()
+    })
+    .await;
 
     store.dispatch(Action::Quit);
     wait_until(&store, "the quit", Model::finished).await;

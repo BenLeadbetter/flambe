@@ -28,7 +28,7 @@
 //! # async fn main() -> std::io::Result<()> {
 //! # let _ = uniflow::any_spawner::Executor::init_tokio();
 //! # let connect = Arc::new(|_| Ok(session_with(vec![], 0)));
-//! # let store = store(Deps { acquisition: Acquisition::spawn(connect)? });
+//! # let store = store(Deps::new(Acquisition::spawn(connect)?));
 //! # let render = Arc::new(|_: &_, _, _| Screen { text: String::new(), lane_columns: 0 });
 //! # let path = std::env::temp_dir().join(format!("fl-doc-wire-{}.sock", std::process::id()));
 //! # let _server = Server::bind(&path, store.reader(), store.context().map(Action::from), render)?;

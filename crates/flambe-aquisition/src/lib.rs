@@ -111,7 +111,10 @@ pub use gecko::{ExportReport, GeckoError, ImportReport};
 pub use intern::{FuncId, Function, StackId, Symbol};
 pub use lanes::{Bucket, Lane, Lanes, TimeScale};
 pub use session::{IngestStats, Session};
-pub use symbols::{Module, ModuleMap, ResolvedFrame, SymbolIndex};
+pub use symbols::{
+    FunctionEntry, FunctionList, Module, ModuleMap, ResolvedFrame, SymbolError, SymbolIndex,
+    read_functions,
+};
 pub use thread::{ThreadId, ThreadIdSpace, ThreadNormaliser};
 pub use window::Window;
 

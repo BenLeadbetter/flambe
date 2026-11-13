@@ -8,9 +8,12 @@
 //! and drawn into ratatui's `TestBackend`. The policy, and why, is in this
 //! crate's README.
 //!
-//! The [`Shell`] lays out the [`header`], the thread [`lanes`], the [`notice`]
-//! line and the [`keybar`], and routes keys to them.
+//! The [`Shell`] lays out the [`header`], the thread [`lanes`], the flame
+//! graph's slot ([`calls`]), the symbol [`browser`], the [`notice`] line and
+//! the [`keybar`], and routes keys to them.
 
+pub mod browser;
+pub mod calls;
 pub mod component;
 pub mod header;
 pub mod keybar;

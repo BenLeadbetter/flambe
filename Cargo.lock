@@ -762,6 +762,7 @@ version = "0.1.0"
 dependencies = [
  "flambe-aquisition",
  "futures",
+ "rpds",
  "schemars",
  "serde",
  "serde_json",
@@ -809,6 +810,8 @@ dependencies = [
  "flambe-app",
  "flambe-aquisition",
  "ratatui",
+ "rpds",
+ "throbber-widgets-tui",
  "uniflow",
 ]
 
@@ -2803,6 +2806,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
 dependencies = [
  "cfg-if",
+]
+
+[[package]]
+name = "throbber-widgets-tui"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b0452e418faaa263a742d94e5c2f9f50c777a0ae5b3ec53ce754d917d568e36"
+dependencies = [
+ "ratatui",
 ]
 
 [[package]]

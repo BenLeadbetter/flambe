@@ -47,7 +47,7 @@ impl Server {
     /// # async fn main() -> std::io::Result<()> {
     /// # let _ = uniflow::any_spawner::Executor::init_tokio();
     /// # let connect = Arc::new(|_| Ok(session_with(vec![], 0)));
-    /// # let store = store(Deps { acquisition: Acquisition::spawn(connect)? });
+    /// # let store = store(Deps::new(Acquisition::spawn(connect)?));
     /// # let render: Renderer = Arc::new(|_, _, _| Screen { text: String::new(), lane_columns: 0 });
     /// # let path = std::env::temp_dir().join(format!("fl-doc-bind-{}.sock", std::process::id()));
     /// let bind = || {

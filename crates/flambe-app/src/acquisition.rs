@@ -22,7 +22,9 @@ use std::time::{Duration, Instant};
 use futures::channel::oneshot;
 use tracing::{error, info, info_span, warn};
 
-use flambe_aquisition::{AcquisitionError, Capture, CaptureId, Session};
+use flambe_aquisition::{
+    AcquisitionError, Capture, CaptureId, FunctionSpec, Module, ProbeId, Session,
+};
 
 use crate::model::Target;
 
@@ -53,6 +55,9 @@ enum Request {
     Start { reply: Reply<CaptureId> },
     Poll { reply: Reply<Option<Arc<Capture>>> },
     Freeze { reply: Reply<Arc<Capture>> },
+    MainModule { reply: Reply<Module> },
+    Instrument { address: u64, reply: Reply<ProbeId> },
+    Uninstrument { probe: ProbeId, reply: Reply<()> },
     Detach { reply: oneshot::Sender<()> },
 }
 
@@ -94,6 +99,25 @@ impl Acquisition {
 
     pub async fn freeze(&self) -> Result<Arc<Capture>, Failure> {
         self.ask(|reply| Request::Freeze { reply }).await
+    }
+
+    /// The target's main executable, whose functions the symbol browser
+    /// lists. Cheap: reading its symbols is the caller's job, off this thread.
+    pub async fn main_module(&self) -> Result<Module, Failure> {
+        self.ask(|reply| Request::MainModule { reply }).await
+    }
+
+    /// Add the function at `address` to the instrumented set on the live
+    /// target.
+    pub async fn instrument(&self, address: u64) -> Result<ProbeId, Failure> {
+        self.ask(|reply| Request::Instrument { address, reply })
+            .await
+    }
+
+    /// Remove a probe from the instrumented set.
+    pub async fn uninstrument(&self, probe: ProbeId) -> Result<(), Failure> {
+        self.ask(|reply| Request::Uninstrument { probe, reply })
+            .await
     }
 
     /// Let go of the target. Cannot fail: if the thread is gone, so is the
@@ -267,6 +291,41 @@ fn run(connector: Connector, inbox: mpsc::Receiver<Request>) {
                     result,
                     "could not freeze the capture",
                 ));
+            }
+            Request::MainModule { reply } => {
+                let result = match attached.as_ref() {
+                    Some((session, _)) => session.main_module().ok_or_else(|| {
+                        AcquisitionError::SymbolNotFound("the main executable".into())
+                    }),
+                    None => Err(AcquisitionError::NotAttached),
+                };
+                let _ = reply.send(settle(&mut attached, result, "no main executable"));
+            }
+            Request::Instrument { address, reply } => {
+                let result = match attached.as_mut() {
+                    Some((session, span)) => {
+                        let _entered = span.enter();
+                        session
+                            .instrument(&FunctionSpec::Address(address))
+                            .map(|instrumented| instrumented.probe)
+                    }
+                    None => Err(AcquisitionError::NotAttached),
+                };
+                let _ = reply.send(settle(&mut attached, result, "could not instrument"));
+            }
+            Request::Uninstrument { probe, reply } => {
+                let result = match attached.as_mut() {
+                    Some((session, span)) => {
+                        let _entered = span.enter();
+                        let result = session.uninstrument(probe);
+                        if result.is_ok() {
+                            info!(probe = probe.0, "uninstrumented");
+                        }
+                        result
+                    }
+                    None => Err(AcquisitionError::NotAttached),
+                };
+                let _ = reply.send(settle(&mut attached, result, "could not uninstrument"));
             }
             Request::Detach { reply } => {
                 if let Some((session, span)) = attached.take() {

@@ -9,8 +9,16 @@ M3 is built in four slices, newest first below:
 
 # Slice 3 — the thread-state poll, UI components and the symbol browser
 
-Status: **in progress** (2026-11-13). Three commits: 3a the poll, 3b the component
-policy, 3c the browser.
+Status: **done** (2026-11-13). Three commits: 3a the poll, 3b the component policy,
+3c the browser.
+
+Reproduce:
+
+```sh
+cargo test                                   # everything, including the live E2E below
+just run-example --sleeper                   # prints pid=<N>
+just run attach <N>                          # /, type a name, enter, i, space, wait, space
+```
 
 ## 3a: the thread-state poll
 
@@ -66,6 +74,66 @@ skill.
 - **Tests are per component** (`tests/header.rs`, `keybar.rs`, `lanes.rs`,
   `notice.rs`), each from props alone. `tests/shell.rs` keeps the layout, the key
   routing and the single uniflow glue test.
+
+## 3c: the symbol browser
+
+The first way to choose what to instrument (PLAN.md §5). A filterable list of every
+function in the target's executable, with `X` beside the instrumented ones. `i` adds
+or removes the selected function on the live target.
+
+| Where                               | What                                                                                  | Tested by                                                          |
+| ----------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `flambe_aquisition::read_functions` | a module's functions from its Mach-O on disk, demangled, deduplicated, sorted         | `FunctionList`'s doctest, `tests/acquisition.rs` (live)            |
+| `Session::main_module`              | the executable, as the backend reports it                                             | `tests/acquisition.rs` (live)                                      |
+| `flambe-app`                        | `Functions`, `Browser`, the instrumented set; their intents, reducer arms and effects | `tests/reducer.rs`, `tests/store.rs`, `browser::visible`'s doctest |
+| `flambe-tui::browser`               | the browser component, with its two-stage zoom                                        | `tests/browser.rs`                                                 |
+| `flambe-tui::calls`                 | the flame graph's slot until slice 4: counts of the instrumented set and its calls    | `tests/calls.rs`                                                   |
+| `remote.rs`                         | filter, instrument, record, uninstrument, record, against the demo target             | `a_function_chosen_in_the_browser_is_traced_until_it_is_taken_out` |
+
+**Design decisions worth carrying forward:**
+
+- **Reading the symbols is an effect on a blocking thread, not a session call.**
+  `Acquisition::main_module` only names the executable. The read and demangle go
+  through a `FunctionSource` service in `Deps`, on `spawn_blocking`, so they stall
+  neither the acquisition thread's polls nor a tokio worker. Tests swap in a fixed list.
+  Launch mode can use the same function to read symbols before a launch.
+- **A `FunctionList` compares by identity.** Its `PartialEq` is `Arc::ptr_eq`, so the
+  model's `==` never walks 100,000 names, and it serialises as `{module, count}`.
+- **The selection is an address.** It survives the filter changing around it. When the
+  filter hides it, the reducer moves it to the first function shown.
+- **Browser actions name their function.** `on_key` resolves the selected row against
+  the props, so `i` dispatches `Instrument { address }`. Remote control drives the same
+  intents, and the E2E test does.
+- **Probes are pending until the target answers.** The instrumented set maps an
+  address to `Adding`, `On(probe)` or `Removing(probe)`. The browser shows `+` and `-`
+  for the pending ones, and `i` does nothing to a function whose change is in flight.
+  Losing the target forgets the functions and the probes, but keeps the filter.
+- **While the filter is being edited, the browser gets every key first.** So `q`,
+  `space` and `/` are text, while `ctrl-c` still quits.
+
+**How big the list gets.** Measured on Flambé's own debug binary, 115,227 functions:
+
+| Build   | read and demangle | build rows, no filter | build rows, filtered |
+| ------- | ----------------- | --------------------- | -------------------- |
+| release | 123 ms            | 5 ms                  | 8–10 ms              |
+| debug   | 1.2 s             | 44 ms                 | 150–157 ms           |
+
+The demo target has 838 functions, read in 9 ms in debug.
+
+- **The spinner earns its place.** A second and more of reading in a debug build is
+  long enough to need one.
+- **Filtering is instant in release but laggy in debug,** at ~150 ms a keystroke on a
+  binary this size. The rows rebuild only when the filter, the list or the
+  instrumented set changes (the two-stage zoom), never on a recording's polls. If debug
+  typing bites, the fix is to lower-case the names once at read time.
+- Measured with a throwaway test, not kept, as for the lanes.
+
+**Seen, not done:**
+
+- The text `screen` cannot show the selected row or the filter's cursor. Both are a
+  modifier (`REVERSED`), which `tests/browser.rs` checks.
+- **Not checked live:** the spinner animating in a real terminal (`Shell::animating`
+  adds a frame tick while symbols load), and key delivery while editing a filter.
 
 # Slice 2 — thread lanes and the time selection
 

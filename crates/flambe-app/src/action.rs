@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use flambe_aquisition::{Capture, CaptureId, Window};
+use flambe_aquisition::{Capture, CaptureId, FunctionList, ProbeId, Window};
 
 use crate::model::Target;
 
@@ -49,6 +49,15 @@ pub enum Action {
     },
     /// Drop the time selection: the window goes back to the whole capture.
     ClearSelection,
+    /// The symbol browser's filter. See [`crate::browser::visible`].
+    SetFilter(Arc<str>),
+    EditFilter(bool),
+    /// Select a function in the symbol browser, by address.
+    SelectFunction(u64),
+    /// Add the function at this address to the instrumented set.
+    Instrument(u64),
+    /// Remove the function at this address from the instrumented set.
+    Uninstrument(u64),
     Quit,
 
     // From acquisition.
@@ -59,6 +68,24 @@ pub enum Action {
     CaptureFrozen(Arc<Capture>),
     AcquisitionFailed {
         op: Op,
+        message: Arc<str>,
+    },
+    /// The main executable's functions were read, or could not be.
+    FunctionsLoaded(Result<FunctionList, Arc<str>>),
+    Instrumented {
+        address: u64,
+        probe: ProbeId,
+    },
+    InstrumentFailed {
+        address: u64,
+        message: Arc<str>,
+    },
+    Uninstrumented {
+        address: u64,
+    },
+    UninstrumentFailed {
+        address: u64,
+        probe: ProbeId,
         message: Arc<str>,
     },
     /// The target exited or stopped answering, and acquisition has let go of

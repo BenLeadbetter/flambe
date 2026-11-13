@@ -40,7 +40,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::action::Action;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Intent {
     /// Attach to a running process by pid.
     Attach { pid: u32 },
@@ -54,6 +54,20 @@ pub enum Intent {
     MoveCursor { by: i32, columns: u16, extend: bool },
     /// Drop the time selection: look at the whole capture again.
     ClearSelection,
+    /// Show only the functions whose name contains `text`, ignoring case, in
+    /// the symbol browser. The selection moves to the first one shown if the
+    /// selected function is filtered out.
+    SetFilter { text: String },
+    /// Start (`on: true`) or stop typing into the symbol browser's filter.
+    EditFilter { on: bool },
+    /// Select the function at `address` in the symbol browser. The model's
+    /// `browser.selected` is the address of the selected function.
+    SelectFunction { address: u64 },
+    /// Add the function at `address` to the instrumented set on the live
+    /// target. Its calls appear in captures recorded from then on.
+    Instrument { address: u64 },
+    /// Remove the function at `address` from the instrumented set.
+    Uninstrument { address: u64 },
     /// Detach and exit.
     Quit,
 }
@@ -74,6 +88,11 @@ impl From<Intent> for Action {
                 extend,
             },
             Intent::ClearSelection => Action::ClearSelection,
+            Intent::SetFilter { text } => Action::SetFilter(text.into()),
+            Intent::EditFilter { on } => Action::EditFilter(on),
+            Intent::SelectFunction { address } => Action::SelectFunction(address),
+            Intent::Instrument { address } => Action::Instrument(address),
+            Intent::Uninstrument { address } => Action::Uninstrument(address),
             Intent::Quit => Action::Quit,
         }
     }

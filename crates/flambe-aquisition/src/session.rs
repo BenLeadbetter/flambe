@@ -25,7 +25,7 @@ use crate::capture::{Capture, CaptureId, CaptureMeta, Recorder, RecorderCounters
 use crate::clock::{self, Nanos};
 use crate::event::{Event, EventKind};
 use crate::intern::{FuncId, Function, Symbol};
-use crate::symbols::{ModuleMap, ResolvedFrame, SymbolIndex};
+use crate::symbols::{Module, ModuleMap, ResolvedFrame, SymbolIndex};
 use crate::thread::ThreadId;
 
 /// Counters for one session's ingest, kept rather than logged: a `debug!` per
@@ -138,6 +138,16 @@ impl Session {
 
     pub fn counters(&self) -> RecorderCounters {
         self.recorder.counters()
+    }
+
+    /// The target's main executable: what the symbol browser lists.
+    ///
+    /// As the backend reports it, or else the first module loaded, which dyld
+    /// makes the executable.
+    pub fn main_module(&self) -> Option<Module> {
+        self.backend
+            .main_module()
+            .or_else(|| self.symbols.modules().iter().next().cloned())
     }
 
     /// Re-read the target's modules, e.g. after it `dlopen`ed something.

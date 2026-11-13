@@ -26,6 +26,7 @@ use std::time::Duration;
 
 use flambe_aquisition::{
     Capture, EventKind, FunctionSpec, ProbeId, Session, Window, capture::function_stats,
+    read_functions,
 };
 
 use support::Target;
@@ -258,6 +259,28 @@ fn the_host_resolves_the_targets_own_symbols_from_disk() {
         .expect("a mapped address resolves");
     assert_eq!(resolved.name.as_deref(), Some("flambe_probe_c"));
     assert_eq!(resolved.offset_into_symbol, Some(0));
+
+    // The symbol browser's list: the main executable's functions, at the same
+    // runtime addresses the host resolves names to.
+    let main = session.main_module().expect("a main module");
+    assert!(main.name.contains("flambe-m1-target"), "{}", main.name);
+    let functions = read_functions(&main).expect("the executable is on disk");
+    let probes: Vec<_> = functions
+        .entries()
+        .iter()
+        .filter(|f| f.name.starts_with("flambe_probe_"))
+        .map(|f| &*f.name)
+        .collect();
+    assert_eq!(
+        probes,
+        ["flambe_probe_a", "flambe_probe_b", "flambe_probe_c"]
+    );
+    let c = functions
+        .entries()
+        .iter()
+        .find(|f| &*f.name == "flambe_probe_c")
+        .unwrap();
+    assert_eq!(c.address, address);
 }
 
 #[test]

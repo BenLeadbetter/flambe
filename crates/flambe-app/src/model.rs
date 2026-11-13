@@ -11,8 +11,11 @@
 
 use std::sync::Arc;
 
-use flambe_aquisition::{BackendInfo, Capture, CaptureId, Nanos, Window};
+use flambe_aquisition::{BackendInfo, Capture, CaptureId, FunctionList, Nanos, ProbeId, Window};
+use rpds::HashTrieMapSync;
 use serde::Serialize;
+
+use crate::browser::Browser;
 
 /// Where the attachment and the recording are.
 ///
@@ -78,6 +81,43 @@ impl Notice {
     }
 }
 
+/// The target's functions, as the symbol browser lists them.
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+pub enum Functions {
+    /// Not attached, so there is nothing to list.
+    #[default]
+    NotLoaded,
+    /// Being read from the executable on disk.
+    Loading,
+    /// Serialises as a summary: see [`FunctionList`].
+    Loaded(FunctionList),
+    Failed(Arc<str>),
+}
+
+impl Functions {
+    pub fn loaded(&self) -> Option<&FunctionList> {
+        match self {
+            Functions::Loaded(list) => Some(list),
+            _ => None,
+        }
+    }
+}
+
+/// A function in the instrumented set, or on its way in or out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum Probe {
+    /// Asked for; the target has not answered yet.
+    Adding,
+    /// On the live target.
+    On(#[serde(serialize_with = "probe_index")] ProbeId),
+    /// Asked to come off; the target has not answered yet.
+    Removing(#[serde(serialize_with = "probe_index")] ProbeId),
+}
+
+fn probe_index<S: serde::Serializer>(probe: &ProbeId, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_u32(probe.0)
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
 pub struct Model {
     pub phase: Phase,
@@ -98,6 +138,11 @@ pub struct Model {
     /// here to the cursor.
     pub anchor: Option<Nanos>,
     pub notice: Option<Notice>,
+    /// The target's functions, for the symbol browser.
+    pub functions: Functions,
+    pub browser: Browser,
+    /// The instrumented set, keyed by function address.
+    pub instrumented: HashTrieMapSync<u64, Probe>,
     /// The user asked to quit. The binary exits once this is set and the phase
     /// is back to [`Phase::Detached`], so the target is let go of first.
     pub quitting: bool,

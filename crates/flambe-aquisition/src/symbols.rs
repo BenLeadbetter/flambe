@@ -269,6 +269,8 @@ pub enum SymbolError {
     Parse { path: PathBuf, message: String },
     #[error("no slice for this architecture in the universal binary")]
     NoMatchingArchitecture,
+    #[error("{module} has no file on disk (dyld shared cache)")]
+    NoFile { module: String },
 }
 
 /// Symbolication over a target's whole address space.
@@ -432,6 +434,128 @@ impl SymbolIndex {
             })
             .collect()
     }
+}
+
+/// One function in a module: a row of the symbol browser.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FunctionEntry {
+    /// Demangled, without the Mach-O underscore.
+    pub name: Arc<str>,
+    /// Runtime address in the target, which is what instrumenting takes.
+    pub address: u64,
+}
+
+/// Every function in one module, sorted by name: what the symbol browser
+/// lists.
+///
+/// A stored value that compares by identity, not contents. A Rust binary has
+/// tens of thousands of functions, and the model is compared on every change,
+/// so `==` is a pointer comparison: two lists are equal when they are the same
+/// read. It serialises as a summary, never the names, so a remote client's
+/// view of the model stays small.
+///
+/// ```
+/// use flambe_aquisition::{FunctionEntry, FunctionList};
+///
+/// let entry = |name: &str, address| FunctionEntry { name: name.into(), address };
+/// let list = FunctionList::new(
+///     "demo".into(),
+///     vec![entry("update", 0x20), entry("render", 0x10), entry("alias", 0x10)],
+/// );
+/// // Sorted by name, and one row per address: an alias is not a second
+/// // function, so the first name given for an address wins.
+/// let names: Vec<&str> = list.entries().iter().map(|e| &*e.name).collect();
+/// assert_eq!(names, ["render", "update"]);
+///
+/// assert_eq!(list, list.clone(), "a clone is the same read");
+/// assert_ne!(list, FunctionList::new("demo".into(), vec![]));
+/// assert_eq!(
+///     serde_json::to_value(&list)?,
+///     serde_json::json!({ "module": "demo", "count": 2 })
+/// );
+/// # Ok::<_, serde_json::Error>(())
+/// ```
+#[derive(Debug, Clone)]
+pub struct FunctionList {
+    module: Arc<str>,
+    entries: Arc<[FunctionEntry]>,
+}
+
+impl FunctionList {
+    /// Deduplicate by address, keeping the first name in `entries` order, then
+    /// sort by name.
+    pub fn new(module: Arc<str>, mut entries: Vec<FunctionEntry>) -> FunctionList {
+        let mut seen = std::collections::HashSet::new();
+        entries.retain(|e| seen.insert(e.address));
+        entries.sort_by(|a, b| a.name.cmp(&b.name).then(a.address.cmp(&b.address)));
+        FunctionList {
+            module,
+            entries: entries.into(),
+        }
+    }
+
+    pub fn module(&self) -> &Arc<str> {
+        &self.module
+    }
+
+    pub fn entries(&self) -> &[FunctionEntry] {
+        &self.entries
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+impl PartialEq for FunctionList {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.entries, &other.entries)
+    }
+}
+
+impl serde::Serialize for FunctionList {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut summary = serializer.serialize_struct("FunctionList", 2)?;
+        summary.serialize_field("module", &self.module)?;
+        summary.serialize_field("count", &self.entries.len())?;
+        summary.end()
+    }
+}
+
+/// Read every function symbol in `module` from its file on disk, at its
+/// runtime addresses.
+///
+/// Reads the whole symbol table, local symbols included, the way `nm` does,
+/// and demangles every name. For a large Rust binary that is tens of
+/// thousands of names: call it off any thread that has to stay responsive.
+/// A module with no file (the dyld shared cache) is an error, and a stripped
+/// binary is an empty list rather than an error.
+pub fn read_functions(module: &Module) -> Result<FunctionList, SymbolError> {
+    let path = module.path.as_ref().ok_or_else(|| SymbolError::NoFile {
+        module: module.name.to_string(),
+    })?;
+    let table = ModuleSymbols::load(path)?;
+    let slide = module.base.wrapping_sub(table.preferred_base);
+    let entries = table
+        .addresses
+        .iter()
+        .map(|(file_address, index)| (file_address, &table.names[*index as usize]))
+        // NOTE: `ltmp` symbols are the assembler's section-start labels, not
+        // functions.
+        .filter(|(_, raw)| !strip_underscore(raw).starts_with("ltmp"))
+        .map(|(file_address, raw)| FunctionEntry {
+            name: demangle(raw)
+                .map(Arc::from)
+                .unwrap_or_else(|| Arc::from(strip_underscore(raw))),
+            address: file_address.wrapping_add(slide),
+        })
+        .collect();
+    Ok(FunctionList::new(Arc::clone(&module.name), entries))
 }
 
 /// Mach-O prefixes every C symbol with an underscore; nothing user-facing wants

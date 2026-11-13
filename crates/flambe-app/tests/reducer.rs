@@ -8,8 +8,8 @@ mod support;
 
 use std::sync::Arc;
 
-use flambe_app::{Action, Command, Model, Op, Phase, Severity, reduce};
-use flambe_aquisition::Window;
+use flambe_app::{Action, Command, Functions, Model, Op, Phase, Probe, Severity, reduce};
+use flambe_aquisition::{FunctionEntry, FunctionList, ProbeId, Window};
 
 /// Apply actions in turn, collecting the commands they asked for.
 fn run(model: Model, actions: impl IntoIterator<Item = Action>) -> (Model, Vec<Command>) {
@@ -62,6 +62,7 @@ fn a_record_freeze_cycle_issues_each_command_once() {
         commands,
         [
             Command::Attach(4242),
+            Command::LoadFunctions,
             Command::Start,
             Command::Poll,
             Command::Freeze
@@ -375,4 +376,218 @@ fn a_session_ending_keeps_the_capture_and_lets_a_waiting_quit_finish() {
     assert_eq!(model.capture, Some(frozen));
     assert!(model.finished());
     assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Error));
+}
+
+// ── The symbol browser and the instrumented set ──────────────────────────────
+
+fn functions() -> FunctionList {
+    let entry = |name: &str, address| FunctionEntry {
+        name: name.into(),
+        address,
+    };
+    FunctionList::new(
+        "demo".into(),
+        vec![
+            entry("render_frame", 0x10),
+            entry("update_scene", 0x20),
+            entry("update_nodes", 0x30),
+        ],
+    )
+}
+
+/// Idle, with the functions read.
+fn browsing() -> Model {
+    run(idle(), [Action::FunctionsLoaded(Ok(functions()))]).0
+}
+
+#[test]
+fn attaching_reads_the_functions_and_selects_the_first() {
+    let session = support::session();
+    let (model, commands) = run(
+        Model::default(),
+        [
+            Action::Attach(4242),
+            Action::Attached(support::target(&session)),
+        ],
+    );
+    assert_eq!(commands, [Command::Attach(4242), Command::LoadFunctions]);
+    assert_eq!(model.functions, Functions::Loading);
+
+    let list = functions();
+    let (model, commands) = run(model, [Action::FunctionsLoaded(Ok(list.clone()))]);
+    assert!(commands.is_empty());
+    assert_eq!(model.functions, Functions::Loaded(list));
+    // Sorted by name: render_frame, update_nodes, update_scene.
+    assert_eq!(model.browser.selected, Some(0x10));
+}
+
+#[test]
+fn a_failed_read_says_why_in_the_browser() {
+    let (model, _) = run(idle(), [Action::FunctionsLoaded(Err("stripped".into()))]);
+    assert_eq!(model.functions, Functions::Failed("stripped".into()));
+    assert_eq!(model.browser.selected, None);
+}
+
+#[test]
+fn a_read_landing_after_a_detach_is_ignored() {
+    let (model, _) = run(
+        idle(),
+        [
+            Action::Detach,
+            Action::Detached,
+            Action::FunctionsLoaded(Ok(functions())),
+        ],
+    );
+    assert_eq!(model.functions, Functions::NotLoaded);
+}
+
+#[test]
+fn the_filter_keeps_a_visible_selection_and_moves_a_hidden_one() {
+    let (model, _) = run(
+        browsing(),
+        [
+            Action::SelectFunction(0x20),
+            Action::SetFilter("update".into()),
+        ],
+    );
+    assert_eq!(model.browser.selected, Some(0x20), "still shown, so kept");
+
+    let (model, _) = run(model, [Action::SetFilter("NODES".into())]);
+    assert_eq!(model.browser.selected, Some(0x30), "case is ignored");
+
+    let (model, _) = run(model, [Action::SetFilter("nothing".into())]);
+    assert_eq!(model.browser.selected, None);
+    assert_eq!(&*model.browser.filter, "nothing");
+}
+
+#[test]
+fn editing_the_filter_is_a_flag_in_the_model() {
+    let (model, _) = run(browsing(), [Action::EditFilter(true)]);
+    assert!(model.browser.editing);
+    let (model, _) = run(model, [Action::EditFilter(false)]);
+    assert!(!model.browser.editing);
+}
+
+#[test]
+fn instrumenting_is_pending_until_the_target_answers() {
+    let (model, commands) = run(browsing(), [Action::Instrument(0x20)]);
+    assert_eq!(commands, [Command::Instrument(0x20)]);
+    assert_eq!(model.instrumented.get(&0x20), Some(&Probe::Adding));
+
+    // Asking again while it is on its way in does not ask twice.
+    let (model, commands) = run(model, [Action::Instrument(0x20)]);
+    assert!(commands.is_empty());
+
+    let (model, _) = run(
+        model,
+        [Action::Instrumented {
+            address: 0x20,
+            probe: ProbeId(3),
+        }],
+    );
+    assert_eq!(model.instrumented.get(&0x20), Some(&Probe::On(ProbeId(3))));
+
+    let (model, commands) = run(model, [Action::Uninstrument(0x20)]);
+    assert_eq!(
+        commands,
+        [Command::Uninstrument {
+            address: 0x20,
+            probe: ProbeId(3)
+        }]
+    );
+    assert_eq!(
+        model.instrumented.get(&0x20),
+        Some(&Probe::Removing(ProbeId(3)))
+    );
+
+    let (model, _) = run(model, [Action::Uninstrumented { address: 0x20 }]);
+    assert!(model.instrumented.is_empty());
+}
+
+#[test]
+fn a_failed_probe_says_why_and_leaves_the_set_as_it_was() {
+    let (model, _) = run(
+        browsing(),
+        [
+            Action::Instrument(0x20),
+            Action::InstrumentFailed {
+                address: 0x20,
+                message: "no".into(),
+            },
+        ],
+    );
+    assert!(model.instrumented.is_empty());
+    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Error));
+
+    let (model, _) = run(
+        browsing(),
+        [
+            Action::Instrument(0x20),
+            Action::Instrumented {
+                address: 0x20,
+                probe: ProbeId(1),
+            },
+            Action::Uninstrument(0x20),
+            Action::UninstrumentFailed {
+                address: 0x20,
+                probe: ProbeId(1),
+                message: "no".into(),
+            },
+        ],
+    );
+    assert_eq!(model.instrumented.get(&0x20), Some(&Probe::On(ProbeId(1))));
+}
+
+#[test]
+fn uninstrumenting_what_is_not_on_asks_for_nothing() {
+    let (_, commands) = run(browsing(), [Action::Uninstrument(0x20)]);
+    assert!(commands.is_empty());
+}
+
+#[test]
+fn instrumenting_needs_a_target() {
+    let (model, commands) = run(Model::default(), [Action::Instrument(0x20)]);
+    assert!(commands.is_empty());
+    assert!(model.instrumented.is_empty());
+    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Warning));
+}
+
+#[test]
+fn instrumenting_while_recording_is_allowed() {
+    let (_session, snapshot) = support::recording();
+    let (_, commands) = run(
+        browsing(),
+        [
+            Action::ToggleRecording,
+            Action::RecordingStarted(snapshot.id()),
+            Action::Instrument(0x20),
+        ],
+    );
+    assert_eq!(
+        commands,
+        [Command::Start, Command::Poll, Command::Instrument(0x20)]
+    );
+}
+
+#[test]
+fn losing_the_target_forgets_its_functions_and_probes_but_not_the_filter() {
+    let (model, _) = run(
+        browsing(),
+        [
+            Action::SetFilter("update".into()),
+            Action::Instrument(0x20),
+            Action::Instrumented {
+                address: 0x20,
+                probe: ProbeId(1),
+            },
+            Action::SessionEnded {
+                message: "gone".into(),
+                capture: None,
+            },
+        ],
+    );
+    assert_eq!(model.functions, Functions::NotLoaded);
+    assert!(model.instrumented.is_empty());
+    assert_eq!(model.browser.selected, None);
+    assert_eq!(&*model.browser.filter, "update");
 }

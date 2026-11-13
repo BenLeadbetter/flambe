@@ -14,6 +14,9 @@ pub struct KeyBar;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Props {
+    pub attached: bool,
+    /// Keys are going into the symbol browser's filter.
+    pub editing: bool,
     pub recording: bool,
     /// A frozen capture is on screen and nothing is recording, so the lanes'
     /// cursor keys do something.
@@ -43,6 +46,8 @@ impl Component for KeyBar {
     fn props(model: &Model) -> Props {
         let recording = model.phase.is_recording();
         Props {
+            attached: model.target.is_some(),
+            editing: model.browser.editing,
             recording,
             frozen: !recording && model.capture.as_ref().is_some_and(|c| c.is_frozen()),
         }
@@ -70,16 +75,20 @@ impl Component for KeyBar {
 }
 
 pub fn line(props: &Props) -> Line<'static> {
-    let space = if props.recording {
+    if props.editing {
+        return Line::from("typing a filter  [enter] done  [↑↓] select  [ctrl-c] quit");
+    }
+    let mut keys = vec![if props.recording {
         "[space] freeze"
     } else {
         "[space] record"
-    };
-    if props.frozen {
-        Line::from(format!(
-            "{space}  [←→] move  [shift ←→] select  [esc] whole capture  [q] quit"
-        ))
-    } else {
-        Line::from(format!("{space}  [q] quit"))
+    }];
+    if props.attached {
+        keys.extend(["[/] filter", "[↑↓] function", "[i] instrument"]);
     }
+    if props.frozen {
+        keys.extend(["[←→] time", "[shift ←→] select", "[esc] whole capture"]);
+    }
+    keys.push("[q] quit");
+    Line::from(keys.join("  "))
 }

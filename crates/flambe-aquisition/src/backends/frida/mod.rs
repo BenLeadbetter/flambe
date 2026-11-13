@@ -346,10 +346,6 @@ impl FridaBackend {
         self.agent.epoch
     }
 
-    pub fn main_module(&self) -> Option<&Module> {
-        self.agent.main_module.as_ref()
-    }
-
     fn send(&self, command: Command) -> Result<Reply> {
         let call = command.name();
         if self.wedged.get() {
@@ -581,6 +577,10 @@ impl Backend for FridaBackend {
         batch.clear();
         self.buffer = Some(batch);
         Ok(report)
+    }
+
+    fn main_module(&self) -> Option<Module> {
+        self.agent.main_module.clone()
     }
 
     fn modules(&mut self) -> Result<ModuleMap> {

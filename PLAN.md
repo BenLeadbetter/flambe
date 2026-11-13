@@ -603,15 +603,27 @@ Constraints inherited from M0 — see
 - `space` record/freeze against a live process.
 - Logging to both sinks, since from here on stdout is unavailable for debugging.
 
-> **Status: slices 1 and 2 of 4 done** — `flambe-app`, the
-> `flambe` binary with both log sinks, a `flambe-tui` shell that records and freezes a live
-> process, and thread lanes coloured by sampled run state with a cursor and a time
-> selection. Findings: [docs/m3-app.md](docs/m3-app.md). Next, per the 2026-11-13
-> direction change: the lanes move to the thread-state poll, then the symbol browser,
-> then the flame graph of instrumented calls. The browser comes first because, without
-> it, the flame graph has nothing to show.
+> **Status: slices 1–3 of 4 done.** Built so far:
 >
-> The things worth carrying forward from slice 2:
+> - `flambe-app`, and the `flambe` binary with both log sinks;
+> - a `flambe-tui` shell that records and freezes a live process;
+> - thread lanes coloured by polled run state, with a cursor and a time selection;
+> - a symbol browser that instruments and uninstruments functions on the live target.
+>
+> The TUI is built from components under one policy (§4, UI components). Findings:
+> [docs/m3-app.md](docs/m3-app.md). Next is slice 4, the flame graph of instrumented
+> calls.
+>
+> The things worth carrying forward from slice 3:
+>
+> - **The thread-state poll costs the target about a quarter of what the sampler did**,
+>   2.5% of a core against 9.6%, for the same thread states.
+> - **Reading the symbols is an effect on a blocking thread.** It takes 123 ms for
+>   115,000 functions in release and 1.2 s in debug, so it runs behind a spinner.
+> - **Expensive props zoom in two stages.** The browser's rows rebuild when the filter,
+>   the list or the instrumented set changes, never on a recording's 30 Hz polls.
+>
+> From slice 2:
 >
 > - **One `TimeScale` maps time to columns for both the picture and the cursor**, so a
 >   column is the same nanoseconds in each. Two hand-rolled divisions disagree by one.

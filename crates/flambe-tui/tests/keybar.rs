@@ -52,20 +52,46 @@ fn its_actions_are_the_intents_of_the_same_name() {
 fn the_bar_lists_what_the_keys_do_now() {
     let bar = |props| {
         row(
-            &buffer(100, 1, |f, area| KeyBar::render(&props, &mut (), f, area)),
+            &buffer(160, 1, |f, area| KeyBar::render(&props, &mut (), f, area)),
             0,
         )
     };
-    let idle = bar(Props::default());
-    assert!(idle.starts_with("[space] record  [q] quit"), "{idle}");
+    let detached = bar(Props::default());
+    assert!(
+        detached.starts_with("[space] record  [q] quit"),
+        "{detached}"
+    );
+
+    let attached = bar(Props {
+        attached: true,
+        ..Props::default()
+    });
+    assert!(
+        attached.starts_with("[space] record  [/] filter  [↑↓] function  [i] instrument  [q] quit"),
+        "{attached}"
+    );
+
     let recording = bar(Props {
+        attached: true,
         recording: true,
-        frozen: false,
+        ..Props::default()
     });
     assert!(recording.starts_with("[space] freeze"), "{recording}");
+
     let frozen = bar(Props {
-        recording: false,
+        attached: true,
         frozen: true,
+        ..Props::default()
     });
     assert!(frozen.contains("[shift ←→] select"), "{frozen}");
+
+    let editing = bar(Props {
+        attached: true,
+        editing: true,
+        ..Props::default()
+    });
+    assert!(
+        editing.starts_with("typing a filter  [enter] done"),
+        "{editing}"
+    );
 }

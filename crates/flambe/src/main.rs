@@ -126,9 +126,7 @@ impl Drop for Teardown {
 fn live_store() -> std::io::Result<Store> {
     uniflow::any_spawner::Executor::init_tokio()
         .map_err(|e| std::io::Error::other(format!("uniflow executor: {e}")))?;
-    Ok(flambe_app::store(Deps {
-        acquisition: Acquisition::live()?,
-    }))
+    Ok(flambe_app::store(Deps::new(Acquisition::live()?)))
 }
 
 /// Accept remote control of `store` on `socket`.
@@ -228,6 +226,9 @@ async fn attach(pid: u32, socket: Option<PathBuf>) -> std::io::Result<()> {
                 frames.tick().await;
                 dirty = true;
             }
+            // NOTE: the model is still while symbols load, but the spinner
+            // is not, so it is redrawn every frame until they arrive.
+            _ = frames.tick(), if shell.animating() => dirty = true,
         }
     }
 }

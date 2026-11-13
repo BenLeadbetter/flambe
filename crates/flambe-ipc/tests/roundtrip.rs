@@ -25,7 +25,7 @@ fn fake_store() -> Store {
         .collect::<Vec<_>>();
     let acquisition = Acquisition::spawn(Arc::new(move |_pid| Ok(session_with(script.clone(), 0))))
         .expect("acquisition thread");
-    store(Deps { acquisition })
+    store(Deps::new(acquisition))
 }
 
 /// A socket path unique to this test. Short, because macOS caps a socket path
