@@ -27,7 +27,8 @@ static volatile int stop_flag;
 static volatile int report_flag;
 static volatile unsigned long long calls_a, calls_b, calls_c;
 
-/* Iterations of work in the leaf. `--fast` sets it to zero.
+/* Iterations of work in the leaf. `--fast` sets it to zero, and `--work N`
+ * to N, for a chosen call rate.
  *
  * Two workloads, for two questions. The default (~50 us per call) is a
  * realistic one: it answers "what does profiling cost a program that is doing
@@ -121,6 +122,8 @@ int main(int argc, char **argv) {
   for (i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--fast") == 0)
       work_iterations = 0;
+    else if (strcmp(argv[i], "--work") == 0 && i + 1 < argc)
+      work_iterations = atoi(argv[++i]);
   }
 
   signal(SIGINT, on_signal);

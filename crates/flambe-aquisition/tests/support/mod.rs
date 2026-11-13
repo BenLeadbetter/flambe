@@ -28,6 +28,12 @@ pub struct Target {
 impl Target {
     /// Compile and launch the target, or explain why we could not.
     pub fn launch() -> Result<Target, String> {
+        Target::launch_with(&[])
+    }
+
+    /// As [`Target::launch`], passing `args` to the target: `--fast`, or
+    /// `--work N` for N iterations of work per leaf call.
+    pub fn launch_with(args: &[&str]) -> Result<Target, String> {
         let dir = std::env::temp_dir().join(format!("flambe-m1-{}", std::process::id()));
         std::fs::create_dir_all(&dir).map_err(|e| format!("temp dir: {e}"))?;
         let source = dir.join("target.c");
@@ -48,6 +54,7 @@ impl Target {
         }
 
         let mut child = Command::new(&binary)
+            .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -77,6 +84,14 @@ impl Target {
             pid,
             _stdout: reader,
         })
+    }
+}
+
+impl Target {
+    /// Kill the target and wait until it is gone.
+    pub fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 

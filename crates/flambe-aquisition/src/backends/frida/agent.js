@@ -31,18 +31,25 @@
 
 const CLOCK_UPTIME_RAW = 8;
 
-// Instrumentation ring. 2^18 records x 24 bytes = 6 MiB. At the ~59k calls/s
-// per function that M0 says is the 1%-overhead budget, this holds about a
-// second of a dozen instrumented functions -- far more than the ~33 ms between
-// drains, so the buffer only wraps if the host has stalled.
-const IRING = 1 << 18;
-const IREC_SIZE = 24;
-
-// Thread-state ring. 2^14 records x 16 bytes = 256 KiB: at 1 kHz over a dozen
-// threads, over a second between drains. Fixed-size slots, so a wrap is an
-// integer comparison and is reported as dropped rather than hidden.
-const STATE_RING = 1 << 14;
-const STATE_REC_SIZE = 16;
+// The two rings -- instrumentation events and thread states -- are laid out by
+// the host (`shared/ring.rs` is the contract) in memory it shares with us, and
+// read by the host where they lie: no event crosses the RPC boundary. `setup`
+// is told where they are. Each is a 64-byte header, then fixed 24-byte records:
+//
+//   header  0 magic u32   4 version u32   8 capacity u32   12 record_size u32
+//          16 head u64 (atomic: slots ever reserved)
+//   record  0 tag u32   4 value u32   8 thread u32   12 seq u32   16 ts u64
+//
+// A writer reserves slot n by bumping `head`, fills the record in, and only
+// then stores seq = n + 1. That last store is what tells the reader the
+// record is whole. Fixed-size slots, so a wrap is an integer comparison and is
+// reported as dropped rather than hidden.
+const RING_MAGIC = 0x42524c46;  // "FLRB", little-endian
+const RING_VERSION = 1;
+const HEADER_SIZE = 64;
+const HEAD_OFFSET = 16;
+const REC_SIZE = 24;
+const SEQ_OFFSET = 12;
 
 // Threads the poller must not report: its own, and Frida's. See denyList().
 const MAX_DENY = 64;
@@ -51,12 +58,17 @@ const probes = new Map();     // name/address key -> {listener, index}
 const probeNames = [];        // index -> label, for the host's records
 
 let cm = null;
+// 'shm' when the rings are in memory the host maps, 'rpc' when they are in
+// ours and `drain` carries them across.
+let transport = null;
 let irecords = null;
 let ihead = null;
+let icap = 0;
 let ireadCursor = 0;
 
 let precords = null;
 let phead = null;
+let pcap = 0;
 let preadCursor = 0;
 
 let denyList = null;
@@ -68,12 +80,13 @@ let intervalUs = null;
 let t0 = null;
 let natives = {};
 
-const SOURCE = `
+function cSource(icapacity, pcapacity) {
+  return `
 #include <gum/guminterceptor.h>
 
-#define ICAPACITY ${IRING}
+#define ICAPACITY ${icapacity}
 #define IMASK (ICAPACITY - 1)
-#define PCAPACITY ${STATE_RING}
+#define PCAPACITY ${pcapacity}
 #define PMASK (PCAPACITY - 1)
 #define MAX_DENY ${MAX_DENY}
 #define CLOCK_UPTIME_RAW ${CLOCK_UPTIME_RAW}
@@ -86,14 +99,16 @@ typedef struct {
   guint32 kind;      /* 0 = enter, 1 = leave */
   guint32 index;     /* which instrumented function */
   guint32 thread;    /* Mach thread port */
-  guint32 pad;
+  volatile gint seq; /* slot + 1 once the record is whole; see commit() */
   guint64 ts;        /* CLOCK_UPTIME_RAW nanoseconds */
 } IRec;
 
 typedef struct {
-  guint64 ts;
-  guint32 thread;
   guint32 state;     /* TH_STATE_*, or 0 when thread_info failed */
+  guint32 pad;
+  guint32 thread;
+  volatile gint seq;
+  guint64 ts;
 } PRec;
 
 typedef struct {
@@ -108,9 +123,9 @@ typedef struct {
 } BasicInfo;
 
 extern IRec irecords[];
-extern gint ihead;
+extern volatile gssize ihead;
 extern PRec precords[];
-extern gint phead;
+extern volatile gssize phead;
 extern guint32 deny_list[];
 extern gint deny_count;
 extern gint poller_stop;
@@ -148,17 +163,51 @@ flag_set (volatile gint * p, gint value)
   *p = value;
 }
 
+/* ------------------------------------------------------------------- rings */
+
+/*
+ * Reserve the next slot of a ring. glib's atomic add is a full barrier, which
+ * the reader relies on: a slot is never overwritten before the reservation
+ * that overwrites it is visible.
+ *
+ * NOTE: the parentheses call glib's function rather than a macro of the same
+ * name, which would expand to compiler builtins that tcc does not have.
+ */
+static gssize
+reserve (volatile gssize * head)
+{
+  return (gssize) (g_atomic_pointer_add) (head, 1);
+}
+
+/*
+ * Mark a filled-in record whole: seq = slot + 1, with a barrier before it so
+ * every field is visible before the reader sees seq move.
+ *
+ * NOTE: a release store is all this needs, but the CModule headers have no
+ * atomic store tcc can compile and glib's g_atomic_int_set is not exported to
+ * CModules. An atomic add is both available and a full barrier, and only this
+ * writer touches the slot until it is reused a lap later, so adding the
+ * difference stores the value.
+ */
+static void
+commit (volatile gint * seq, gssize slot)
+{
+  gint now = *seq;
+  g_atomic_int_add (seq, (gint) ((guint32) (slot + 1) - (guint32) now));
+}
+
 /* ------------------------------------------------------------------ probes */
 
 static void
 push_event (guint32 kind, GumInvocationContext * ic)
 {
-  gint slot = g_atomic_int_add (&ihead, 1);
+  gssize slot = reserve (&ihead);
   IRec * r = &irecords[slot & IMASK];
   r->kind = kind;
   r->index = GPOINTER_TO_UINT (gum_invocation_context_get_listener_function_data (ic));
   r->thread = gum_invocation_context_get_thread_id (ic);
   r->ts = clock_gettime_nsec_np (CLOCK_UPTIME_RAW);
+  commit (&r->seq, slot);
 }
 
 void onEnter (GumInvocationContext * ic) { push_event (0, ic); }
@@ -194,17 +243,18 @@ poll_thread (guint thread, guint64 ts)
 {
   BasicInfo info;
   guint info_count = THREAD_BASIC_INFO_COUNT;
-  gint slot;
+  gssize slot;
   PRec * r;
 
   if (thread_info (thread, THREAD_BASIC_INFO, &info, &info_count) != 0)
     info.run_state = 0;
 
-  slot = g_atomic_int_add (&phead, 1);
+  slot = reserve (&phead);
   r = &precords[slot & PMASK];
   r->ts = ts;
   r->thread = thread;
   r->state = (guint32) info.run_state;
+  commit (&r->seq, slot);
 }
 
 static gpointer
@@ -274,6 +324,7 @@ flambe_stop_poller (void)
   flag_set (&poller_stop, 1);
 }
 `;
+}
 
 function findGlobalExport(name) {
   if (typeof Module.getGlobalExportByName === 'function') {
@@ -332,9 +383,9 @@ function moduleList() {
  * `Process.enumerateThreads()` reports the target's threads and hides Frida's
  * own; `task_threads()` in the C poller sees everything. The difference is
  * exactly Frida's thread pool, so the deny-list is that difference, recomputed
- * whenever the host drains. Recomputing matters: if Frida grows its pool
- * mid-session, those threads would otherwise start appearing in the profile as
- * threads of the program under test.
+ * whenever the host drains over RPC or asks (`refreshDeny`). Recomputing
+ * matters: if Frida grows its pool mid-session, those threads would otherwise
+ * start appearing in the profile as threads of the program under test.
  */
 function refreshDenyList() {
   if (denyList === null) return 0;
@@ -361,114 +412,233 @@ function refreshDenyList() {
   return n;
 }
 
-function drainInstrumentation(limit) {
-  const written = ihead.readS32() >>> 0;
+/*
+ * The RPC drain, for when the rings are not shared (see `transport`): read
+ * one ring from `cursor`, stopping at a record not yet whole. `push` appends
+ * one record to the reply. A torn read of a lapped slot is possible here and
+ * not detected, as it was before shared memory; the host's reader in
+ * `shared/ring.rs` is the one that guards against it.
+ */
+function drainRing(records, head, capacity, cursor, limit, push) {
+  const written = head.readU64().toNumber();
   let dropped = 0;
-  if (written - ireadCursor > IRING) {
-    dropped = written - ireadCursor - IRING;
-    ireadCursor = written - IRING;
+  if (written - cursor > capacity) {
+    dropped = written - cursor - capacity;
+    cursor = written - capacity;
   }
-  const end = Math.min(written, ireadCursor + limit);
+  const end = Math.min(written, cursor + limit);
+  let i = cursor;
+  for (; i < end; i++) {
+    const rec = records.add((i & (capacity - 1)) * REC_SIZE);
+    if (rec.add(SEQ_OFFSET).readU32() !== ((i + 1) >>> 0)) break;
+    push(rec);
+  }
+  return { cursor: i, dropped: dropped, pending: written - i };
+}
+
+function drainInstrumentation(limit) {
   const quads = [];
-  for (let i = ireadCursor; i < end; i++) {
-    const rec = irecords.add((i & (IRING - 1)) * IREC_SIZE);
+  const r = drainRing(irecords, ihead, icap, ireadCursor, limit, function (rec) {
     quads.push(rec.readU32(),
                rec.add(4).readU32(),
                rec.add(8).readU32(),
                rec.add(16).readU64().sub(t0).toNumber());
-  }
-  ireadCursor = end;
-  return { quads: quads, dropped: dropped, pending: written - end };
+  });
+  ireadCursor = r.cursor;
+  return { quads: quads, dropped: r.dropped, pending: r.pending };
 }
 
 function drainStates(limit) {
-  const written = phead.readS32() >>> 0;
-  let dropped = 0;
-  if (written - preadCursor > STATE_RING) {
-    dropped = written - preadCursor - STATE_RING;
-    preadCursor = written - STATE_RING;
-  }
-  const end = Math.min(written, preadCursor + limit);
   // Flat triples: [tsDelta, thread, state]. One array rather than an array of
   // objects -- the RPC boundary is JSON, and objects would multiply its cost
   // by the number of records.
   const flat = [];
-  for (let i = preadCursor; i < end; i++) {
-    const rec = precords.add((i & (STATE_RING - 1)) * STATE_REC_SIZE);
-    flat.push(rec.readU64().sub(t0).toNumber(),
+  const r = drainRing(precords, phead, pcap, preadCursor, limit, function (rec) {
+    flat.push(rec.add(16).readU64().sub(t0).toNumber(),
               rec.add(8).readU32(),
-              rec.add(12).readU32());
+              rec.readU32());
+  });
+  preadCursor = r.cursor;
+  return { flat: flat, dropped: r.dropped, pending: r.pending };
+}
+
+/*
+ * Map the region the host created, by name. The one part of the agent that is
+ * per platform.
+ */
+function openRegion(name, size) {
+  switch (Process.platform) {
+    case 'darwin':
+    case 'linux': {
+      // NOTE: shm_open is variadic on macOS, but its mode argument is only
+      // read with O_CREAT. Opening an existing object passes none, so the
+      // variadic calling convention never comes into it.
+      const O_RDWR = 2;
+      const MAP_SHARED = 1;
+      const shmOpen = new SystemFunction(findGlobalExport('shm_open'), 'int', ['pointer', 'int']);
+      const close = new NativeFunction(findGlobalExport('close'), 'int', ['int']);
+
+      const fd = shmOpen(Memory.allocUtf8String(name), O_RDWR);
+      if (fd.value < 0) throw new Error('shm_open ' + name + ': errno ' + fd.errno);
+      try {
+        return mapPages(size, MAP_SHARED, fd.value);
+      } finally {
+        close(fd.value);
+      }
+    }
+    // TODO: Windows would open the host's mapping with OpenFileMappingW and
+    // map it with MapViewOfFile; see `shared/mod.rs`.
+    default:
+      throw new Error('no shared memory on ' + Process.platform);
   }
-  preadCursor = end;
-  return { flat: flat, dropped: dropped, pending: written - end };
+}
+
+/*
+ * mmap `size` bytes, zero-filled. With no fd, memory of our own: the rings'
+ * home when they are not shared.
+ */
+function mapPages(size, flags, fd) {
+  const PROT_READ_WRITE = 3;
+  const mmap = new SystemFunction(findGlobalExport('mmap'), 'pointer',
+                                  ['pointer', 'size_t', 'int', 'int', 'int', 'int64']);
+  const base = mmap(NULL, size, PROT_READ_WRITE, flags, fd, 0);
+  if (base.value.equals(ptr(-1))) throw new Error('mmap: errno ' + base.errno);
+  return base.value;
+}
+
+function writeHeader(header, capacity) {
+  header.writeU32(RING_MAGIC);
+  header.add(4).writeU32(RING_VERSION);
+  header.add(8).writeU32(capacity);
+  header.add(12).writeU32(REC_SIZE);
+  header.add(HEAD_OFFSET).writeU64(0);
+}
+
+function checkHeader(header, capacity) {
+  const found = [header.readU32(), header.add(4).readU32(),
+                 header.add(8).readU32(), header.add(12).readU32()];
+  const wanted = [RING_MAGIC, RING_VERSION, capacity, REC_SIZE];
+  if (found.join() !== wanted.join()) {
+    throw new Error('ring header ' + found.join() + ', expected ' + wanted.join());
+  }
+}
+
+function setup(layout) {
+  const iring = layout.rings[0];
+  const pring = layout.rings[1];
+  let base = null;
+  let fallback = null;
+  if (layout.name !== null) {
+    try {
+      base = openRegion(layout.name, layout.size);
+      checkHeader(base.add(iring.offset), iring.capacity);
+      checkHeader(base.add(pring.offset), pring.capacity);
+      transport = 'shm';
+    } catch (e) {
+      // NOTE: a mapping that failed its header check is left mapped; it is
+      // the host's memory, and a host that wrote a bad header has a bug.
+      base = null;
+      fallback = e.message;
+    }
+  } else {
+    fallback = 'the host shared no memory';
+  }
+  if (base === null) {
+    // NOTE: fresh pages are zero, so every seq starts at 0 and no slot reads
+    // as whole before it is written.
+    const MAP_PRIVATE_ANON = Process.platform === 'darwin' ? 0x1002 : 0x22;
+    base = mapPages(layout.size, MAP_PRIVATE_ANON, -1);
+    writeHeader(base.add(iring.offset), iring.capacity);
+    writeHeader(base.add(pring.offset), pring.capacity);
+    transport = 'rpc';
+  }
+  // NOTE: a shared region is never unmapped. Unmapping it under a probe
+  // still in flight would crash the target, and it is gone when the target
+  // exits.
+  ihead = base.add(iring.offset + HEAD_OFFSET);
+  irecords = base.add(iring.offset + HEADER_SIZE);
+  icap = iring.capacity;
+  phead = base.add(pring.offset + HEAD_OFFSET);
+  precords = base.add(pring.offset + HEADER_SIZE);
+  pcap = pring.capacity;
+
+  denyList = Memory.alloc(MAX_DENY * 4);
+  denyCount = Memory.alloc(4);
+  denyCount.writeS32(0);
+  pollerStop = Memory.alloc(4);
+  pollerStop.writeS32(0);
+  pollerRunning = Memory.alloc(4);
+  pollerRunning.writeS32(0);
+  intervalUs = Memory.alloc(4);
+  intervalUs.writeS32(1000);
+
+  // tcc resolves gum's symbols on its own but not libSystem's, so every
+  // native entry point the probe and the poller use is handed to it here.
+  const symbols = {
+    irecords: irecords, ihead: ihead,
+    precords: precords, phead: phead,
+    deny_list: denyList, deny_count: denyCount,
+    poller_stop: pollerStop, poller_running: pollerRunning,
+    interval_us: intervalUs,
+  };
+  const missing = [];
+  for (const name of NATIVE_SYMBOLS) {
+    try {
+      symbols[name] = findGlobalExport(name);
+    } catch (e) {
+      missing.push(name);
+    }
+  }
+  if (missing.length > 0) {
+    throw new Error('missing native symbols: ' + missing.join(', '));
+  }
+
+  natives = {
+    mach_task_self: new NativeFunction(symbols.mach_task_self, 'uint', []),
+    task_threads: new NativeFunction(symbols.task_threads, 'int', ['uint', 'pointer', 'pointer']),
+    mach_port_deallocate: new NativeFunction(symbols.mach_port_deallocate, 'int', ['uint', 'uint']),
+    vm_deallocate: new NativeFunction(symbols.vm_deallocate, 'int', ['uint', 'pointer', 'ulong']),
+    clock: new NativeFunction(symbols.clock_gettime_nsec_np, 'uint64', ['int']),
+  };
+
+  cm = new CModule(cSource(icap, pcap), symbols);
+  t0 = natives.clock(CLOCK_UPTIME_RAW);
+
+  const main = Process.mainModule;
+  return {
+    engine: 'cmodule',
+    // The host adds this to every delta it reads back, which is how agent
+    // timestamps and host timestamps end up on one clock.
+    t0: t0.toString(),
+    clock: 'CLOCK_UPTIME_RAW',
+    arch: Process.arch,
+    pointerSize: Process.pointerSize,
+    fridaVersion: Frida.version,
+    transport: transport,
+    fallback: fallback,
+    mainModule: main === null ? null
+      : { name: main.name, path: main.path || null,
+          base: main.base.toString(), size: main.size },
+  };
 }
 
 rpc.exports = {
-  setup: function () {
-    irecords = Memory.alloc(IRING * IREC_SIZE);
-    ihead = Memory.alloc(4);
-    ihead.writeU32(0);
-    precords = Memory.alloc(STATE_RING * STATE_REC_SIZE);
-    phead = Memory.alloc(4);
-    phead.writeU32(0);
-    denyList = Memory.alloc(MAX_DENY * 4);
-    denyCount = Memory.alloc(4);
-    denyCount.writeS32(0);
-    pollerStop = Memory.alloc(4);
-    pollerStop.writeS32(0);
-    pollerRunning = Memory.alloc(4);
-    pollerRunning.writeS32(0);
-    intervalUs = Memory.alloc(4);
-    intervalUs.writeS32(1000);
-
-    // tcc resolves gum's symbols on its own but not libSystem's, so every
-    // native entry point the probe and the poller use is handed to it here.
-    const symbols = {
-      irecords: irecords, ihead: ihead,
-      precords: precords, phead: phead,
-      deny_list: denyList, deny_count: denyCount,
-      poller_stop: pollerStop, poller_running: pollerRunning,
-      interval_us: intervalUs,
-    };
-    const missing = [];
-    for (const name of NATIVE_SYMBOLS) {
-      try {
-        symbols[name] = findGlobalExport(name);
-      } catch (e) {
-        missing.push(name);
-      }
+  /*
+   * `layout` is where the host put the rings: {name, size, rings: [{offset,
+   * capacity}, {offset, capacity}]}, instrumentation then thread states. With
+   * a name, the rings are in shared memory the host already initialised; with
+   * none, or if the region cannot be opened, they are laid out the same way in
+   * memory of our own and `drain` carries them across.
+   */
+  setup: function (layout) {
+    // NOTE: an exception thrown out of an RPC export never reaches the host:
+    // frida 0.17.2's binding cannot parse the error reply, and the call waits
+    // for ever. So setup, which does the most that can fail, says so instead.
+    try {
+      return setup(layout);
+    } catch (e) {
+      return { error: e.stack || String(e) };
     }
-    if (missing.length > 0) {
-      throw new Error('missing native symbols: ' + missing.join(', '));
-    }
-
-    natives = {
-      mach_task_self: new NativeFunction(symbols.mach_task_self, 'uint', []),
-      task_threads: new NativeFunction(symbols.task_threads, 'int', ['uint', 'pointer', 'pointer']),
-      mach_port_deallocate: new NativeFunction(symbols.mach_port_deallocate, 'int', ['uint', 'uint']),
-      vm_deallocate: new NativeFunction(symbols.vm_deallocate, 'int', ['uint', 'pointer', 'ulong']),
-      clock: new NativeFunction(symbols.clock_gettime_nsec_np, 'uint64', ['int']),
-    };
-
-    cm = new CModule(SOURCE, symbols);
-    t0 = natives.clock(CLOCK_UPTIME_RAW);
-
-    const main = Process.mainModule;
-    return {
-      engine: 'cmodule',
-      // The host adds this to every delta it reads back, which is how agent
-      // timestamps and host timestamps end up on one clock.
-      t0: t0.toString(),
-      clock: 'CLOCK_UPTIME_RAW',
-      arch: Process.arch,
-      pointerSize: Process.pointerSize,
-      fridaVersion: Frida.version,
-      instrumentationCapacity: IRING,
-      stateCapacity: STATE_RING,
-      mainModule: main === null ? null
-        : { name: main.name, path: main.path || null,
-            base: main.base.toString(), size: main.size },
-    };
   },
 
   modules: function () {
@@ -602,7 +772,15 @@ rpc.exports = {
   },
 
   /*
-   * The pull half of "pull, don't push". `limit` bounds one drain so that a
+   * With shared rings the host drains without calling us, so it calls this
+   * now and then instead.
+   */
+  refreshDeny: function () {
+    return { denied: refreshDenyList() };
+  },
+
+  /*
+   * The pull half of "pull, don't push", when the rings are not shared. `limit` bounds one drain so that a
    * target producing events faster than we can carry them across the RPC
    * boundary makes the host fall behind measurably -- as `pending` -- rather
    * than blocking it indefinitely.
@@ -625,8 +803,9 @@ rpc.exports = {
 
   stats: function () {
     return {
-      instrumentationWritten: ihead === null ? 0 : ihead.readS32() >>> 0,
-      statesWritten: phead === null ? 0 : phead.readS32() >>> 0,
+      transport: transport,
+      instrumentationWritten: ihead === null ? 0 : ihead.readU64().toNumber(),
+      statesWritten: phead === null ? 0 : phead.readU64().toNumber(),
       polling: pollerRunning !== null && pollerRunning.readS32() !== 0,
       probes: probeNames.length,
       denied: denyCount === null ? 0 : denyCount.readS32(),

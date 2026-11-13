@@ -14,14 +14,21 @@
 //! so the thread lanes have a waiting state to show. It is off by default to
 //! keep the poll-rate check at two threads.
 //!
+//! `--work <N>` sets the iterations of work in the leaf (default 20,000). Fewer
+//! means more calls a second: the way to push Flambé's event rate up.
+//!
 //! An example may print; the no-stdout rule exists because the TUI owns the
 //! terminal, and this is not the TUI.
 
 use std::hint::black_box;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Iterations of work in the leaf: about 100 µs per call in a debug build, so
-/// an instrumented call has a duration worth drawing.
+/// Iterations of work in the leaf, unless `--work` says otherwise: about
+/// 100 µs per call in a debug build, so an instrumented call has a duration
+/// worth drawing.
 const WORK: u64 = 20_000;
+
+static WORK_ITERATIONS: AtomicU64 = AtomicU64::new(WORK);
 
 // NOTE: `no_mangle` and `extern "C"` keep the symbol names plain, so they can
 // be instrumented by name, as in the C target. `inline(never)` keeps each one a
@@ -32,9 +39,10 @@ pub extern "C" fn flambe_probe_c() {
     // NOTE: a `while`, not `for i in 0..WORK`: unoptimised, a range iterator is
     // several calls deep, and the work would happen in `Range::next` instead of
     // in this frame.
+    let work = WORK_ITERATIONS.load(Ordering::Relaxed);
     let mut sink = 0u64;
     let mut i = 0;
-    while i < WORK {
+    while i < work {
         sink = sink.wrapping_add(i);
         i += 1;
     }
@@ -71,6 +79,15 @@ fn sleeper() -> ! {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(n) = args
+        .iter()
+        .position(|a| a == "--work")
+        .and_then(|i| args.get(i + 1))
+    {
+        WORK_ITERATIONS.store(n.parse().expect("--work takes a number"), Ordering::Relaxed);
+    }
+
     println!("pid={}", std::process::id());
     println!(
         "attach with: cargo run -p flambe -- attach {}",

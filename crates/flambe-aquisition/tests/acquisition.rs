@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
+use flambe_aquisition::frida::{FridaBackend, Transport};
 use flambe_aquisition::{
     Capture, EventKind, FunctionSpec, ProbeId, Session, Window, capture::function_stats,
     read_functions,
@@ -366,4 +367,94 @@ fn a_symbol_the_target_does_not_have_is_an_error_not_a_silent_no_op() {
         "{err}"
     );
     assert!(session.instrumented().is_empty());
+}
+
+/// Attach over `transport` and instrument a, b and c.
+fn attach_and_instrument_all(target: &Target, transport: Transport) -> Session {
+    let backend = FridaBackend::attach_with(target.pid, transport).expect("attach");
+    assert_eq!(backend.transport(), transport, "the transport asked for");
+    let mut session = Session::with_backend(target.pid, Box::new(backend)).expect("session");
+    for name in ["flambe_probe_a", "flambe_probe_b", "flambe_probe_c"] {
+        session
+            .instrument(&FunctionSpec::Name(name.into()))
+            .unwrap_or_else(|e| panic!("instrumenting {name}: {e}"));
+    }
+    session
+}
+
+/// The JSON drain topped out at ~230k events/s (PLAN.md §9 Q12). This target
+/// produces several times that, and the shared rings must carry all of it.
+#[test]
+fn shared_rings_carry_a_busy_target_without_dropping_anything() {
+    let _guard = serialised();
+    let target = skip_if_unbuildable!(Target::launch_with(&["--work", "6000"]));
+    let mut session = attach_and_instrument_all(&target, Transport::SharedMemory);
+
+    let capture = record(&mut session, Duration::from_secs(2));
+    let counts = session.counters().events;
+    let seconds = capture.duration() as f64 / 1e9;
+    let rate = (counts.function_enters + counts.function_exits) as f64 / seconds;
+    eprintln!(
+        "{} enters, {} exits, {} dropped in {seconds:.2} s: {rate:.0} events/s",
+        counts.function_enters,
+        counts.function_exits,
+        capture.dropped()
+    );
+
+    assert!(
+        rate > 3.0 * 230_000.0,
+        "the target should outrun the old JSON drain several times over, but \
+         only {rate:.0} events/s were recorded"
+    );
+    assert_eq!(capture.dropped(), 0, "nothing may be dropped");
+    // Calls cut by the capture's edges are the only unmatched ones: one per
+    // function per thread at each end.
+    let unmatched = counts.function_enters.abs_diff(counts.function_exits);
+    assert!(unmatched <= 12, "{unmatched} unmatched enters and exits");
+}
+
+#[test]
+fn without_shared_memory_events_still_arrive_over_rpc() {
+    let _guard = serialised();
+    let target = skip_if_unbuildable!(Target::launch());
+    let mut session = attach_and_instrument_all(&target, Transport::Rpc);
+
+    let capture = record(&mut session, Duration::from_millis(400));
+    assert_eq!(
+        names_of(&capture, is_instrumentation).len(),
+        3,
+        "all three functions arrive over RPC"
+    );
+}
+
+/// The host's mapping outlives the target, so a capture whose target died
+/// keeps what was still in the rings, not only what was drained before.
+#[test]
+fn a_target_that_dies_leaves_its_last_events_readable() {
+    let _guard = serialised();
+    let mut target = skip_if_unbuildable!(Target::launch());
+    let mut session = attach_and_instrument_all(&target, Transport::SharedMemory);
+
+    session.start_capture().expect("start capture");
+    for _ in 0..3 {
+        std::thread::sleep(Duration::from_millis(33));
+        session.poll().expect("poll");
+    }
+    let drained = session.counters().events.function_enters;
+
+    // Events keep landing in the rings with nobody draining them, then the
+    // target goes.
+    std::thread::sleep(Duration::from_millis(200));
+    target.kill();
+
+    let capture = session.freeze_drained();
+    let enters = capture
+        .events()
+        .filter(|e| matches!(e.kind, EventKind::FunctionEnter(_)))
+        .count() as u64;
+    assert!(
+        enters > drained * 2,
+        "the last read should add the ~200 ms nobody drained: {drained} \
+         enters drained before, {enters} after"
+    );
 }

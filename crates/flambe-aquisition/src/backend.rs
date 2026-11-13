@@ -272,6 +272,17 @@ pub trait Backend: Send {
     /// drain loop, never by the reducer.
     fn events(&mut self, sink: &mut dyn EventSink) -> Result<DrainReport>;
 
+    /// Drain what can still be read once the target has gone, without asking
+    /// it for anything.
+    ///
+    /// A backend whose events reach the host only by asking the target has
+    /// nothing to give, which is the default. One that shares memory with the
+    /// target can still read it: the mapping outlives the process.
+    fn final_events(&mut self, sink: &mut dyn EventSink) -> DrainReport {
+        let _ = sink;
+        DrainReport::default()
+    }
+
     /// The target's loaded modules. May change as the target `dlopen`s.
     fn modules(&mut self) -> Result<ModuleMap>;
 

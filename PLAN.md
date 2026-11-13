@@ -506,6 +506,10 @@ spending months on a TUI.
 > The measured ceiling is not the probe: it is the **drain**, at ~233k events/s, because
 > events cross the RPC boundary as JSON. That is about two instrumented functions at M0's
 > 1%-overhead budget, and it is the first thing M4 will hit.
+>
+> **2026-11-13:** lifted. The rings are now in memory shared with the host, so no event
+> crosses RPC; release builds carry several million events/s with nothing dropped
+> (`docs/spike-shared-memory.md`, and §9 Q12).
 
 Constraints inherited from M0 — see
 [docs/spike-instrumentation.md](docs/spike-instrumentation.md) for the evidence:
@@ -951,9 +955,13 @@ New questions raised by M1:
     binary message path is the unsound one. Measured throughput is ~230k events/s, which
     is roughly four instrumented functions at M0's 1%-overhead budget. Beyond that the
     host falls behind and the agent's ring drops events — reported, but still lost. Fix
-    is a shared-memory or binary drain; blocked on the crate. (**open** — M4. Now that
-    every view is built from instrumented calls, this is the ceiling on the whole
-    product, and stacks at probe entry would add to it.)
+    is a shared-memory or binary drain; blocked on the crate. (**Answered 2026-11-13** by
+    a shared-memory drain, which needs nothing from the crate: the host creates a POSIX
+    shared-memory region, the agent writes its rings into it, and the host reads them
+    where they lie. In release, 2.95M events/s with nothing dropped where the JSON drain
+    carried 233k, and 14.1M kept of 15M at the test target's maximum. The limit is now
+    ring size against the drain interval, i.e. memory in the target. See
+    `docs/spike-shared-memory.md`.)
 
 New questions raised by launch mode:
 

@@ -21,6 +21,9 @@ memmap2 = { workspace = true }
 rustc-demangle = { workspace = true }
 cpp_demangle = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 frida = { workspace = true }
 

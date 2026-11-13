@@ -308,15 +308,21 @@ impl Session {
     /// can be deferred out of the per-event path happens here instead: the
     /// batched round trip that names frames the host could not.
     pub fn poll(&mut self) -> Result<Arc<Capture>> {
-        let report = self.drain()?;
-        if report.dropped > 0 {
-            self.recorder.record_dropped(report.dropped);
-        }
+        self.drain()?;
         self.name_pending_frames();
         Ok(self.recorder.snapshot())
     }
 
     fn drain(&mut self) -> Result<DrainReport> {
+        self.ingest(|backend, sink| backend.events(sink))
+    }
+
+    /// Feed what `read` takes from the backend into the recorder, and count
+    /// what it says was dropped.
+    fn ingest(
+        &mut self,
+        read: impl FnOnce(&mut dyn Backend, &mut dyn EventSink) -> Result<DrainReport>,
+    ) -> Result<DrainReport> {
         let mut ingest = Ingest {
             recorder: &mut self.recorder,
             symbols: &mut self.symbols,
@@ -330,7 +336,11 @@ impl Session {
             stats: &mut self.stats,
             previous_frame_instrumented: false,
         };
-        self.backend.events(&mut ingest)
+        let report = read(self.backend.as_mut(), &mut ingest)?;
+        if report.dropped > 0 {
+            self.recorder.record_dropped(report.dropped);
+        }
+        Ok(report)
     }
 
     /// Ask the target to name the addresses we had no file to read.
@@ -372,10 +382,7 @@ impl Session {
     /// Stop recording and publish the final capture.
     pub fn freeze(&mut self) -> Result<Arc<Capture>> {
         self.backend.stop()?;
-        let report = self.drain()?;
-        if report.dropped > 0 {
-            self.recorder.record_dropped(report.dropped);
-        }
+        self.drain()?;
         self.name_pending_frames();
         Ok(self.finish())
     }
@@ -386,12 +393,26 @@ impl Session {
     /// For when the target is gone (see [`AcquisitionError::ends_session`]):
     /// every event already drained is as good as it was, so the capture keeps
     /// them rather than being thrown away with the session.
+    ///
+    /// A backend that can still read what the target left behind (see
+    /// [`Backend::final_events`]) gets one last read first.
     pub fn freeze_drained(&mut self) -> Arc<Capture> {
-        warn!(
-            pid = self.pid,
-            capture = %self.recorder.id(),
-            "freezing without a final drain; events after the last poll are lost"
-        );
+        let report = self.ingest(|backend, sink| Ok(backend.final_events(sink)));
+        let read = report.map(|r| r.events).unwrap_or(0);
+        if read > 0 {
+            info!(
+                pid = self.pid,
+                capture = %self.recorder.id(),
+                events = read,
+                "read what the target left behind"
+            );
+        } else {
+            warn!(
+                pid = self.pid,
+                capture = %self.recorder.id(),
+                "freezing without a final drain; events after the last poll are lost"
+            );
+        }
         self.finish()
     }
 

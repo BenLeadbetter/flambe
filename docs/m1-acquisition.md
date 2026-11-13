@@ -317,6 +317,10 @@ flat arrays of numbers, encoded by the agent inside the target and parsed by
 M0 found unsound. The fix is a shared-memory or binary drain, which is why
 PLAN.md §9 Q12 exists.
 
+> **2026-11-13:** fixed by a shared-memory drain. On the same measurement a drain now
+> takes 0.3 ms rather than 152 ms; see `docs/spike-shared-memory.md`. The JSON drain
+> remains as the fallback when the agent cannot map the shared region.
+
 ### Symbolication
 
 From the same capture:
@@ -452,4 +456,5 @@ plausible number when it does not know.
   trait for a backend is not the same as having one.
 - **The JSON drain ceiling.** Events cross the RPC boundary as JSON numbers,
   because `frida`'s binary path is the unsound one. See the drain figures above
-  for where that starts to bind.
+  for where that starts to bind. (**2026-11-13:** replaced by a shared-memory
+  drain; see `docs/spike-shared-memory.md`.)

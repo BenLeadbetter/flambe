@@ -91,6 +91,7 @@ pub mod gecko;
 pub mod intern;
 pub mod lanes;
 pub mod session;
+mod shared;
 pub mod symbols;
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -124,5 +125,7 @@ pub use window::Window;
 /// to be able to forget which backend it has.
 #[cfg(target_os = "macos")]
 pub mod frida {
-    pub use crate::backends::frida::{DEFAULT_POLL_INTERVAL, FridaBackend, helper_process_count};
+    pub use crate::backends::frida::{
+        DEFAULT_POLL_INTERVAL, FridaBackend, Transport, helper_process_count,
+    };
 }

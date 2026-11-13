@@ -54,6 +54,19 @@ Use the Gecko profile format for interchange, and Frida or DTrace for
 instrumentation. Writing a sampler or a profile format from scratch needs a
 justification in PLAN.md, not just a preference.
 
+## Events travel by shared memory; RPC is for control
+
+The agent's rings live in a region the host creates and maps (`src/shared/`), and the
+host reads them where they lie. Never send event data back over Frida RPC: as JSON it
+capped Flambé at ~230k events/s (`docs/spike-shared-memory.md`). The `drain` RPC is
+only the fallback for when the agent cannot map the region.
+
+The record layout and commit protocol are defined once, in `src/shared/ring.rs`, and the
+C writer in `backends/frida/agent.js` must match it. Change both together and bump
+`ring::VERSION`. The per-platform part is only creating and mapping a named region
+(`shared/posix.rs`; Windows would be a named file mapping), so keep everything else
+platform-neutral.
+
 ## Platform reality
 
 macOS on Apple Silicon is the only supported target. Every instrumentation approach
