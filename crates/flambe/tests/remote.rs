@@ -236,7 +236,9 @@ async fn the_lanes_show_a_sleeping_thread_and_select_whole_columns() {
     let marker = screen
         .text
         .lines()
-        .find(|l| l.contains('<'))
+        // NOTE: the ruler's row, not a browser row beside the lanes with a
+        // generic like `Vec<T>` in it.
+        .find(|l| l.trim_start().starts_with('<'))
         .unwrap_or_else(|| panic!("no selection marker:\n{}", screen.text));
     let (left, right) = (marker.find('<').unwrap(), marker.find('>').unwrap());
     // NOTE: byte offsets, which are columns here: the marker line is ASCII.

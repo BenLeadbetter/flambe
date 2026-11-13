@@ -7,6 +7,37 @@ M3 is built in four slices, newest first below:
 3. the thread-state poll, the UI component policy and the symbol browser;
 4. the flame graph of instrumented calls.
 
+# Slice 4 — the flame graph of instrumented calls
+
+Status: **in progress**. The flame graph does not exist yet; this is the ground it
+stands on.
+
+## 4a: one timeline
+
+The thread lanes and the flame graph share a horizontal time scale, so they are one
+component, `flambe_tui::timeline::Timeline`, built from three frameless modules:
+
+| Where                         | What                                                                                                                         | Tested by           |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| `flambe-tui::timeline`        | the geometry (a fixed 17-column gutter, then the track), the keys, and the overlay pass that paints the cursor and selection | `tests/timeline.rs` |
+| `flambe-tui::timeline::lanes` | one row per thread, run state across the track                                                                               | `tests/timeline.rs` |
+| `flambe-tui::timeline::flame` | the flame graph's slot: counts of the instrumented set and its calls                                                         | `tests/timeline.rs` |
+| `flambe-tui::timeline::axis`  | the ruler (`^` or `<-->`), the info line, the border against the footer                                                      | `tests/timeline.rs` |
+
+The symbol browser moved to a full-height column on the right, out of the way of the
+time axis.
+
+- **One geometry, one overlay.** The component works the track out once and hands it
+  to every module, then paints the cursor (reversed) and the selection (shaded) over
+  the lanes and the flame graph in one pass. Only the style changes, so what is under
+  the cursor shows through. The cursor reads as one vertical line, pointed at by the
+  axis's `^` below.
+- **A fixed gutter.** Not the longest label's width: a thread with a long name
+  appearing mid-recording would otherwise shift the time axis.
+- **No shared scale object.** The range is model state; the width is layout the
+  component derives. Zoom and scroll state will be model state too, read through the
+  component's `Reader` (PLAN.md, M3, time zoom).
+
 # Slice 3 — the thread-state poll, UI components and the symbol browser
 
 Status: **done** (2026-11-13). Three commits: 3a the poll, 3b the component policy,
@@ -89,7 +120,7 @@ or removes the selected function on the live target.
 | `Session::main_module`              | the executable, as the backend reports it                                             | `tests/acquisition.rs` (live)                                      |
 | `flambe-app`                        | `Functions`, `Browser`, the instrumented set; their intents, reducer arms and effects | `tests/reducer.rs`, `tests/store.rs`, `browser::visible`'s doctest |
 | `flambe-tui::browser`               | the browser component, with its two-stage zoom                                        | `tests/browser.rs`                                                 |
-| `flambe-tui::calls`                 | the flame graph's slot until slice 4: counts of the instrumented set and its calls    | `tests/calls.rs`                                                   |
+| `flambe-tui::timeline::flame`       | the flame graph's slot until slice 4: counts of the instrumented set and its calls    | `tests/timeline.rs`                                                |
 | `remote.rs`                         | filter, instrument, record, uninstrument, record, against the demo target             | `a_function_chosen_in_the_browser_is_traced_until_it_is_taken_out` |
 
 **Design decisions worth carrying forward:**
@@ -158,7 +189,7 @@ intents work there (see [remote-control.md](remote-control.md)).
 | -------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------- |
 | `flambe_aquisition::lanes` | `TimeScale` (time ↔ columns) and `Lanes::build`, the per-thread run-state grid | `tests/projections.rs`, the module's unit tests |
 | `flambe-app`               | `Model::cursor`/`anchor`, `Action::MoveCursor`/`ClearSelection`                | `tests/reducer.rs`                              |
-| `flambe-tui::lanes`        | the lanes view, the ruler, the info line                                       | `tests/lanes.rs`                                |
+| `flambe-tui::timeline`     | the lanes, the ruler and the info line, now one `Timeline` component           | `tests/timeline.rs`                             |
 | `flambe-tui::keys`         | `←`/`→` (or `h`/`l`) move, with shift (or `H`/`L`) select, `esc` clears        | `tests/shell.rs`                                |
 | `demo-target --sleeper`    | a third thread, 200 ms working then 200 ms asleep                              | the live run                                    |
 
@@ -277,7 +308,7 @@ against the same `TimeScale` the reducer and the lanes use.
 **What remote control cannot see.**
 
 - **Colour.** The screen is text, so waiting and blocked (both `░`) look the same there.
-  `tests/lanes.rs` checks the colours.
+  `tests/timeline.rs` checks the colours.
 - **Real key delivery.** Whether the terminal delivers shift+arrows. `tests/shell.rs` covers
   the key map, but not the terminal itself.
 

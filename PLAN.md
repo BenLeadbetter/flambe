@@ -375,31 +375,24 @@ for the big polished visualisation. Instrumentation events likely ride as **mark
 ## 5. Interaction design
 
 ```
-┌─ Process: MyApp (48172) ─────────────────────────────────────┐
-│ Recording: OFF     1.24s capture     8 threads     10 cores  │
-├──────────────────────────────────────────────────────────────┤
-│ CPU / scheduling                                             │
-│  0  ███████████░░██████████████░░░░████████████              │
-│  1  ░░░████████████████░░░░███████████████████               │
-│  2  █████████████░░░░░░░░░░░██████████████████               │
-│                                                              │
-│ Threads                                                      │
-│  main       ███████████████████████████████████              │
-│  render     ░░█████████████████████████████████              │
-│  audio      ███████████████████████████████████              │
-│  worker-1   ░░░░░░████████████████████░░░░░░░                │
-│             <------ selected window ------>                  │
-├──────────────────────────────┬───────────────────────────────┤
-│ Flame graph (instrumented)   │ [Symbols]  Call stack         │
-│ renderFrame        82 ms     │ filter: update_               │
-│  updateScene  41ms ·····     │   I  function                 │
-│   updateNodes 35ms           │   X  updateScene              │
-│                              │   X  updateNodes              │
-│  · = time in code that is    │      updateLights             │
-│      not instrumented        │      update_bounds            │
-├──────────────────────────────┴───────────────────────────────┤
-│ [space] record  [tab] symbols/stack  [i] toggle instrumented │
-└──────────────────────────────────────────────────────────────┘
+┌─ Threads · capture 3, frozen ─────────────────────┬─ Symbols ─ Call stack ─────┐
+│  main          ███████████████▓███████████████    │ filter: update_            │
+│  render        ░░█████████████▓███████████████    │   I  function              │
+│  audio         ███████████████▓███████████████    │   X  updateScene           │
+│  worker-1      ░░░░░██████████▓█████░░░░░░░       │   X  updateNodes           │
+│                               ▓                   │      updateLights          │
+│ Flame graph (instrumented) · main                 │      update_bounds         │
+│               [renderFrame    ▓        ] [render  │                            │
+│               [updateScene  ]·▓  [upd]            │                            │
+│               [updateNodes ]  ▓                   │                            │
+│                               ^                   │                            │
+│ cursor at 0.412s   one column is 20 ms   [follow] │                            │
+├───────────────────────────────────────────────────┴────────────────────────────┤
+│ Process: MyApp (48172)   Recording: OFF   1.24s capture   8 threads            │
+│ [space] record  [tab] symbols/stack  [i] toggle instrumented  [+/-] zoom       │
+└────────────────────────────────────────────────────────────────────────────────┘
+  ▓ = the cursor, one line through the lanes and the flame chart
+  · = time in code that is not instrumented
 ```
 
 Principles:
@@ -420,7 +413,12 @@ Principles:
   the same instrumented set.
 - **Keyboard navigation is the methodology.** No export → open another app → find symbol
   → configure instrument → record. Seconds, not minutes.
-- **Zoom in both axes** — time and stack depth.
+- **One time axis.** The thread lanes sit directly over the flame graph, and a column
+  is the same span of time in both, so "this thread was blocked here" and "this call
+  was running here" line up by eye. The symbol browser and call stack run down the
+  right, out of the way of that axis.
+- **Zoom in both axes** — time and stack depth. Zooming time zooms the lanes and the
+  flame graph together, since they share the axis.
 - **Say "instrument", never "hook".** "Hook" implies we modify behaviour. User-facing
   vocabulary: `instrument`, `trace`, `probe`, `follow`, `watch`. The implementation may
   literally be a function hook; the UI does not say so.
@@ -593,6 +591,39 @@ Constraints inherited from M0 — see
   projection beside M2's sample-based `CallTree`. `calls.rs` already pairs entries
   with exits.
 
+  **It is a time-ordered flame chart, aligned with the lanes.** The x axis is time, not
+  share of total, so the same function called twice is drawn twice where it ran, and
+  identical stacks are not merged. That is what lets it sit under the thread lanes on
+  the same scale. What keeps the two aligned:
+
+  - **Same clock.** Both come from one capture, on one canonical clock
+    (`CLOCK_UPTIME_RAW`, `clock.rs`): the thread-state poll and the probes both run in
+    the agent. Nothing needs converting.
+  - **One component.** The lanes, the flame chart and the time axis are frameless
+    modules of one `Timeline` component (done, docs/m3-app.md 4a). It works out the
+    track once (a fixed-width label gutter, then the rest) and hands it to every module,
+    then paints the cursor and selection over all of them in one overlay pass. The
+    cursor is one vertical line through the lanes and the chart, and no module can
+    disagree about which column an instant is in. A fixed gutter, not the longest
+    label's width, so a thread appearing mid-recording cannot move the axis.
+  - **Same range, from the model.** The time range (and later the zoom and scroll
+    state) is model state read through the component's `Reader`; the width is layout.
+    No shared scale object: the reducer needs the range too, to turn `MoveCursor`'s
+    column into an instant.
+  - **Granular props.** The chart's projection is the expensive part. The component's
+    `zoom` selects its inputs cheaply (the capture `Arc`, the viewport, the focused
+    thread) and rebuilds the chart only when one changes, so a cursor move or a
+    browser keystroke costs no rebuild.
+  - **Sub-column calls.** At 100 columns over a 3 s capture a column is 30 ms, and most
+    calls are narrower. A column that holds calls must still show something at that
+    depth (a "several calls" glyph), or the chart claims nothing ran. Zoom is the way in.
+  - **Calls cut by the range** draw open-ended at the edge (open question 18).
+  - **Which thread.** A flame chart is one thread's calls; the lanes show every thread.
+    The chart follows a focused thread, chosen in the lanes (open question 19).
+
+  An aggregated flame graph, where width is the share of total time, cannot share the
+  axis. flamelens's proportional render belongs to that kind; if we want it, it is a
+  separate mode or the "top" table, not this pane.
   **Reference: [flamelens](https://github.com/YS-L/flamelens)** (MIT, v0.4.0 read
   2026-11-10). We do not depend on it: its library API runs its own terminal loop, it
   takes and returns collapsed-stack _text_ (so a selection cannot be mapped back to a
@@ -603,6 +634,32 @@ Constraints inherited from M0 — see
   zoom-in/zoom-out-to-where-you-were (`view.rs`), keeping the selection by path across a
   rebuilt graph (`state.rs`, `handle_flamegraph_replacement`), and its "top" table of
   functions by own and total time.
+
+- **Time zoom and scroll, shared by the lanes and the flame chart.** Today the lanes
+  stretch the whole capture across the screen, so a column's span of time changes as
+  the capture grows and whenever the terminal is resized. Instead:
+
+  - **A viewport in the model**: a start instant and a zoom, **nanoseconds per column**,
+    separate from the selection `Window` that projections and statistics use. Not a
+    from–to range: with a fixed time per column, a resize shows more or less time
+    rather than stretching what is there.
+  - **A default zoom** to begin each capture with, so the screen is a stable interval
+    of time from the start. While recording, the capture grows linearly across it.
+  - **Columns on a fixed grid.** Column boundaries fall on whole multiples of the zoom
+    from the capture's start, and scrolling moves by whole columns. Nothing is
+    re-bucketed by scrolling or by the capture growing, so the lanes do not flicker.
+  - **Zoom in steps** (1, 2, 5, 10, 20 ms per column, and so on), so "one column is
+    20 ms" stays a round number. Zoom in and out about the cursor; zoom to the
+    selection; scroll; back to the default.
+  - **Follow mode.** When a live recording reaches the right edge, the viewport scrolls
+    to keep the newest time in view, like `tail -f`. Scrolling by hand leaves follow
+    mode, and a key (`End`, say) returns to it. Whether it is on by default is a
+    setting (open question 21).
+  - **A bearing.** Once the lanes show a viewport rather than the whole capture, the
+    axis needs to show where the viewport sits in the capture (open question 20).
+  - **`MoveCursor` stops needing a width.** The scale comes from the viewport, so the
+    intent can move by columns of the model's zoom, and remote control's `lane_columns`
+    can go.
 
 - `space` record/freeze against a live process.
 - Logging to both sinks, since from here on stdout is unavailable for debugging.
@@ -616,7 +673,9 @@ Constraints inherited from M0 — see
 >
 > The TUI is built from components under one policy (§4, UI components). Findings:
 > [docs/m3-app.md](docs/m3-app.md). Next is slice 4, the flame graph of instrumented
-> calls.
+> calls; its groundwork is in: the lanes and the flame graph's slot are one `Timeline`
+> component on one time axis, with the browser down the right. After it, time zoom and
+> scroll with follow mode.
 >
 > The things worth carrying forward from slice 3:
 >
@@ -637,7 +696,7 @@ Constraints inherited from M0 — see
 >   debug.** Affordable at UI rate for a release build; see open question 10.
 > - **The live run was done by an agent over MCP** (2026-11-13), with no one at the
 >   terminal. Remote control sees glyphs, not colours, so it cannot tell waiting from
->   blocked; `tests/lanes.rs` covers the colours.
+>   blocked; `tests/timeline.rs` covers the colours.
 >
 > From slice 1:
 >
@@ -988,3 +1047,17 @@ New questions raised by the instrumented-only views:
     ends**, or that started before it? M2 carries these as half-seen intervals in
     Gecko. The flame graph needs a drawing for them that does not look like a complete
     call. (**open** — M3's flame graph.)
+19. **How is the flame chart's thread chosen?** The lanes have a cursor in time but no
+    thread selection yet. Up and down in the lanes could focus a thread, but the browser
+    uses them too while it has focus. Alternatively the chart could stack a band per
+    thread. (**open** — M3's flame graph.)
+20. **How does the user keep their bearings when zoomed?** Settled (2026-11-13): the
+    viewport (start, nanoseconds per column) lives in the model beside the selection
+    `Window`, which also settles the zoom half of question 10. Still to decide: the
+    keys, whether "zoom to selection" keeps the selection, and how the axis shows the
+    viewport within the whole capture. (**open** — the time-zoom work in M3.)
+21. **Where does Flambé's configuration live, and what goes in it first?** The default
+    zoom and whether follow mode starts on are the first settings. Candidates:
+    `~/.config/flambe/` (what terminal tools usually use) or
+    `~/Library/Application Support/flambe/` (the macOS convention). Until it exists,
+    defaults are constants. (**open**.)

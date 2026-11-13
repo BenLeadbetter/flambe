@@ -47,6 +47,22 @@ fn the_shell_stacks_lanes_over_a_footer_of_notice_status_and_keys() {
 }
 
 #[test]
+fn the_timeline_runs_beside_the_browser_and_both_close_on_one_row() {
+    let (text, _) = flambe_tui::screen_text(&recording(), 100, 20);
+    let lines: Vec<Vec<char>> = text.lines().map(|l| l.chars().collect()).collect();
+    let at = |y: usize, x: usize| lines[y].get(x).copied().unwrap_or(' ');
+    assert!(
+        text.lines().next().unwrap().starts_with(" Threads"),
+        "{text}"
+    );
+    // 65 columns of timeline, then the browser's left edge.
+    assert_eq!(at(0, 65), '┌', "{text}");
+    // The row above the three footer lines closes both.
+    assert_eq!(at(16, 0), '─', "{text}");
+    assert_eq!(at(16, 65), '└', "{text}");
+}
+
+#[test]
 fn remote_controls_screen_is_the_shells_drawing() {
     let model = recording();
     let (text, columns) = flambe_tui::screen_text(&model, 100, 10);
@@ -55,7 +71,7 @@ fn remote_controls_screen_is_the_shells_drawing() {
         .map(|l| l.trim_end().to_string())
         .collect();
     assert_eq!(text, drawn.join("\n"));
-    assert_eq!(columns, 92, "100 wide, less `tid 259 ` for the label");
+    assert_eq!(columns, 48, "65 left of the browser, less the 17 of gutter");
 }
 
 /// A plain `State` stands in for the app store going down, and a store that
@@ -87,7 +103,7 @@ fn the_shell_reads_down_and_dispatches_up() {
     terminal.draw(|f| shell.draw(f)).unwrap();
     let drawn = format!("{:?}", terminal.backend().buffer());
     assert!(drawn.contains("Recording: ON"), "{drawn}");
-    assert_eq!(shell.lane_columns(), 92);
+    assert_eq!(shell.lane_columns(), 48);
 
     // The key bar's key, then the lanes' key with the width they were drawn
     // at, then a key nothing takes.
@@ -99,7 +115,7 @@ fn the_shell_reads_down_and_dispatches_up() {
         sent.get(),
         [
             "ToggleRecording",
-            "MoveCursor { by: 1, columns: 92, extend: false }"
+            "MoveCursor { by: 1, columns: 48, extend: false }"
         ]
     );
 }

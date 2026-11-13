@@ -10,21 +10,18 @@ use ratatui::{Frame, Terminal};
 use uniflow::{Context, Deps, Reader};
 
 use crate::browser::{self, SymbolBrowser};
-use crate::calls::InstrumentedCalls;
 use crate::component::{Mounted, render_model};
 use crate::keybar::KeyBar;
-use crate::lanes::ThreadLanes;
 use crate::notice::NoticeLine;
 use crate::status::StatusLine;
+use crate::timeline::Timeline;
 
-/// The thread lanes over the flame graph and the symbol browser, then a
-/// footer: the notice line, the status line and the key bar.
+/// The timeline, the symbol browser down the right, then a footer: the notice line, the status line and the key bar.
 ///
 /// Its whole contract is a reader of the model and a context to dispatch into;
 /// each component zooms the one and maps the other.
 pub struct Shell<D: Deps = ()> {
-    lanes: Mounted<ThreadLanes, D>,
-    calls: Mounted<InstrumentedCalls, D>,
+    timeline: Mounted<Timeline, D>,
     browser: Mounted<SymbolBrowser, D>,
     notice: Mounted<NoticeLine, D>,
     status: Mounted<StatusLine, D>,
@@ -34,8 +31,7 @@ pub struct Shell<D: Deps = ()> {
 impl<D: Deps> Shell<D> {
     pub fn new(model: Reader<Model>, context: Context<Action, D>) -> Self {
         Shell {
-            lanes: Mounted::new(&model, &context),
-            calls: Mounted::new(&model, &context),
+            timeline: Mounted::new(&model, &context),
             browser: Mounted::new(&model, &context),
             notice: Mounted::new(&model, &context),
             status: Mounted::new(&model, &context),
@@ -53,13 +49,12 @@ impl<D: Deps> Shell<D> {
         if key.kind == crossterm::event::KeyEventKind::Release {
             return false;
         }
-        self.browser.handle_key(key) || self.lanes.handle_key(key) || self.keys.handle_key(key)
+        self.browser.handle_key(key) || self.timeline.handle_key(key) || self.keys.handle_key(key)
     }
 
     pub fn draw(&self, frame: &mut Frame) {
         let areas = areas(frame.area());
-        self.lanes.draw(frame, areas.lanes);
-        self.calls.draw(frame, areas.calls);
+        self.timeline.draw(frame, areas.timeline);
         self.browser.draw(frame, areas.browser);
         self.notice.draw(frame, areas.notice);
         self.status.draw(frame, areas.status);
@@ -74,21 +69,20 @@ impl<D: Deps> Shell<D> {
 
     /// How many columns the thread lanes were last drawn across.
     pub fn lane_columns(&self) -> u16 {
-        self.lanes.view(|v| v.columns)
+        self.timeline.view(|v| v.columns)
     }
 }
 
 struct Areas {
-    lanes: Rect,
-    calls: Rect,
+    timeline: Rect,
     browser: Rect,
     notice: Rect,
     status: Rect,
     keys: Rect,
 }
 
-/// The lanes, then the flame graph beside the symbol browser, then a footer
-/// of the notice line, the status line and the key bar.
+/// The timeline beside the symbol browser, then a footer of the notice line,
+/// the status line and the key bar.
 fn areas(area: Rect) -> Areas {
     let [body, notice, status, keys] = Layout::vertical([
         Constraint::Min(1),
@@ -97,13 +91,10 @@ fn areas(area: Rect) -> Areas {
         Constraint::Length(1),
     ])
     .areas(area);
-    let [lanes, panes] =
-        Layout::vertical([Constraint::Percentage(45), Constraint::Percentage(55)]).areas(body);
-    let [calls, browser] =
-        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(panes);
+    let [timeline, browser] =
+        Layout::horizontal([Constraint::Fill(1), Constraint::Percentage(35)]).areas(body);
     Areas {
-        lanes,
-        calls,
+        timeline,
         browser,
         notice,
         status,
@@ -117,13 +108,12 @@ fn areas(area: Rect) -> Areas {
 /// lanes): the width a `MoveCursor` intent needs.
 pub fn draw(frame: &mut Frame, model: &Model) -> u16 {
     let areas = areas(frame.area());
-    let lanes = render_model::<ThreadLanes>(model, frame, areas.lanes);
-    render_model::<InstrumentedCalls>(model, frame, areas.calls);
+    let timeline = render_model::<Timeline>(model, frame, areas.timeline);
     render_model::<SymbolBrowser>(model, frame, areas.browser);
     render_model::<NoticeLine>(model, frame, areas.notice);
     render_model::<StatusLine>(model, frame, areas.status);
     render_model::<KeyBar>(model, frame, areas.keys);
-    lanes.columns
+    timeline.columns
 }
 
 /// Draw a model off-screen at a size, as text: what a user at a terminal that

@@ -17,7 +17,7 @@ once.
 - reducer behaviour (`crates/flambe-app/tests/reducer.rs`)
 - projections and the profile model
 - UI components, each from its props alone, as the `ui-components` skill describes.
-  `crates/flambe-tui/tests/lanes.rs` shows the pattern.
+  `crates/flambe-tui/tests/timeline.rs` shows the pattern.
 
 `flambe_aquisition::testing` has `Scripted` backends and `session_with` for building sessions without a process.
 
