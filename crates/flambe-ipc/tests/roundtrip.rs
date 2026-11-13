@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flambe_app::{Acquisition, Action, Deps, Intent, Store, store};
-use flambe_aquisition::testing::{BASE, Scripted, session_with};
+use flambe_aquisition::RunState;
+use flambe_aquisition::testing::{Scripted, session_with};
 use flambe_ipc::{Client, Screen, Server};
 use serde_json::Value;
 
@@ -16,10 +17,10 @@ fn fake_store() -> Store {
     // NOTE: the executor is process-global; only the first call wins.
     let _ = uniflow::any_spawner::Executor::init_tokio();
     let script = (0..3)
-        .map(|i| Scripted::Sample {
+        .map(|i| Scripted::ThreadState {
             thread: 259,
             timestamp: 1_000 + i * 1_000,
-            frames: vec![BASE + 0x10],
+            state: RunState::Running,
         })
         .collect::<Vec<_>>();
     let acquisition = Acquisition::spawn(Arc::new(move |_pid| Ok(session_with(script.clone(), 0))))
@@ -75,7 +76,7 @@ async fn attach_record_and_freeze_by_remote_control() {
         })
         .await
         .unwrap();
-    assert_eq!(model["capture"]["counts"]["samples"], 3);
+    assert_eq!(model["capture"]["counts"]["thread_switches"], 3);
 
     let screen = client.screen(80, 24).await.unwrap();
     assert_eq!(screen.text, "Idle");

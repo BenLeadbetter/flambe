@@ -71,7 +71,8 @@ pub struct InstrumentedFunction {
 /// M0 characterised differ on every line of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct Capabilities {
-    pub sampling: bool,
+    /// Whether the backend reports thread run states, for the thread lanes.
+    pub thread_states: bool,
     pub instrumentation: bool,
     /// Whether the instrumented set can change while the target runs — the M4
     /// loop depends on this.
@@ -85,9 +86,9 @@ pub struct Capabilities {
 pub enum SchedulingFidelity {
     /// From kernel scheduling trace: a transition is observed when it happens.
     Kernel,
-    /// Inferred from sampled thread state: a transition is observed no sooner
-    /// than the next sample, and short ones are missed entirely.
-    Sampled,
+    /// Inferred from polled thread state: a transition is observed no sooner
+    /// than the next poll, and short ones are missed entirely.
+    Polled,
     /// No scheduling information at all.
     None,
 }
@@ -241,7 +242,7 @@ impl AcquisitionError {
     }
 }
 
-/// An acquisition engine: sampling, instrumentation, or both.
+/// An acquisition engine: thread states, instrumentation, or both.
 ///
 /// Implementors are private to this crate. The trait is public so the
 /// application can hold `Box<dyn Backend>` without knowing which one it has.
@@ -300,25 +301,21 @@ pub trait Backend: Send {
         Ok(None)
     }
 
-    /// Turn sampling on or off for subsequent captures.
+    /// Turn thread-state polling on or off for subsequent captures.
     ///
-    /// Separate from instrumentation because they are separate decisions: a
-    /// user who has narrowed a problem to three functions may not want to pay
-    /// for stacks any more, and one who has not instrumented anything yet has
-    /// nothing else to record.
-    fn set_sampling_enabled(&mut self, enabled: bool) -> Result<()> {
+    /// Separate from instrumentation because they are separate decisions: the
+    /// thread lanes need polling, and a measurement of probe cost alone does
+    /// not want it.
+    fn set_polling_enabled(&mut self, enabled: bool) -> Result<()> {
         let _ = enabled;
-        Err(AcquisitionError::Unsupported("sampling".into()))
+        Err(AcquisitionError::Unsupported("thread-state polling".into()))
     }
 
-    /// Set the sampling interval. Returns the interval actually achieved, which
-    /// may be coarser than asked for.
-    fn set_sampling_interval(
-        &mut self,
-        interval: std::time::Duration,
-    ) -> Result<std::time::Duration> {
+    /// Set the thread-state poll interval. Returns the interval actually
+    /// achieved, which may be coarser than asked for.
+    fn set_poll_interval(&mut self, interval: std::time::Duration) -> Result<std::time::Duration> {
         let _ = interval;
-        Err(AcquisitionError::Unsupported("sampling".into()))
+        Err(AcquisitionError::Unsupported("thread-state polling".into()))
     }
 }
 

@@ -5,6 +5,12 @@ instrumentation backend, a sampling backend that rides in the same agent, the
 capture model, and symbolication. Everything below was measured on this machine,
 unprivileged, with SIP enabled.
 
+> **2026-11-13: the stack sampler described here has been removed.** The views now
+> draw instrumented calls only, so the agent polls thread run states instead
+> (`thread_info`, no suspend, no stack walk). The sampler sections below are a
+> record of what was built and measured; `m1-measure` no longer reproduces their
+> numbers. The poll is measured in [m3-app.md](m3-app.md), slice 3.
+
 > M0 asked _can we get selective entry/exit events out of a live process?_ and
 > answered yes. M1 asks the follow-up PLAN.md never let it dodge: **can samples
 > and instrumentation actually be put on one timeline, and what does it cost?**

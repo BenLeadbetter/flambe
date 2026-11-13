@@ -80,8 +80,8 @@ without relaunching".
 - **Not** a new profile file format if the Gecko/Firefox Profiler format will do.
 - **Not** a whole-program tracer. Instrumenting everything is the thing we are
   deliberately avoiding.
-- **Not** a sampling profiler. `samply` and Instruments already do that well. The
-  acquisition layer still has a sampler (M1), but no view draws its stacks.
+- **Not** a sampling profiler. `samply` and Instruments already do that well. M1 built a
+  stack sampler into the agent; it was replaced by a thread-state poll on 2026-11-13.
 - **Not** cross-platform on day one. macOS (Apple Silicon) first; the architecture keeps
   the door open (see §7) but we do not pay for portability up front.
 - **Not** a reverse-engineering tool. We attach to processes the user owns and can build.
@@ -146,7 +146,7 @@ native substrate if permissions permit, and we keep both behind one trait.
                               │   acquisition driven as an Effect
                       flambe-aquisition               capture model · formats
              ┌───────────────┼───────────────┐
-          sampler          Frida             DTrace   behind the Backend trait
+      thread-state poll    Frida             DTrace   behind the Backend trait
 ```
 
 The **profile model** is the load-bearing abstraction, and the design rule is:
@@ -155,8 +155,8 @@ The **profile model** is the load-bearing abstraction, and the design rule is:
 > chose to instrument.
 
 (Until 2026-11-13 this rule read "sampling and instrumentation are two kinds of evidence
-about the same timeline". The event model below still carries `Sample`, which the
-acquisition layer can produce and Gecko export can use. No view draws it.)
+about the same timeline". The event model below still carries `Sample`, for Gecko
+import and export. The live backend no longer produces it, and no view draws it.)
 
 ```rust
 struct Event {
@@ -182,7 +182,7 @@ the target's symbol tables.
 ### Crate layout
 
 ```
-flambe-aquisition   Backend trait + Frida / DTrace / sampler implementations.
+flambe-aquisition   Backend trait + Frida / DTrace implementations.
                     The capture and event model, symbolication, the projections over
                     it (window, call matching, call tree), and the formats that carry
                     a capture (Gecko import/export, on-disk).
@@ -237,7 +237,7 @@ expensive to undo.
 
 > **The reducer runs at UI rate. It never runs at event rate.**
 
-Samples arrive at ~1 kHz per thread and instrumentation events far faster — M0 measured a
+Thread states arrive at ~1 kHz per thread and instrumentation events far faster — M0 measured a
 Frida probe at ~85 ns, so a busy function can produce millions of events per second. A
 pure reducer over persistent structures cannot see those, and must not try.
 
@@ -549,11 +549,10 @@ Constraints inherited from M0 — see
 - Thread lanes, coloured by polled `RunState`, with a selectable time window. (CPU lanes
   were dropped: `Event::cpu` is always `None`, because nothing without kernel scheduling
   data can say which core an event ran on. Run state is the scheduling evidence we
-  actually have.) Run state comes from the sampler today, which reads `thread_info` and
-  then suspends the thread to walk its stack. The lanes need only the `thread_info`
-  read. So the sampler becomes a **thread-state poll**: no suspension, no stack walk,
-  no `Sample` events. The stack-walking sampler stays in the acquisition layer, tested
-  and unused by the views, until it costs more to keep than to delete.
+  actually have.) Run state comes from a **thread-state poll** in the agent: `thread_info`
+  per thread at 1 kHz, with no suspension, no stack walk and no `Sample` events. It
+  replaced M1's stack sampler in slice 3, and costs the target about a quarter of what
+  the sampler did (docs/m3-app.md).
 - **Symbol browser**, the first way to choose. It is a text-filterable list of every
   function symbol in the target's own binary, with an "Instrumented" column showing `X`.
   `i` toggles the row under the cursor on the live target. The list comes from

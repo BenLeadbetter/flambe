@@ -197,12 +197,12 @@ fn a_new_capture_starts_clean_but_keeps_the_instrumented_set() {
 }
 
 #[test]
-fn sampling_interval_requests_are_reported_as_unsupported_by_a_backend_without_it() {
+fn poll_interval_requests_are_reported_as_unsupported_by_a_backend_without_it() {
     // The default trait method exists so a caller can tell "this backend cannot
-    // sample" from "sampling failed".
+    // poll" from "polling failed".
     let mut backend = FakeBackend::new(vec![], 0);
     let err = backend
-        .set_sampling_interval(Duration::from_millis(1))
+        .set_poll_interval(Duration::from_millis(1))
         .expect_err("the fake does not implement it");
     assert!(err.to_string().contains("not supported"), "{err}");
 }

@@ -135,15 +135,13 @@ pub fn header_lines(model: &Model) -> Vec<Line<'static>> {
     let mut second = Vec::new();
     if let Some(capture) = &model.capture {
         let threads = capture.threads().filter(|t| !t.is_agent).count();
-        // NOTE: samples and calls rather than `capture.len()`. Every sample also
-        // records a `ThreadSwitch` carrying its run state, so the raw event count
-        // is about double what the user would expect.
+        // NOTE: calls rather than `capture.len()`. Most events are polled
+        // thread states, which the lanes show; a count of them means nothing.
         let counts = capture.counts();
         first.push(Span::raw(format!(
-            "   {} capture   {} threads   {} samples   {} calls",
+            "   {} capture   {} threads   {} calls",
             seconds(capture.duration()),
             threads,
-            counts.samples,
             counts.function_enters,
         )));
         if capture.dropped() > 0 {

@@ -1,4 +1,4 @@
-//! The thread lanes: each thread's sampled run state across the capture, and
+//! The thread lanes: each thread's polled run state across the capture, and
 //! the time selection made over them.
 //!
 //! The lanes are built from the model at draw time

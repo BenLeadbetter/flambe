@@ -77,7 +77,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "The whole application model as JSON: phase, target process, the capture's summary (samples, threads, duration, dropped events), cursor, selection and any notice."
+        description = "The whole application model as JSON: phase, target process, the capture's summary (event counts, threads, duration, dropped events), cursor, selection and any notice."
     )]
     async fn state(&self) -> Result<String, String> {
         let mut client = self.client.lock().await;

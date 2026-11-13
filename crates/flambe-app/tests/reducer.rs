@@ -207,7 +207,7 @@ fn quitting_while_detached_is_immediate() {
     assert!(model.finished());
 }
 
-/// Idle over a frozen capture of [`support::three_samples`]: span 1000..=3000.
+/// Idle over a frozen capture of [`support::three_states`]: span 1000..=3000.
 fn frozen() -> Model {
     let (mut session, snapshot) = support::recording();
     let id = snapshot.id();

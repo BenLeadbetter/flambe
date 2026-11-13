@@ -57,6 +57,12 @@ pub enum Scripted {
         timestamp: u64,
         frames: Vec<u64>,
     },
+    /// A polled thread state, as the Frida backend reports them.
+    ThreadState {
+        thread: u32,
+        timestamp: u64,
+        state: RunState,
+    },
     /// The target exits here. The drain that reaches this delivers what came
     /// before it and then fails, as does every call after, with
     /// [`AcquisitionError::TargetExited`].
@@ -81,13 +87,13 @@ impl FakeBackend {
                 name: "fake".into(),
                 engine_version: None,
                 capabilities: Capabilities {
-                    sampling: true,
+                    thread_states: true,
                     instrumentation: true,
                     live_instrumented_set: true,
                     remote_symbolication: false,
                 },
                 probe_cost: ProbeCost::FRIDA_CMODULE,
-                scheduling_fidelity: SchedulingFidelity::Sampled,
+                scheduling_fidelity: SchedulingFidelity::Polled,
                 raw_thread_id_space: ThreadIdSpace::MachPort,
                 requires_root: false,
             },
@@ -213,6 +219,15 @@ impl Backend for FakeBackend {
                     state: RunState::Running,
                     truncated: false,
                     agent_thread: true,
+                }),
+                Scripted::ThreadState {
+                    thread,
+                    timestamp,
+                    state,
+                } => sink.accept(RawEvent::ThreadState {
+                    thread: ThreadId(*thread),
+                    timestamp: *timestamp,
+                    state: *state,
                 }),
                 Scripted::TargetExits => {
                     self.exited = true;

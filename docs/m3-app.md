@@ -1,8 +1,50 @@
 # M3 — the application model and the TUI
 
-M3 is built in four slices. Slice 1 (the store, the binary, a bare shell) and slice 2
-(thread lanes with a time selection) are below; the flame graph and the call tree are
-later slices.
+M3 is built in four slices, newest first below:
+
+1. the store, the binary and a bare shell;
+2. thread lanes with a time selection;
+3. the thread-state poll, the UI component policy and the symbol browser;
+4. the flame graph of instrumented calls.
+
+# Slice 3 — the thread-state poll, UI components and the symbol browser
+
+Status: **in progress** (2026-11-13). Three commits: 3a the poll, 3b the component
+policy, 3c the browser.
+
+## 3a: the thread-state poll
+
+The views draw instrumented calls only (PLAN.md, the 2026-11-13 direction change), so
+nothing needs sampled stacks any more. The thread lanes only ever used the run state the
+sampler read before suspending a thread. The agent's sampler is now a poll:
+`task_threads`, then `thread_info` per thread, at 1 kHz. It writes a 16-byte
+`{ts, thread, state}` record and never suspends a thread or walks a stack.
+
+- The Frida backend emits `RawEvent::ThreadState`, which ingest already turned into a
+  `ThreadSwitch`. It emits no `RawEvent::Sample`. `EventKind::Sample`, `CallTree` and
+  Gecko import/export stay, for offline profiles.
+- `set_sampling_enabled`/`set_sampling_interval` are now `set_polling_enabled`/
+  `set_poll_interval`. `Capabilities::sampling` is `thread_states`, and
+  `SchedulingFidelity::Sampled` is `Polled`.
+- The header no longer shows a sample count. It would always read 0.
+- The live tests that checked the unwinder were removed with it. The timeline test now
+  checks thread states against instrumentation. A new test pins the run state the poll
+  reads for a spinning thread, and another checks host-side symbol resolution, which
+  the unwinder test used to cover.
+
+**What the poll costs the target.** `demo-target --sleeper` (three user threads), debug
+build, `flambe serve` attached. The per-thread CPU time of the target (`ps -M`) was
+read over 5 s attached and idle, then 5 s recording. The difference is in the agent's
+threads, which are the poller and Frida's drain. Three runs of each, alternated:
+
+| Agent                         | Agent CPU while recording, per 5 s | Thread states recorded |
+| ----------------------------- | ---------------------------------- | ---------------------- |
+| M1 sampler (suspend and walk) | 0.47–0.49 s (≈ 9.6% of one core)   | 17,775–17,805          |
+| thread-state poll             | 0.12–0.13 s (≈ 2.5% of one core)   | 17,979–18,036          |
+
+Same rate, same lanes, a quarter of the cost. The sleeper-lane E2E test
+(`the_lanes_show_a_sleeping_thread_and_select_whole_columns`) passed unchanged on the
+poll. That is the evidence the poll reads run state as the sampler did.
 
 # Slice 2 — thread lanes and the time selection
 

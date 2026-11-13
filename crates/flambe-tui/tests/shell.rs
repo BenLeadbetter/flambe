@@ -3,7 +3,8 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use flambe_app::{Action, Intent, Model, Notice, Target, reduce};
-use flambe_aquisition::testing::{BASE, Scripted, session_with};
+use flambe_aquisition::RunState;
+use flambe_aquisition::testing::{Scripted, session_with};
 use flambe_tui::{Shell, action_for};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -27,13 +28,14 @@ fn screen(model: &Model) -> String {
         .join("\n")
 }
 
-/// A model recording a capture of three samples, with five events dropped.
+/// A model recording a capture of three thread states, with five events
+/// dropped.
 fn recording() -> Model {
     let script = (0..3)
-        .map(|i| Scripted::Sample {
+        .map(|i| Scripted::ThreadState {
             thread: 259,
             timestamp: 1_000_000_000 + i * 500_000_000,
-            frames: vec![BASE + 0x10],
+            state: RunState::Running,
         })
         .collect();
     let mut session = session_with(script, 5);
@@ -61,7 +63,7 @@ fn the_header_says_what_is_being_recorded() {
     assert!(text.contains("Recording: ON"), "{text}");
     assert!(text.contains("1.00s capture"), "{text}");
     assert!(text.contains("1 threads"), "{text}");
-    assert!(text.contains("3 samples"), "{text}");
+    assert!(!text.contains("samples"), "nothing is sampled: {text}");
     assert!(text.contains("0 calls"), "{text}");
     assert!(text.contains("5 events dropped"), "{text}");
     assert!(text.contains("[space] freeze"), "{text}");

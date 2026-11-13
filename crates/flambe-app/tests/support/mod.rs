@@ -4,23 +4,23 @@
 use std::sync::Arc;
 
 use flambe_app::Target;
-use flambe_aquisition::testing::{BASE, Scripted, session_with};
-use flambe_aquisition::{Capture, Session};
+use flambe_aquisition::testing::{Scripted, session_with};
+use flambe_aquisition::{Capture, RunState, Session};
 
-/// Three samples on one thread: enough for a capture to have a span and a
-/// thread, and a count a test can check exactly.
-pub fn three_samples() -> Vec<Scripted> {
+/// Three polled thread states on one thread: enough for a capture to have a
+/// span and a thread, and a count a test can check exactly.
+pub fn three_states() -> Vec<Scripted> {
     (0..3)
-        .map(|i| Scripted::Sample {
+        .map(|i| Scripted::ThreadState {
             thread: 259,
             timestamp: 1_000 + i * 1_000,
-            frames: vec![BASE + 0x10, BASE + 0x20],
+            state: RunState::Running,
         })
         .collect()
 }
 
 pub fn session() -> Session {
-    session_with(three_samples(), 0)
+    session_with(three_states(), 0)
 }
 
 pub fn target(session: &Session) -> Target {

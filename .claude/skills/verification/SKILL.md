@@ -136,10 +136,13 @@ through MCP.** Don't hand the user steps to follow.
 
 Expected values you can check against:
 
-- About 2,000 samples a second, from two busy threads sampled at 1 kHz. With
-  `--sleeper`, about 3,000: the sleeper is sampled while it sleeps too, as waiting.
+- About 2,000 thread states (`counts.thread_switches`) a second, from two busy
+  threads polled at 1 kHz. With `--sleeper`, about 3,000: the sleeper is polled
+  while it sleeps too, as waiting.
+- `counts.samples` is always 0. The agent polls thread states and never samples
+  stacks (PLAN.md, 2026-11-13).
 - With `--sleeper`, its lane alternates `█` and `░` with a 400 ms period.
-- The freeze log line reports the same sample count as the frozen capture in `state`.
+- The freeze log line reports the same counts as the frozen capture in `state`.
 
 **Only hand steps to the user for real terminal behaviour**, such as key handling,
 resizing or colours, which remote control does not exercise. Then give the exact

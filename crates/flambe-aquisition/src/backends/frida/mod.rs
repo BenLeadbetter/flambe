@@ -1,11 +1,16 @@
-//! The Frida backend: instrumentation and sampling from one agent.
+//! The Frida backend: instrumentation and thread states from one agent.
 //!
 //! M0 chose Frida as the primary backend — it clears the exit criterion
 //! unprivileged, with SIP enabled — and this is its implementation behind
 //! [`Backend`]. Both halves of the event stream come from the same agent
-//! (`agent.js`), which is what makes "samples and instrumentation are one
+//! (`agent.js`), which is what makes "thread states and instrumentation are one
 //! timeline" true by construction rather than by conversion: both stamp
 //! `CLOCK_UPTIME_RAW` and both identify threads by Mach thread port.
+//!
+//! The agent polls thread run states; it never suspends a thread or walks a
+//! stack, so this backend produces no [`RawEvent::Sample`]s. The stack-walking
+//! sampler M1 built was removed on 2026-11-13, when the views became
+//! instrumented-only (PLAN.md).
 //!
 //! # Why this is an actor
 //!
@@ -66,9 +71,9 @@ use crate::thread::{ThreadId, ThreadIdSpace};
 
 const AGENT: &str = include_str!("agent.js");
 
-/// Default sampling interval. 1 kHz per thread is the rate PLAN.md assumes and
-/// the rate the agent's C sampler was measured holding to within 0.04%.
-pub const DEFAULT_SAMPLING_INTERVAL: Duration = Duration::from_millis(1);
+/// Default thread-state poll interval: 1 kHz per thread, the rate the agent's
+/// C loop was measured holding to within 0.04% when it also walked stacks.
+pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(1);
 
 /// The longest the host waits on any one call into the target.
 ///
@@ -170,39 +175,34 @@ extern "C" fn close_device_manager() {
 
 /// One drained batch, owned so it can cross the channel from the agent thread.
 ///
-/// Samples are stored as headers plus one flat frame buffer rather than as a
-/// `Vec<Vec<u64>>`: a thousand samples a second per thread would otherwise be a
-/// thousand allocations a second, and the buffers here are reused across drains.
+/// The buffers are reused across drains, so a drain allocates nothing
+/// steady-state.
 #[derive(Debug, Default)]
 pub(crate) struct DrainBatch {
     /// `(kind, probe index, thread, timestamp)`.
     events: Vec<(u32, u32, u32, Nanos)>,
-    samples: Vec<SampleHeader>,
-    frames: Vec<u64>,
+    states: Vec<StateRecord>,
     names: Vec<String>,
     events_dropped: u64,
-    samples_dropped: u64,
+    states_dropped: u64,
     pending: u64,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct SampleHeader {
+/// One polled thread state.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct StateRecord {
     timestamp: Nanos,
     thread: u32,
     state: RunState,
-    truncated: bool,
-    frame_start: u32,
-    frame_len: u32,
 }
 
 impl DrainBatch {
     fn clear(&mut self) {
         self.events.clear();
-        self.samples.clear();
-        self.frames.clear();
+        self.states.clear();
         self.names.clear();
         self.events_dropped = 0;
-        self.samples_dropped = 0;
+        self.states_dropped = 0;
         self.pending = 0;
     }
 }
@@ -213,8 +213,8 @@ enum Command {
     Resolve(String),
     Modules,
     Symbolicate(Vec<u64>),
-    StartSampling(u32),
-    StopSampling,
+    StartPolling(u32),
+    StopPolling,
     Drain { limit: u32, buffer: Box<DrainBatch> },
     Shutdown,
 }
@@ -228,8 +228,8 @@ impl Command {
             Command::Resolve(_) => "resolve",
             Command::Modules => "modules",
             Command::Symbolicate(_) => "symbolicate",
-            Command::StartSampling(_) => "startSampling",
-            Command::StopSampling => "stopSampling",
+            Command::StartPolling(_) => "startPolling",
+            Command::StopPolling => "stopPolling",
             Command::Drain { .. } => "drain",
             Command::Shutdown => "shutdown",
         }
@@ -254,7 +254,6 @@ pub(crate) struct AgentInfo {
     pub epoch: Nanos,
     pub frida_version: String,
     pub arch: String,
-    pub max_frames: usize,
     pub main_module: Option<Module>,
 }
 
@@ -268,9 +267,9 @@ pub struct FridaBackend {
     probes: Vec<InstrumentedFunction>,
     /// Reused across drains so a drain allocates nothing steady-state.
     buffer: Option<Box<DrainBatch>>,
-    sampling_interval: Duration,
+    poll_interval: Duration,
     started: bool,
-    sampling_requested: bool,
+    polling_requested: bool,
     /// Set once a call has timed out. The agent thread is then parked in that
     /// call for good, so nothing is sent to it again and it is never joined.
     wedged: Cell<bool>,
@@ -313,13 +312,13 @@ impl FridaBackend {
                 name: "frida".into(),
                 engine_version: Some(Arc::from(agent.frida_version.as_str())),
                 capabilities: Capabilities {
-                    sampling: true,
+                    thread_states: true,
                     instrumentation: true,
                     live_instrumented_set: true,
                     remote_symbolication: true,
                 },
                 probe_cost: ProbeCost::FRIDA_CMODULE,
-                scheduling_fidelity: SchedulingFidelity::Sampled,
+                scheduling_fidelity: SchedulingFidelity::Polled,
                 raw_thread_id_space: ThreadIdSpace::MachPort,
                 requires_root: false,
             },
@@ -328,9 +327,9 @@ impl FridaBackend {
             worker: Some(worker),
             probes: Vec::new(),
             buffer: Some(Box::default()),
-            sampling_interval: DEFAULT_SAMPLING_INTERVAL,
+            poll_interval: DEFAULT_POLL_INTERVAL,
             started: false,
-            sampling_requested: true,
+            polling_requested: true,
             wedged: Cell::new(false),
         })
     }
@@ -345,10 +344,6 @@ impl FridaBackend {
     /// because the agent reads the same clock the host does.
     pub fn epoch(&self) -> Nanos {
         self.agent.epoch
-    }
-
-    pub fn max_frames(&self) -> usize {
-        self.agent.max_frames
     }
 
     pub fn main_module(&self) -> Option<&Module> {
@@ -461,15 +456,15 @@ impl Backend for FridaBackend {
         if self.started {
             return Ok(());
         }
-        if self.sampling_requested {
-            let micros = self.sampling_interval.as_micros().min(u128::from(u32::MAX)) as u32;
-            let reply = self.send_value(Command::StartSampling(micros))?;
+        if self.polling_requested {
+            let micros = self.poll_interval.as_micros().min(u128::from(u32::MAX)) as u32;
+            let reply = self.send_value(Command::StartPolling(micros))?;
             let denied = reply.get("denied").and_then(Value::as_u64).unwrap_or(0);
             info!(
                 pid = self.pid,
                 interval_us = micros,
                 agent_threads_excluded = denied,
-                "sampling started"
+                "thread-state polling started"
             );
         }
         self.started = true;
@@ -485,8 +480,8 @@ impl Backend for FridaBackend {
         if !self.started {
             return Ok(());
         }
-        if self.sampling_requested {
-            self.send_value(Command::StopSampling)?;
+        if self.polling_requested {
+            self.send_value(Command::StopPolling)?;
         }
         self.started = false;
         info!(pid = self.pid, "recording stopped");
@@ -552,7 +547,7 @@ impl Backend for FridaBackend {
 
         let mut report = DrainReport {
             events: 0,
-            dropped: batch.events_dropped + batch.samples_dropped,
+            dropped: batch.events_dropped + batch.states_dropped,
         };
 
         for &(kind, index, thread, timestamp) in &batch.events {
@@ -574,16 +569,11 @@ impl Backend for FridaBackend {
             report.events += 1;
         }
 
-        for header in &batch.samples {
-            let start = header.frame_start as usize;
-            let end = start + header.frame_len as usize;
-            sink.accept(RawEvent::Sample {
-                thread: ThreadId(header.thread),
-                timestamp: header.timestamp,
-                frames: &batch.frames[start..end],
-                state: header.state,
-                truncated: header.truncated,
-                agent_thread: false,
+        for record in &batch.states {
+            sink.accept(RawEvent::ThreadState {
+                thread: ThreadId(record.thread),
+                timestamp: record.timestamp,
+                state: record.state,
             });
             report.events += 1;
         }
@@ -647,27 +637,27 @@ impl Backend for FridaBackend {
         self.resolve_in_target(name)
     }
 
-    fn set_sampling_enabled(&mut self, enabled: bool) -> Result<()> {
-        if self.started && self.sampling_requested != enabled {
+    fn set_polling_enabled(&mut self, enabled: bool) -> Result<()> {
+        if self.started && self.polling_requested != enabled {
             if enabled {
-                let micros = self.sampling_interval.as_micros().min(u128::from(u32::MAX)) as u32;
-                self.send_value(Command::StartSampling(micros))?;
+                let micros = self.poll_interval.as_micros().min(u128::from(u32::MAX)) as u32;
+                self.send_value(Command::StartPolling(micros))?;
             } else {
-                self.send_value(Command::StopSampling)?;
+                self.send_value(Command::StopPolling)?;
             }
         }
-        self.sampling_requested = enabled;
+        self.polling_requested = enabled;
         Ok(())
     }
 
-    fn set_sampling_interval(&mut self, interval: Duration) -> Result<Duration> {
+    fn set_poll_interval(&mut self, interval: Duration) -> Result<Duration> {
         // The agent clamps to 50 us; report back what it will actually do.
         let clamped = interval.max(Duration::from_micros(50));
-        self.sampling_interval = clamped;
-        if self.started {
-            self.send_value(Command::StopSampling)?;
+        self.poll_interval = clamped;
+        if self.started && self.polling_requested {
+            self.send_value(Command::StopPolling)?;
             let micros = clamped.as_micros().min(u128::from(u32::MAX)) as u32;
-            self.send_value(Command::StartSampling(micros))?;
+            self.send_value(Command::StartPolling(micros))?;
         }
         Ok(clamped)
     }
@@ -721,9 +711,10 @@ impl FridaBackend {
         Ok(instrumented)
     }
 
-    /// Turn sampling on or off for subsequent [`Backend::start`] calls.
-    pub fn set_sampling_enabled(&mut self, enabled: bool) {
-        self.sampling_requested = enabled;
+    /// Turn thread-state polling on or off for subsequent [`Backend::start`]
+    /// calls.
+    pub fn set_polling_enabled(&mut self, enabled: bool) {
+        self.polling_requested = enabled;
     }
 }
 
@@ -985,10 +976,10 @@ fn handle(script: &mut frida::Script<'_>, epoch: Nanos, command: Command) -> Res
             call(script, "uninstrument", Some(json!([index]))).map(Reply::Value)
         }
         Command::Resolve(name) => call(script, "resolve", Some(json!([name]))).map(Reply::Value),
-        Command::StartSampling(micros) => {
-            call(script, "startSampling", Some(json!([micros]))).map(Reply::Value)
+        Command::StartPolling(micros) => {
+            call(script, "startPolling", Some(json!([micros]))).map(Reply::Value)
         }
-        Command::StopSampling => call(script, "stopSampling", None).map(Reply::Value),
+        Command::StopPolling => call(script, "stopPolling", None).map(Reply::Value),
         Command::Symbolicate(addresses) => {
             let hex: Vec<String> = addresses.iter().map(|a| format!("{a:#x}")).collect();
             call(script, "symbolicate", Some(json!([hex]))).map(Reply::Value)
@@ -1038,7 +1029,6 @@ fn parse_agent_info(value: &Value) -> Result<AgentInfo> {
             .and_then(Value::as_str)
             .unwrap_or("unknown")
             .to_string(),
-        max_frames: value.get("maxFrames").and_then(Value::as_u64).unwrap_or(64) as usize,
         main_module: value.get("mainModule").and_then(parse_module),
     })
 }
@@ -1069,7 +1059,7 @@ fn parse_modules(value: &Value) -> Result<Vec<Module>> {
 /// Decode the agent's flat number arrays.
 ///
 /// Flat rather than structured because the RPC boundary is JSON: an object per
-/// sample would multiply the cost of every drain by the number of samples.
+/// record would multiply the cost of every drain by the number of records.
 /// Timestamps arrive as deltas from the agent's epoch, which is what keeps them
 /// inside a double's exact-integer range regardless of the machine's uptime.
 fn parse_drain(value: &Value, epoch: Nanos, batch: &mut DrainBatch) -> Result<()> {
@@ -1088,8 +1078,8 @@ fn parse_drain(value: &Value, epoch: Nanos, batch: &mut DrainBatch) -> Result<()
         .get("eventsDropped")
         .and_then(Value::as_u64)
         .unwrap_or(0);
-    batch.samples_dropped = value
-        .get("samplesDropped")
+    batch.states_dropped = value
+        .get("statesDropped")
         .and_then(Value::as_u64)
         .unwrap_or(0);
     batch.pending = value
@@ -1097,7 +1087,7 @@ fn parse_drain(value: &Value, epoch: Nanos, batch: &mut DrainBatch) -> Result<()
         .and_then(Value::as_u64)
         .unwrap_or(0)
         + value
-            .get("samplesPending")
+            .get("statesPending")
             .and_then(Value::as_u64)
             .unwrap_or(0);
 
@@ -1122,41 +1112,25 @@ fn parse_drain(value: &Value, epoch: Nanos, batch: &mut DrainBatch) -> Result<()
     }
 
     let flat = value
-        .get("samples")
+        .get("states")
         .and_then(Value::as_array)
-        .ok_or_else(|| protocol("no samples array"))?;
-    let mut i = 0usize;
-    while i < flat.len() {
-        if i + 5 > flat.len() {
-            return Err(protocol("truncated sample header"));
-        }
-        let delta = flat[i]
+        .ok_or_else(|| protocol("no thread states array"))?;
+    if flat.len() % 3 != 0 {
+        return Err(protocol("thread states are not a multiple of three"));
+    }
+    batch.states.reserve(flat.len() / 3);
+    for triple in flat.chunks_exact(3) {
+        let delta = triple[0]
             .as_u64()
-            .ok_or_else(|| protocol("bad sample time"))?;
-        let thread = flat[i + 1]
+            .ok_or_else(|| protocol("bad thread state time"))?;
+        let thread = triple[1]
             .as_u64()
-            .ok_or_else(|| protocol("bad sample thread"))? as u32;
-        let state = run_state(flat[i + 2].as_u64().unwrap_or(0));
-        let truncated = flat[i + 3].as_u64().unwrap_or(0) & 1 != 0;
-        let depth = flat[i + 4].as_u64().ok_or_else(|| protocol("bad depth"))? as usize;
-        i += 5;
-        if i + depth > flat.len() {
-            return Err(protocol("truncated sample frames"));
-        }
-        let frame_start = batch.frames.len() as u32;
-        for frame in &flat[i..i + depth] {
-            batch
-                .frames
-                .push(frame.as_u64().ok_or_else(|| protocol("bad frame"))?);
-        }
-        i += depth;
-        batch.samples.push(SampleHeader {
+            .ok_or_else(|| protocol("bad thread state thread"))? as u32;
+        let state = run_state(triple[2].as_u64().unwrap_or(0));
+        batch.states.push(StateRecord {
             timestamp: epoch + delta,
             thread,
             state,
-            truncated,
-            frame_start,
-            frame_len: depth as u32,
         });
     }
     Ok(())
@@ -1209,12 +1183,9 @@ mod tests {
             "quads": [0, 0, 259, 1000, 1, 0, 259, 5000],
             "eventsDropped": 3,
             "eventsPending": 0,
-            "samples": [
-                2000, 259, 1, 0, 3, 100, 200, 300,
-                3000, 7171, 3, 1, 1, 400
-            ],
-            "samplesDropped": 0,
-            "samplesPending": 7
+            "states": [2000, 259, 1, 3000, 7171, 3],
+            "statesDropped": 0,
+            "statesPending": 7
         });
         let mut batch = DrainBatch::default();
         parse_drain(&value, epoch, &mut batch).unwrap();
@@ -1225,33 +1196,33 @@ mod tests {
         assert_eq!(batch.events_dropped, 3);
         assert_eq!(batch.pending, 7);
 
-        assert_eq!(batch.samples.len(), 2);
-        let first = batch.samples[0];
-        assert_eq!(first.timestamp, epoch + 2000);
-        assert_eq!(first.state, RunState::Running);
-        assert!(!first.truncated);
         assert_eq!(
-            &batch.frames
-                [first.frame_start as usize..(first.frame_start + first.frame_len) as usize],
-            &[100, 200, 300]
+            batch.states,
+            [
+                StateRecord {
+                    timestamp: epoch + 2000,
+                    thread: 259,
+                    state: RunState::Running,
+                },
+                StateRecord {
+                    timestamp: epoch + 3000,
+                    thread: 7171,
+                    state: RunState::Waiting,
+                },
+            ]
         );
-        let second = batch.samples[1];
-        assert!(second.truncated, "the flag marks a stack cut at MAX_FRAMES");
-        assert_eq!(second.state, RunState::Waiting);
     }
 
     #[test]
     fn a_malformed_drain_is_an_error_not_a_silent_truncation() {
         let mut batch = DrainBatch::default();
-        // A sample header claiming more frames than were sent.
-        let value = json!({
-            "quads": [], "samples": [1000, 259, 1, 0, 9, 100, 200],
-        });
+        // Thread states come in triples.
+        let value = json!({ "quads": [], "states": [1000, 259, 1, 2000] });
         let err = parse_drain(&value, 0, &mut batch).unwrap_err();
-        assert!(err.to_string().contains("truncated sample frames"), "{err}");
+        assert!(err.to_string().contains("multiple of three"), "{err}");
 
         // Instrumentation events must come in quads.
-        let value = json!({ "quads": [0, 0, 259], "samples": [] });
+        let value = json!({ "quads": [0, 0, 259], "states": [] });
         let err = parse_drain(&value, 0, &mut DrainBatch::default()).unwrap_err();
         assert!(err.to_string().contains("multiple of four"), "{err}");
     }
@@ -1259,10 +1230,10 @@ mod tests {
     #[test]
     fn clearing_a_batch_keeps_its_capacity() {
         let mut batch = DrainBatch::default();
-        batch.frames.extend([1, 2, 3, 4]);
-        let capacity = batch.frames.capacity();
+        batch.events.extend([(0, 0, 259, 1), (1, 0, 259, 2)]);
+        let capacity = batch.events.capacity();
         batch.clear();
-        assert!(batch.frames.is_empty());
-        assert_eq!(batch.frames.capacity(), capacity, "buffers are reused");
+        assert!(batch.events.is_empty());
+        assert_eq!(batch.events.capacity(), capacity, "buffers are reused");
     }
 }

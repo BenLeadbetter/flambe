@@ -11,6 +11,11 @@
 //! Everything here compares against a *baseline run of the same target with
 //! nothing attached*, because the only honest way to state the cost of
 //! profiling is to measure the program with and without it.
+//!
+//! NOTE: since 2026-11-13 the agent polls thread states instead of sampling
+//! stacks. The "sampling" configurations below now measure the poll, so they
+//! no longer reproduce the sampler's numbers in `docs/m1-acquisition.md`; those
+//! were taken with the stack-walking sampler, which has been removed.
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
@@ -301,7 +306,7 @@ fn main() {
             }
             if configuration >= SAMPLING_200HZ {
                 session
-                    .set_sampling_interval(interval(configuration))
+                    .set_poll_interval(interval(configuration))
                     .expect("set interval");
                 session.start_capture().expect("start");
             }
@@ -516,7 +521,7 @@ fn main() {
                 let mut session = None;
                 if probes {
                     let mut s = Session::attach(target.pid).expect("attach");
-                    s.set_sampling_enabled(false).expect("disable sampling");
+                    s.set_polling_enabled(false).expect("disable polling");
                     for name in ["flambe_probe_b", "flambe_probe_c"] {
                         s.instrument(&FunctionSpec::Name(name.into()))
                             .expect("instrument");

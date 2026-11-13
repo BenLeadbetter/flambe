@@ -1,11 +1,12 @@
 //! The thread lanes, drawn from a plain model into ratatui's `TestBackend`.
 //!
 //! The capture is laid out so every column's contents are known by hand: ten
-//! columns of ~100 ms over 0–999 ms, and the samples placed inside them.
+//! columns of ~100 ms over 0–999 ms, and the polled thread states placed
+//! inside them.
 
 use flambe_app::{Action, Model, Target, reduce};
 use flambe_aquisition::RunState;
-use flambe_aquisition::testing::{BASE, Scripted, session_with};
+use flambe_aquisition::testing::{Scripted, session_with};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
@@ -14,10 +15,9 @@ use ratatui::style::{Color, Modifier};
 const MS: u64 = 1_000_000;
 
 fn at(thread: u32, ms: u64, state: RunState) -> Scripted {
-    Scripted::SampleIn {
+    Scripted::ThreadState {
         thread,
         timestamp: ms * MS,
-        frames: vec![BASE + 0x10],
         state,
     }
 }
@@ -25,8 +25,8 @@ fn at(thread: u32, ms: u64, state: RunState) -> Scripted {
 /// Idle over a frozen capture of two threads.
 ///
 /// Thread 259, column by column: all running, half and half, all waiting, one
-/// in three running, nothing at all, then one running sample in the last
-/// column. Thread 515 has one uninterruptible sample in column 5.
+/// in three running, nothing at all, then one running state in the last
+/// column. Thread 515 has one uninterruptible state in column 5.
 fn frozen() -> Model {
     use RunState::{Running, Uninterruptible, Waiting};
     let script = vec![

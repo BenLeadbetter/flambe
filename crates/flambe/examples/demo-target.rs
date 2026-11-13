@@ -7,20 +7,20 @@
 //!
 //! Two threads call `flambe_probe_a -> flambe_probe_b -> flambe_probe_c` in a
 //! loop, the same shape as `flambe-aquisition`'s C integration target. With two
-//! busy threads sampled at 1 kHz each, the header's sample count should rise by
-//! about 2,000 a second.
+//! busy threads polled at 1 kHz each, the capture's thread-state count should
+//! rise by about 2,000 a second.
 //!
 //! `--sleeper` adds a third thread that works for 200 ms and sleeps for 200 ms,
 //! so the thread lanes have a waiting state to show. It is off by default to
-//! keep the sample-rate check at two threads.
+//! keep the poll-rate check at two threads.
 //!
 //! An example may print; the no-stdout rule exists because the TUI owns the
 //! terminal, and this is not the TUI.
 
 use std::hint::black_box;
 
-/// Iterations of work in the leaf: about 100 µs per call in a debug build, slow
-/// enough that sampled stacks land inside it.
+/// Iterations of work in the leaf: about 100 µs per call in a debug build, so
+/// an instrumented call has a duration worth drawing.
 const WORK: u64 = 20_000;
 
 // NOTE: `no_mangle` and `extern "C"` keep the symbol names plain, so they can
@@ -30,8 +30,8 @@ const WORK: u64 = 20_000;
 #[inline(never)]
 pub extern "C" fn flambe_probe_c() {
     // NOTE: a `while`, not `for i in 0..WORK`: unoptimised, a range iterator is
-    // several calls deep, and the samples would land in `Range::next` instead of
-    // here.
+    // several calls deep, and the work would happen in `Range::next` instead of
+    // in this frame.
     let mut sink = 0u64;
     let mut i = 0;
     while i < WORK {
@@ -89,7 +89,7 @@ fn main() {
     }
 
     // NOTE: the main thread works too, and without `--sleeper` there is no
-    // third thread, so the capture has exactly two threads to check the sample
+    // third thread, so the capture has exactly two threads to check the poll
     // rate against.
     work();
 }

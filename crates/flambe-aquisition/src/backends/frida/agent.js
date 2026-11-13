@@ -5,9 +5,11 @@
 //
 //   * instrumentation -- Interceptor probes whose body is compiled C, writing
 //     entry/return records into a ring buffer;
-//   * sampling        -- a native thread inside the target that suspends each
-//     of the target's threads in turn, reads its register state and walks the
-//     frame-pointer chain into a second ring buffer.
+//   * thread states   -- a native thread inside the target that polls each of
+//     the target's threads for its run state into a second ring buffer. It
+//     never suspends a thread and never walks a stack: the views draw
+//     instrumented calls only (PLAN.md, the 2026-11-13 direction change), so
+//     the thread lanes are all this half feeds.
 //
 // Both stamp `clock_gettime_nsec_np(CLOCK_UPTIME_RAW)` and identify threads by
 // Mach thread port, so no conversion is needed between them -- which is the
@@ -36,14 +38,13 @@ const CLOCK_UPTIME_RAW = 8;
 const IRING = 1 << 18;
 const IREC_SIZE = 24;
 
-// Sample ring. Fixed-size slots rather than a packed stream: it costs memory,
-// but detecting a wrap becomes an integer comparison instead of a parse, and a
-// sampler that silently drops stacks is worse than one that admits it.
-const SRING = 4096;
-const MAX_FRAMES = 64;
-const SREC_SIZE = 16 + MAX_FRAMES * 8;
+// Thread-state ring. 2^14 records x 16 bytes = 256 KiB: at 1 kHz over a dozen
+// threads, over a second between drains. Fixed-size slots, so a wrap is an
+// integer comparison and is reported as dropped rather than hidden.
+const STATE_RING = 1 << 14;
+const STATE_REC_SIZE = 16;
 
-// Threads the sampler must not touch: its own, and Frida's. See denyList().
+// Threads the poller must not report: its own, and Frida's. See denyList().
 const MAX_DENY = 64;
 
 const probes = new Map();     // name/address key -> {listener, index}
@@ -54,34 +55,29 @@ let irecords = null;
 let ihead = null;
 let ireadCursor = 0;
 
-let srecords = null;
-let shead = null;
-let sreadCursor = 0;
+let precords = null;
+let phead = null;
+let preadCursor = 0;
 
 let denyList = null;
 let denyCount = null;
-let samplerStop = null;
-let samplerRunning = null;
+let pollerStop = null;
+let pollerRunning = null;
 let intervalUs = null;
 
 let t0 = null;
 let natives = {};
-let samplerThreadHandle = null;
 
 const SOURCE = `
 #include <gum/guminterceptor.h>
 
 #define ICAPACITY ${IRING}
 #define IMASK (ICAPACITY - 1)
-#define SCAPACITY ${SRING}
-#define SMASK (SCAPACITY - 1)
-#define MAX_FRAMES ${MAX_FRAMES}
+#define PCAPACITY ${STATE_RING}
+#define PMASK (PCAPACITY - 1)
 #define MAX_DENY ${MAX_DENY}
 #define CLOCK_UPTIME_RAW ${CLOCK_UPTIME_RAW}
 
-/* <mach/arm/thread_status.h> */
-#define ARM_THREAD_STATE64 6
-#define ARM_THREAD_STATE64_COUNT 68
 /* <mach/thread_info.h> */
 #define THREAD_BASIC_INFO 3
 #define THREAD_BASIC_INFO_COUNT 10
@@ -97,21 +93,8 @@ typedef struct {
 typedef struct {
   guint64 ts;
   guint32 thread;
-  guint16 state;     /* TH_STATE_* */
-  guint8 depth;
-  guint8 flags;      /* bit 0: stack hit MAX_FRAMES and was truncated */
-  guint64 frames[MAX_FRAMES];  /* leaf first */
-} SRec;
-
-typedef struct {
-  guint64 x[29];
-  guint64 fp;
-  guint64 lr;
-  guint64 sp;
-  guint64 pc;
-  guint32 cpsr;
-  guint32 pad;
-} ArmState;
+  guint32 state;     /* TH_STATE_*, or 0 when thread_info failed */
+} PRec;
 
 typedef struct {
   gint32 user_time[2];
@@ -126,27 +109,21 @@ typedef struct {
 
 extern IRec irecords[];
 extern gint ihead;
-extern SRec srecords[];
-extern gint shead;
+extern PRec precords[];
+extern gint phead;
 extern guint32 deny_list[];
 extern gint deny_count;
-extern gint sampler_stop;
-extern gint sampler_running;
+extern gint poller_stop;
+extern gint poller_running;
 extern gint interval_us;
 
 extern guint64 clock_gettime_nsec_np (int clock_id);
 extern guint mach_task_self (void);
 extern guint mach_thread_self (void);
 extern int task_threads (guint task, guint ** list, guint * count);
-extern int thread_suspend (guint thread);
-extern int thread_resume (guint thread);
-extern int thread_get_state (guint thread, int flavor, void * state, guint * count);
 extern int thread_info (guint thread, int flavor, void * info, guint * count);
 extern int mach_port_deallocate (guint task, guint name);
 extern int vm_deallocate (guint task, gpointer address, gsize size);
-extern gpointer pthread_from_mach_thread_np (guint thread);
-extern gpointer pthread_get_stackaddr_np (gpointer thread);
-extern gsize pthread_get_stacksize_np (gpointer thread);
 extern int pthread_create (gpointer * thread, gpointer attr,
                            gpointer (* start) (gpointer), gpointer arg);
 extern int usleep (guint usec);
@@ -187,7 +164,7 @@ push_event (guint32 kind, GumInvocationContext * ic)
 void onEnter (GumInvocationContext * ic) { push_event (0, ic); }
 void onLeave (GumInvocationContext * ic) { push_event (1, ic); }
 
-/* ----------------------------------------------------------------- sampler */
+/* ------------------------------------------------------------------ poller */
 
 static gboolean
 is_denied (guint thread)
@@ -206,106 +183,32 @@ is_denied (guint thread)
 }
 
 /*
- * Unwind one suspended thread by walking the frame-pointer chain.
+ * Record one thread's run state.
  *
- * Apple's arm64 ABI requires x29 to hold a valid frame pointer at every call
- * boundary, which is what makes this legitimate rather than a heuristic --
- * unlike a stack scan, every frame here is one the ABI says is there. The
- * cost is that a frame built by hand-written assembly or a JIT that does not
- * honour the ABI ends the walk.
- *
- * Everything is bounded by the thread's own stack, obtained from pthread, so
- * a corrupt chain terminates the walk rather than faulting the target.
+ * NOTE: thread_info only, never thread_suspend. A suspended thread reports
+ * TH_STATE_WAITING -- it is waiting on us -- and suspending every thread at
+ * 1 kHz is a cost the thread lanes have no use for.
  */
 static void
-sample_thread (guint thread, guint64 ts)
+poll_thread (guint thread, guint64 ts)
 {
-  ArmState state;
   BasicInfo info;
-  guint state_count = ARM_THREAD_STATE64_COUNT;
   guint info_count = THREAD_BASIC_INFO_COUNT;
-  gpointer pt;
-  guint64 lo, hi, fp, previous_fp;
   gint slot;
-  SRec * r;
-  guint8 depth = 0;
-  gboolean lr_pushed = FALSE;
+  PRec * r;
 
-  pt = pthread_from_mach_thread_np (thread);
-  if (pt == NULL)
-    return;
-  hi = (guint64) pthread_get_stackaddr_np (pt);
-  lo = hi - (guint64) pthread_get_stacksize_np (pt);
-  if (hi <= lo)
-    return;
-
-  /*
-   * NOTE: the run state is read *before* suspending. Once we have suspended
-   * the thread it reports TH_STATE_WAITING -- it is waiting on us -- so a
-   * spinning thread would look idle.
-   */
   if (thread_info (thread, THREAD_BASIC_INFO, &info, &info_count) != 0)
     info.run_state = 0;
 
-  if (thread_suspend (thread) != 0)
-    return;
-
-  if (thread_get_state (thread, ARM_THREAD_STATE64, &state, &state_count) != 0)
-  {
-    thread_resume (thread);
-    return;
-  }
-
-  slot = g_atomic_int_add (&shead, 1);
-  r = &srecords[slot & SMASK];
+  slot = g_atomic_int_add (&phead, 1);
+  r = &precords[slot & PMASK];
   r->ts = ts;
   r->thread = thread;
-  r->state = (guint16) info.run_state;
-  r->flags = 0;
-
-  r->frames[depth++] = state.pc;
-  if (state.lr != 0 && state.lr != state.pc)
-  {
-    r->frames[depth++] = state.lr;
-    lr_pushed = TRUE;
-  }
-
-  fp = state.fp;
-  previous_fp = state.sp;
-  while (depth < MAX_FRAMES)
-  {
-    guint64 next, ret;
-
-    /* Monotonic, aligned, and inside this thread's own stack, or we stop. */
-    if (fp <= previous_fp || fp < lo || fp + 16 > hi || (fp & 15) != 0)
-      break;
-
-    next = *((guint64 *) (gsize) fp);
-    ret = *((guint64 *) (gsize) (fp + 8));
-    if (ret == 0)
-      break;
-
-    /*
-     * When the sampled function has already established its frame, the return
-     * address is in both LR and the frame -- push it once. Only the first
-     * walked frame can collide this way, so genuine direct recursion (where
-     * consecutive frames legitimately share a return address) survives.
-     */
-    if (!(lr_pushed && depth == 2 && ret == state.lr))
-      r->frames[depth++] = ret;
-
-    previous_fp = fp;
-    fp = next;
-  }
-  if (depth == MAX_FRAMES)
-    r->flags |= 1;
-  r->depth = depth;
-
-  thread_resume (thread);
+  r->state = (guint32) info.run_state;
 }
 
 static gpointer
-sampler_main (gpointer data)
+poller_main (gpointer data)
 {
   guint task = mach_task_self ();
   guint self = mach_thread_self ();
@@ -313,7 +216,7 @@ sampler_main (gpointer data)
 
   (void) data;
 
-  while (flag_get (&sampler_stop) == 0)
+  while (flag_get (&poller_stop) == 0)
   {
     guint * threads = NULL;
     guint count = 0;
@@ -329,7 +232,7 @@ sampler_main (gpointer data)
         guint thread = threads[i];
 
         if (thread != self && !is_denied (thread))
-          sample_thread (thread, ts);
+          poll_thread (thread, ts);
         mach_port_deallocate (task, thread);
       }
       vm_deallocate (task, threads, count * sizeof (guint));
@@ -337,9 +240,8 @@ sampler_main (gpointer data)
 
     /*
      * Pace against an absolute deadline, not "sleep N after each pass", so the
-     * sample rate does not drift with how long a pass took. If we have fallen
-     * behind, reset the deadline instead of bursting to catch up: a burst
-     * would suspend every thread repeatedly in a tight loop.
+     * poll rate does not drift with how long a pass took. If we have fallen
+     * behind, reset the deadline instead of bursting to catch up.
      */
     next_tick += (guint64) flag_get (&interval_us) * 1000;
     now = clock_gettime_nsec_np (CLOCK_UPTIME_RAW);
@@ -349,27 +251,27 @@ sampler_main (gpointer data)
       next_tick = now;
   }
 
-  flag_set (&sampler_running, 0);
+  flag_set (&poller_running, 0);
   return NULL;
 }
 
 void
-flambe_start_sampler (void)
+flambe_start_poller (void)
 {
   gpointer thread;
 
-  if (flag_get (&sampler_running) != 0)
+  if (flag_get (&poller_running) != 0)
     return;
-  flag_set (&sampler_stop, 0);
-  flag_set (&sampler_running, 1);
-  if (pthread_create (&thread, NULL, sampler_main, NULL) != 0)
-    flag_set (&sampler_running, 0);
+  flag_set (&poller_stop, 0);
+  flag_set (&poller_running, 1);
+  if (pthread_create (&thread, NULL, poller_main, NULL) != 0)
+    flag_set (&poller_running, 0);
 }
 
 void
-flambe_stop_sampler (void)
+flambe_stop_poller (void)
 {
-  flag_set (&sampler_stop, 1);
+  flag_set (&poller_stop, 1);
 }
 `;
 
@@ -382,9 +284,7 @@ function findGlobalExport(name) {
 
 const NATIVE_SYMBOLS = [
   'clock_gettime_nsec_np', 'mach_task_self', 'mach_thread_self', 'task_threads',
-  'thread_suspend', 'thread_resume', 'thread_get_state', 'thread_info',
-  'mach_port_deallocate', 'vm_deallocate', 'pthread_from_mach_thread_np',
-  'pthread_get_stackaddr_np', 'pthread_get_stacksize_np', 'pthread_create',
+  'thread_info', 'mach_port_deallocate', 'vm_deallocate', 'pthread_create',
   'usleep',
 ];
 
@@ -427,10 +327,10 @@ function moduleList() {
 }
 
 /*
- * Which Mach threads must the sampler leave alone?
+ * Which Mach threads must the poller leave out?
  *
  * `Process.enumerateThreads()` reports the target's threads and hides Frida's
- * own; `task_threads()` in the C sampler sees everything. The difference is
+ * own; `task_threads()` in the C poller sees everything. The difference is
  * exactly Frida's thread pool, so the deny-list is that difference, recomputed
  * whenever the host drains. Recomputing matters: if Frida grows its pool
  * mid-session, those threads would otherwise start appearing in the profile as
@@ -481,31 +381,25 @@ function drainInstrumentation(limit) {
   return { quads: quads, dropped: dropped, pending: written - end };
 }
 
-function drainSamples(limit) {
-  const written = shead.readS32() >>> 0;
+function drainStates(limit) {
+  const written = phead.readS32() >>> 0;
   let dropped = 0;
-  if (written - sreadCursor > SRING) {
-    dropped = written - sreadCursor - SRING;
-    sreadCursor = written - SRING;
+  if (written - preadCursor > STATE_RING) {
+    dropped = written - preadCursor - STATE_RING;
+    preadCursor = written - STATE_RING;
   }
-  const end = Math.min(written, sreadCursor + limit);
-  // Flat, self-describing: [tsDelta, thread, state, flags, depth, ...frames].
-  // One array rather than an array of objects -- the RPC boundary is JSON, and
-  // objects would multiply its cost by the number of samples.
+  const end = Math.min(written, preadCursor + limit);
+  // Flat triples: [tsDelta, thread, state]. One array rather than an array of
+  // objects -- the RPC boundary is JSON, and objects would multiply its cost
+  // by the number of records.
   const flat = [];
-  for (let i = sreadCursor; i < end; i++) {
-    const rec = srecords.add((i & (SRING - 1)) * SREC_SIZE);
-    const depth = rec.add(14).readU8();
+  for (let i = preadCursor; i < end; i++) {
+    const rec = precords.add((i & (STATE_RING - 1)) * STATE_REC_SIZE);
     flat.push(rec.readU64().sub(t0).toNumber(),
               rec.add(8).readU32(),
-              rec.add(12).readU16(),
-              rec.add(15).readU8(),
-              depth);
-    for (let f = 0; f < depth; f++) {
-      flat.push(rec.add(16 + f * 8).readU64().toNumber());
-    }
+              rec.add(12).readU32());
   }
-  sreadCursor = end;
+  preadCursor = end;
   return { flat: flat, dropped: dropped, pending: written - end };
 }
 
@@ -514,26 +408,26 @@ rpc.exports = {
     irecords = Memory.alloc(IRING * IREC_SIZE);
     ihead = Memory.alloc(4);
     ihead.writeU32(0);
-    srecords = Memory.alloc(SRING * SREC_SIZE);
-    shead = Memory.alloc(4);
-    shead.writeU32(0);
+    precords = Memory.alloc(STATE_RING * STATE_REC_SIZE);
+    phead = Memory.alloc(4);
+    phead.writeU32(0);
     denyList = Memory.alloc(MAX_DENY * 4);
     denyCount = Memory.alloc(4);
     denyCount.writeS32(0);
-    samplerStop = Memory.alloc(4);
-    samplerStop.writeS32(0);
-    samplerRunning = Memory.alloc(4);
-    samplerRunning.writeS32(0);
+    pollerStop = Memory.alloc(4);
+    pollerStop.writeS32(0);
+    pollerRunning = Memory.alloc(4);
+    pollerRunning.writeS32(0);
     intervalUs = Memory.alloc(4);
     intervalUs.writeS32(1000);
 
     // tcc resolves gum's symbols on its own but not libSystem's, so every
-    // native entry point the probe and the sampler use is handed to it here.
+    // native entry point the probe and the poller use is handed to it here.
     const symbols = {
       irecords: irecords, ihead: ihead,
-      srecords: srecords, shead: shead,
+      precords: precords, phead: phead,
       deny_list: denyList, deny_count: denyCount,
-      sampler_stop: samplerStop, sampler_running: samplerRunning,
+      poller_stop: pollerStop, poller_running: pollerRunning,
       interval_us: intervalUs,
     };
     const missing = [];
@@ -570,8 +464,7 @@ rpc.exports = {
       pointerSize: Process.pointerSize,
       fridaVersion: Frida.version,
       instrumentationCapacity: IRING,
-      sampleCapacity: SRING,
-      maxFrames: MAX_FRAMES,
+      stateCapacity: STATE_RING,
       mainModule: main === null ? null
         : { name: main.name, path: main.path || null,
             base: main.base.toString(), size: main.size },
@@ -688,25 +581,24 @@ rpc.exports = {
     return { ok: false, error: 'no probe with index ' + index };
   },
 
-  startSampling: function (intervalMicros) {
+  startPolling: function (intervalMicros) {
     intervalUs.writeS32(Math.max(50, intervalMicros | 0));
     refreshDenyList();
-    samplerThreadHandle = new NativeFunction(cm.flambe_start_sampler, 'void', []);
-    samplerThreadHandle();
+    new NativeFunction(cm.flambe_start_poller, 'void', [])();
     return { ok: true, intervalUs: intervalUs.readS32(), denied: denyCount.readS32() };
   },
 
-  stopSampling: function () {
+  stopPolling: function () {
     if (cm === null) return { ok: true, alreadyStopped: true };
-    new NativeFunction(cm.flambe_stop_sampler, 'void', [])();
-    // Wait for the sampler thread to observe the flag and leave the CModule.
+    new NativeFunction(cm.flambe_stop_poller, 'void', [])();
+    // Wait for the poller thread to observe the flag and leave the CModule.
     // Unloading the script with that thread still inside it would tear the code
     // out from under a running thread.
     const deadline = Date.now() + 2000;
-    while (samplerRunning.readS32() !== 0 && Date.now() < deadline) {
+    while (pollerRunning.readS32() !== 0 && Date.now() < deadline) {
       Thread.sleep(0.002);
     }
-    return { ok: true, stopped: samplerRunning.readS32() === 0 };
+    return { ok: true, stopped: pollerRunning.readS32() === 0 };
   },
 
   /*
@@ -719,23 +611,23 @@ rpc.exports = {
     const cap = limit > 0 ? limit : 200000;
     refreshDenyList();
     const events = drainInstrumentation(cap);
-    const samples = drainSamples(cap);
+    const states = drainStates(cap);
     return {
       names: probeNames,
       quads: events.quads,
       eventsDropped: events.dropped,
       eventsPending: events.pending,
-      samples: samples.flat,
-      samplesDropped: samples.dropped,
-      samplesPending: samples.pending,
+      states: states.flat,
+      statesDropped: states.dropped,
+      statesPending: states.pending,
     };
   },
 
   stats: function () {
     return {
       instrumentationWritten: ihead === null ? 0 : ihead.readS32() >>> 0,
-      samplesWritten: shead === null ? 0 : shead.readS32() >>> 0,
-      sampling: samplerRunning !== null && samplerRunning.readS32() !== 0,
+      statesWritten: phead === null ? 0 : phead.readS32() >>> 0,
+      polling: pollerRunning !== null && pollerRunning.readS32() !== 0,
       probes: probeNames.length,
       denied: denyCount === null ? 0 : denyCount.readS32(),
     };

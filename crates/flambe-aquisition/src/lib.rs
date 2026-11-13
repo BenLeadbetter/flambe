@@ -121,7 +121,5 @@ pub use window::Window;
 /// to be able to forget which backend it has.
 #[cfg(target_os = "macos")]
 pub mod frida {
-    pub use crate::backends::frida::{
-        DEFAULT_SAMPLING_INTERVAL, FridaBackend, helper_process_count,
-    };
+    pub use crate::backends::frida::{DEFAULT_POLL_INTERVAL, FridaBackend, helper_process_count};
 }

@@ -163,9 +163,9 @@ fn an_agent_records_and_freezes_a_live_process_over_mcp() {
     let model: Value =
         serde_json::from_str(&session.call("wait_for", json!({"phase": "Idle"}))).unwrap();
     assert_eq!(model["capture"]["frozen"], true, "{model}");
-    // NOTE: two busy threads at 1 kHz for at least 300 ms.
+    // NOTE: two busy threads polled at 1 kHz for at least 300 ms.
     assert!(
-        model["capture"]["counts"]["samples"].as_u64() > Some(300),
+        model["capture"]["counts"]["thread_switches"].as_u64() > Some(300),
         "{model}"
     );
 

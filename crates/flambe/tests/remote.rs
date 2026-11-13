@@ -85,7 +85,7 @@ async fn serve_records_and_freezes_a_live_process_by_remote_control() {
     client.intent(Intent::ToggleRecording).await.unwrap();
     client
         .wait_until(TIMEOUT, |m| {
-            m["capture"]["counts"]["samples"].as_u64() > Some(200)
+            m["capture"]["counts"]["thread_switches"].as_u64() > Some(200)
         })
         .await
         .unwrap();
@@ -96,9 +96,9 @@ async fn serve_records_and_freezes_a_live_process_by_remote_control() {
         })
         .await
         .unwrap();
-    // NOTE: two busy threads at 1 kHz; the freeze can only add samples.
+    // NOTE: two busy threads polled at 1 kHz; the freeze can only add more.
     assert!(
-        model["capture"]["counts"]["samples"].as_u64() > Some(200),
+        model["capture"]["counts"]["thread_switches"].as_u64() > Some(200),
         "{model}"
     );
     assert!(model["capture"]["threads"].as_u64() >= Some(2), "{model}");
@@ -343,7 +343,7 @@ async fn the_session_survives_the_target(
     client.intent(Intent::ToggleRecording).await.unwrap();
     client
         .wait_until(TIMEOUT, |m| {
-            m["capture"]["counts"]["samples"].as_u64() > Some(200)
+            m["capture"]["counts"]["thread_switches"].as_u64() > Some(200)
         })
         .await
         .unwrap();
@@ -358,7 +358,7 @@ async fn the_session_survives_the_target(
     assert!(notice.contains(expect), "{model}");
     assert_eq!(model["capture"]["frozen"], true, "{model}");
     assert!(
-        model["capture"]["counts"]["samples"].as_u64() > Some(200),
+        model["capture"]["counts"]["thread_switches"].as_u64() > Some(200),
         "{model}"
     );
 

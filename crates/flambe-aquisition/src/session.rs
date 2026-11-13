@@ -238,17 +238,18 @@ impl Session {
         self.backend.instrumented()
     }
 
-    /// Turn sampling on or off for subsequent captures.
-    pub fn set_sampling_enabled(&mut self, enabled: bool) -> Result<()> {
-        self.backend.set_sampling_enabled(enabled)
+    /// Turn thread-state polling on or off for subsequent captures.
+    pub fn set_polling_enabled(&mut self, enabled: bool) -> Result<()> {
+        self.backend.set_polling_enabled(enabled)
     }
 
-    /// Ask for a sampling interval; returns what the backend will actually do.
-    pub fn set_sampling_interval(
+    /// Ask for a thread-state poll interval; returns what the backend will
+    /// actually do.
+    pub fn set_poll_interval(
         &mut self,
         interval: std::time::Duration,
     ) -> Result<std::time::Duration> {
-        self.backend.set_sampling_interval(interval)
+        self.backend.set_poll_interval(interval)
     }
 
     /// Start recording a new capture window.

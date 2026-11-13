@@ -24,7 +24,7 @@ fn fake_store() -> Store {
     start_executor();
     // NOTE: the scripted session is always pid 4242, whatever was asked for.
     let acquisition = Acquisition::spawn(Arc::new(|_pid| {
-        Ok(session_with(support::three_samples(), 0))
+        Ok(session_with(support::three_states(), 0))
     }))
     .expect("acquisition thread");
     store(Deps { acquisition })
@@ -77,7 +77,11 @@ async fn space_records_and_space_freezes_through_the_real_session() {
     let frozen = model.capture.expect("a frozen capture");
     assert_eq!(frozen.id(), recording);
     assert!(frozen.is_frozen());
-    assert_eq!(frozen.counts().samples, 3, "exactly the scripted samples");
+    assert_eq!(
+        frozen.counts().thread_switches,
+        3,
+        "exactly the scripted thread states"
+    );
 
     // The poll loop has stopped: nothing replaces the frozen capture.
     tokio::time::sleep(Duration::from_millis(150)).await;
@@ -156,7 +160,7 @@ async fn quitting_mid_recording_detaches_and_finishes() {
 async fn the_target_exiting_mid_recording_ends_the_session_and_keeps_the_capture() {
     start_executor();
     let acquisition = Acquisition::spawn(Arc::new(|_pid| {
-        let mut script = support::three_samples();
+        let mut script = support::three_states();
         script.push(Scripted::TargetExits);
         Ok(session_with(script, 0))
     }))
@@ -174,7 +178,7 @@ async fn the_target_exiting_mid_recording_ends_the_session_and_keeps_the_capture
     assert!(notice.message.contains("has exited"), "{}", notice.message);
     let capture = model.capture.expect("the capture is kept");
     assert!(capture.is_frozen());
-    assert_eq!(capture.counts().samples, 3);
+    assert_eq!(capture.counts().thread_switches, 3);
 
     store.dispatch(Action::Quit);
     wait_until(&store, "the quit", Model::finished).await;

@@ -5,17 +5,24 @@ description: Rules for Flambé's acquisition layer, which is how events get out 
 
 # Flambé acquisition
 
-`flambe-aquisition` gets samples and instrumentation events out of a running process.
+`flambe-aquisition` gets instrumentation events and thread states out of a running
+process.
 Its structure is the part of Flambé that is hardest to change later, so these rules are
 load-bearing. The crate is spelt `flambe-aquisition` on disk; match that rather than
 correcting it.
 
-## Samples and instrumentation are one timeline
+## Every event is on one timeline
 
-They are two `EventKind`s in one event stream, correlated by timestamp, thread and cpu.
-They are never two parallel subsystems with two data models. This is the load-bearing
-decision in the codebase, because every view Flambé will have depends on being able to
-line an exact instrumented call up against the samples around it.
+Instrumentation events and polled thread states are `EventKind`s in one event stream,
+correlated by timestamp, thread and cpu. They are never parallel subsystems with
+separate data models. This is the load-bearing decision in the codebase, because the
+views line an exact instrumented call up against what its thread was doing.
+
+**The live backend does not sample stacks.** Since 2026-11-13 the views draw
+instrumented calls only, so the Frida agent polls run states (`thread_info`, no
+suspend, no stack walk). `EventKind::Sample`, `CallTree` and Gecko import/export remain
+for offline profiles. Bringing a stack sampler back is a design change for the user to
+make, not an optimisation.
 
 ## Everything goes behind the `Backend` trait
 
@@ -25,7 +32,8 @@ future Linux or Windows backend possible.
 
 ## The hot path
 
-Samples arrive at about 1 kHz per thread, and instrumentation events arrive far faster.
+Thread states arrive at about 1 kHz per thread, and instrumentation events arrive far
+faster.
 
 - Intern strings and stacks.
 - Don't allocate per event.
@@ -42,7 +50,7 @@ Types here that could end up in the store also follow the value rules in the
 
 ## Build on existing engines
 
-Use samply and the Gecko profile format for sampling, and Frida or DTrace for
+Use the Gecko profile format for interchange, and Frida or DTrace for
 instrumentation. Writing a sampler or a profile format from scratch needs a
 justification in PLAN.md, not just a preference.
 
