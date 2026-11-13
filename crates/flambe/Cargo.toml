@@ -35,6 +35,7 @@ tracing-oslog = { workspace = true }
 
 [dev-dependencies]
 flambe-app = { workspace = true }
+flambe-aquisition = { workspace = true }
 flambe-ipc = { workspace = true }
 tokio = { workspace = true }
 serde_json = { workspace = true }

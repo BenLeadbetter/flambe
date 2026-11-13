@@ -6,7 +6,7 @@ later slices.
 
 # Slice 2 — thread lanes and the time selection
 
-Status: **tests pass; live run pending** (2026-11-10).
+Status: **done** (2026-11-13). Tests passed on 2026-11-10; the live run was on 2026-11-13, over MCP.
 
 Reproduce:
 
@@ -15,6 +15,9 @@ cargo test                                   # everything below except the live 
 just run-example --sleeper                   # prints pid=<N>; a third thread blocks half the time
 just run attach <N>                          # space, wait, space, then ← → and shift+← →
 ```
+
+The live run below was driven through `flambe mcp` instead of a terminal; the same
+intents work there (see [remote-control.md](remote-control.md)).
 
 ## What exists
 
@@ -96,6 +99,60 @@ threads at 1 kHz (960,000 events), over 20 runs:
 
 Measured with a throwaway test over `FakeBackend` (not kept in the suite, since a timing
 assertion would be flaky). `Lanes::build` was timed alone, not the terminal draw.
+
+## The live run
+
+On 2026-11-13, macOS, arm64, unprivileged, debug build. An agent drove the headless
+Flambé that `flambe mcp` starts, attached to `demo-target --sleeper`, and read back
+`state` and `screen`. Nobody was at a terminal.
+
+**Recording.** Record, then freeze, gave 5.14 s, **3 threads, 15,222 samples, 0 dropped**.
+That is about 2,960 a second, three threads at 1 kHz. The session's freeze log line agrees:
+`samples=15222 threads=3 dropped=0`. The sleeper is sampled while it is asleep, so it
+shows as waiting in its lane, not as a gap.
+
+**The lanes**, at 120×30 (111 lane columns, 46.3 ms each):
+
+```
+tid 259  ███████████████████████████████████████████████████████████████████████████████████████████████████████████████
+tid 7171 ░░░░▓███▓░░░░▓███▒░░░▒████▒░░░▒███▓░░░░▓███▓░░░▒████▒░░░▒████░░░░▓███▓░░░░▓███▒░░░▒████▒░░░▓███▓░░░░▓███▓░░░▒██
+tid 7427 ███████████████████████████████████████████████████████████████████████████████████████████████████████████████
+```
+
+- The sleeper's period is about 8.7 columns, which is 400 ms: 200 ms working and 200 ms
+  asleep, as written.
+- The `▓`/`▒` columns at each edge are columns that straddle a transition.
+
+**The cursor and the selection.**
+
+| Intent                       | What the model and screen showed                                                     |
+| ---------------------------- | ------------------------------------------------------------------------------------ |
+| `MoveCursor` 10, first press | the cursor at column 0, as designed (a first press ignores `by`)                     |
+| `MoveCursor` 10              | the cursor at column 10, 0.463 s                                                     |
+| `MoveCursor` 20, `extend`    | `selected 0.463s – 1.435s (0.972s)`: 21 whole columns (10 to 30 inclusive) × 46.3 ms |
+| redraw at 80×12              | the cursor still at 1.388 s, drawn in column 19 of 71: a resize moved nothing        |
+| `ClearSelection`             | the anchor and the window range were cleared, and the cursor kept its place          |
+| record again                 | the cursor was forgotten; a `MoveCursor` while recording was ignored                 |
+
+The log had no warnings and recorded every intent. Detach let go of the target cleanly.
+
+This run now runs in every `just test`, as
+`the_lanes_show_a_sleeping_thread_and_select_whole_columns` in
+`crates/flambe/tests/remote.rs`. It checks the sleeper's lane, and checks the selection
+against the same `TimeScale` the reducer and the lanes use.
+
+**What remote control cannot see.**
+
+- **Colour.** The screen is text, so waiting and blocked (both `░`) look the same there.
+  `tests/lanes.rs` checks the colours.
+- **Real key delivery.** Whether the terminal delivers shift+arrows. `tests/shell.rs` covers
+  the key map, but not the terminal itself.
+
+**Seen, not fixed:**
+
+- At 80 columns, the header's sample count and the legend are cut off at the right edge.
+- Lanes are labelled `tid N`, although the threads are named `worker` and `sleeper`.
+  That is B3 in `.ben/m2-bugs.md`.
 
 ## Not done, on purpose
 

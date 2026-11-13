@@ -4,8 +4,8 @@
 > live processes, and a capture now projects into a call tree and round-trips through the
 > Firefox Profiler's format. (M2 has one outstanding manual check; see its milestone.)
 > M3 is under way: its first slice — the store, acquisition as an effect, logging and
-> `space` record/freeze in a bare TUI — is done, and its second — thread lanes with a time
-> selection — passes its tests and awaits a live run. The flame graph, the call tree and
+> `space` record/freeze in a bare TUI — is done, and so is its second — thread lanes with a
+> time selection, checked live over MCP. The flame graph, the call tree and
 > everything after are still design intent. This document captures that intent and the order in which to attack it.
 >
 > **Direction change (2026-11-13): the views show instrumented calls only.** Sampled
@@ -587,7 +587,7 @@ Constraints inherited from M0 — see
 - `space` record/freeze against a live process.
 - Logging to both sinks, since from here on stdout is unavailable for debugging.
 
-> **Status: slice 1 of 4 done; slice 2 tested, live run pending** — `flambe-app`, the
+> **Status: slices 1 and 2 of 4 done** — `flambe-app`, the
 > `flambe` binary with both log sinks, a `flambe-tui` shell that records and freezes a live
 > process, and thread lanes coloured by sampled run state with a cursor and a time
 > selection. Findings: [docs/m3-app.md](docs/m3-app.md). Next, per the 2026-11-13
@@ -603,6 +603,9 @@ Constraints inherited from M0 — see
 >   width.** A resize moves nothing, and the reducer stays pure.
 > - **Building the lanes per draw costs ~4.8 ms per million events in release, 85 ms in
 >   debug.** Affordable at UI rate for a release build; see open question 10.
+> - **The live run was done by an agent over MCP** (2026-11-13), with no one at the
+>   terminal. Remote control sees glyphs, not colours, so it cannot tell waiting from
+>   blocked; `tests/lanes.rs` covers the colours.
 >
 > From slice 1:
 >

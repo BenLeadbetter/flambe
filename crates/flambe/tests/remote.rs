@@ -10,6 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use flambe_app::Intent;
+use flambe_aquisition::lanes::TimeScale;
 use flambe_ipc::Client;
 use serde_json::Value;
 
@@ -35,9 +36,10 @@ fn demo_target() -> PathBuf {
         .join("demo-target")
 }
 
-/// Start the demo target and read the pid it announces.
-fn start_demo_target() -> (Reap, u32) {
+/// Start the demo target with `args` and read the pid it announces.
+fn start_demo_target(args: &[&str]) -> (Reap, u32) {
     let mut child = Command::new(demo_target())
+        .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -60,7 +62,7 @@ fn phase_is(name: &'static str) -> impl Fn(&Value) -> bool {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn serve_records_and_freezes_a_live_process_by_remote_control() {
-    let (_target, pid) = start_demo_target();
+    let (_target, pid) = start_demo_target(&[]);
     let socket = std::env::temp_dir().join(format!("fl-e2e-{}.sock", std::process::id()));
     let mut flambe = Reap(
         Command::new(env!("CARGO_BIN_EXE_flambe"))
@@ -134,12 +136,136 @@ async fn serve_records_and_freezes_a_live_process_by_remote_control() {
     assert!(!socket.exists(), "the socket outlived flambe");
 }
 
+/// M3 slice 2's live run, kept: the lanes show a thread that sleeps half the
+/// time, and a selection made by remote control is whole columns of the same
+/// scale the lanes are drawn with.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_lanes_show_a_sleeping_thread_and_select_whole_columns() {
+    let (_target, pid) = start_demo_target(&["--sleeper"]);
+    let socket = std::env::temp_dir().join(format!("fl-e2e-lanes-{}.sock", std::process::id()));
+    let mut flambe = Reap(
+        Command::new(env!("CARGO_BIN_EXE_flambe"))
+            .args(["serve", "--attach", &pid.to_string(), "--socket"])
+            .arg(&socket)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("flambe serve"),
+    );
+
+    let mut client = Client::connect(&socket, TIMEOUT).await.expect("connect");
+    let model = client
+        .wait_until(TIMEOUT, |m| phase_is("Idle")(m) || m["notice"].is_object())
+        .await
+        .unwrap();
+    assert!(phase_is("Idle")(&model), "the attach failed: {model}");
+
+    // NOTE: wait on the capture's own clock, not the test's: 1.2 s is three
+    // of the sleeper's 400 ms cycles, however slowly the polls arrive.
+    client.intent(Intent::ToggleRecording).await.unwrap();
+    client
+        .wait_until(TIMEOUT, |m| {
+            m["capture"]["duration_ns"].as_u64() > Some(1_200_000_000)
+        })
+        .await
+        .unwrap();
+    client.intent(Intent::ToggleRecording).await.unwrap();
+    let model = client
+        .wait_until(TIMEOUT, |m| {
+            phase_is("Idle")(m) && m["capture"]["frozen"] == true
+        })
+        .await
+        .unwrap();
+    assert_eq!(model["capture"]["threads"], 3, "{model}");
+
+    let screen = client.screen(120, 30).await.unwrap();
+    let lanes: Vec<&str> = screen
+        .text
+        .lines()
+        .filter(|l| l.starts_with("tid "))
+        .collect();
+    assert_eq!(lanes.len(), 3, "{}", screen.text);
+    // NOTE: a share, not an exact count: a column straddling a transition is
+    // `▒` or `▓`, and the busy threads can be caught waiting now and then.
+    let waiting = |lane: &str| {
+        let glyphs = lane.chars().filter(|c| "█▓▒░".contains(*c)).count();
+        lane.chars().filter(|&c| c == '░').count() as f64 / glyphs as f64
+    };
+    let sleepy: Vec<_> = lanes.iter().filter(|l| waiting(l) > 0.25).collect();
+    assert_eq!(sleepy.len(), 1, "one lane should sleep:\n{}", screen.text);
+    assert!(
+        sleepy[0].contains('█'),
+        "the sleeper works too:\n{}",
+        screen.text
+    );
+
+    // The first press puts the cursor at column 0; then 10 right, then drag 20.
+    let columns = screen.lane_columns;
+    for (by, extend) in [(1, false), (10, false), (20, true)] {
+        client
+            .intent(Intent::MoveCursor {
+                by,
+                columns,
+                extend,
+            })
+            .await
+            .unwrap();
+    }
+    let span = &model["capture"]["span"];
+    let scale = TimeScale::new(
+        (span[0].as_u64().unwrap(), span[1].as_u64().unwrap()),
+        columns,
+    )
+    .unwrap();
+    let (from, to) = (scale.start_of(10), scale.end_of(30));
+    let model = client
+        .wait_until(TIMEOUT, |m| m["anchor"].is_u64())
+        .await
+        .unwrap();
+    assert_eq!(model["anchor"], from, "{model}");
+    assert_eq!(model["cursor"], scale.start_of(30), "{model}");
+    // NOTE: the window ends at the end of the cursor's column, not its start,
+    // so the column under the cursor is selected.
+    assert_eq!(
+        model["window"]["range"],
+        serde_json::json!([from, to]),
+        "{model}"
+    );
+
+    let screen = client.screen(120, 30).await.unwrap();
+    let marker = screen
+        .text
+        .lines()
+        .find(|l| l.contains('<'))
+        .unwrap_or_else(|| panic!("no selection marker:\n{}", screen.text));
+    let (left, right) = (marker.find('<').unwrap(), marker.find('>').unwrap());
+    // NOTE: byte offsets, which are columns here: the marker line is ASCII.
+    assert_eq!(right - left, 20, "21 columns, 10 to 30:\n{}", screen.text);
+    assert!(screen.text.contains("selected "), "{}", screen.text);
+
+    client.intent(Intent::ClearSelection).await.unwrap();
+    let model = client
+        .wait_until(TIMEOUT, |m| m["anchor"].is_null())
+        .await
+        .unwrap();
+    assert!(model["window"]["range"].is_null(), "{model}");
+    assert_eq!(model["cursor"], scale.start_of(30), "the cursor stays");
+
+    client.intent(Intent::Quit).await.unwrap();
+    drop(client);
+    let status = tokio::task::spawn_blocking(move || flambe.0.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(status.success(), "{status}");
+}
+
 /// Issue #2: a `frida-helper` that outlived Flambé held its inherited stdout, so
 /// `flambe serve | anything` never finished. Flambé never writes to stdout, so
 /// the pipe reaches EOF exactly when nothing that inherited it is left alive.
 #[tokio::test(flavor = "multi_thread")]
 async fn no_frida_helper_holds_flambes_stdout_after_it_quits() {
-    let (_target, pid) = start_demo_target();
+    let (_target, pid) = start_demo_target(&[]);
     let socket = std::env::temp_dir().join(format!("fl-e2e-pipe-{}.sock", std::process::id()));
     let mut flambe = Reap(
         Command::new(env!("CARGO_BIN_EXE_flambe"))
@@ -191,7 +317,7 @@ async fn the_session_survives_the_target(
     expect: &str,
     orphans_helper: bool,
 ) {
-    let (mut target, pid) = start_demo_target();
+    let (mut target, pid) = start_demo_target(&[]);
     let socket = std::env::temp_dir().join(format!(
         "fl-e2e-lost-{}-{}.sock",
         std::process::id(),

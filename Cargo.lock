@@ -739,6 +739,7 @@ dependencies = [
  "clap",
  "crossterm",
  "flambe-app",
+ "flambe-aquisition",
  "flambe-ipc",
  "flambe-tui",
  "futures",
