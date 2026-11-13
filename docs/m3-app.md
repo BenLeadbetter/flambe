@@ -46,6 +46,27 @@ Same rate, same lanes, a quarter of the cost. The sleeper-lane E2E test
 (`the_lanes_show_a_sleeping_thread_and_select_whole_columns`) passed unchanged on the
 poll. That is the evidence the poll reads run state as the sampler did.
 
+## 3b: the UI component policy
+
+Every piece of the TUI is now a `Component` (`crates/flambe-tui/src/component.rs`).
+The policy and its testing rules are in
+[crates/flambe-tui/README.md](../crates/flambe-tui/README.md) and the `ui-components`
+skill.
+
+- **What moved.** The header, the thread lanes (including the body text shown before
+  there is a capture), the notice line and the key bar are components. `keys.rs` and
+  its `action_for` are gone. Each component's `on_key` handles its own keys, and the
+  `Shell` offers a key to the lanes, then the key bar. A key release never reaches a
+  component.
+- **One drawing path.** `shell::draw`, which remote control's `screen` uses, calls the
+  same `props` and `render` functions as the mounted shell. A test checks that the two
+  drawings are identical.
+- **Layout state is a component's `View`.** The lanes' width, which `MoveCursor` needs,
+  moved from a `Cell` on the shell into the lanes component's `View`.
+- **Tests are per component** (`tests/header.rs`, `keybar.rs`, `lanes.rs`,
+  `notice.rs`), each from props alone. `tests/shell.rs` keeps the layout, the key
+  routing and the single uniflow glue test.
+
 # Slice 2 — thread lanes and the time selection
 
 Status: **done** (2026-11-13). Tests passed on 2026-11-10; the live run was on 2026-11-13, over MCP.

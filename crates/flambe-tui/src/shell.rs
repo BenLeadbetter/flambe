@@ -1,88 +1,88 @@
-//! The application shell: the header, the views, a notice line and the key bar.
+//! The application shell: lays out the components and routes keys to them.
+//!
+//! It has no behaviour of its own. Every key is offered to the components in
+//! turn, and every pixel is drawn by one of them.
 
-use std::cell::Cell;
-
-use flambe_app::{Action, Model, Phase, Severity};
+use flambe_app::{Action, Model};
 use ratatui::backend::TestBackend;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style, Stylize};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::{Frame, Terminal};
-use uniflow::{Context, Deps, Read, Reader};
+use uniflow::{Context, Deps, Reader};
 
-use crate::keys::action_for;
-use crate::lanes;
+use crate::component::{Mounted, render_model};
+use crate::header::Header;
+use crate::keybar::KeyBar;
+use crate::lanes::ThreadLanes;
+use crate::notice::NoticeLine;
 
-/// The status header, the body, a notice line and the key bar.
+/// The status header, the thread lanes, a notice line and the key bar.
 ///
-/// Its whole contract is a reader of the model and a context to dispatch into.
+/// Its whole contract is a reader of the model and a context to dispatch into;
+/// each component zooms the one and maps the other.
 pub struct Shell<D: Deps = ()> {
-    model: Reader<Model>,
-    context: Context<Action, D>,
-    /// How many columns the thread lanes were last drawn across.
-    ///
-    /// NOTE: layout, not model state. It is what turns "one column right" into
-    /// a span of time, and only the last draw knows it.
-    lane_columns: Cell<u16>,
+    header: Mounted<Header, D>,
+    lanes: Mounted<ThreadLanes, D>,
+    notice: Mounted<NoticeLine, D>,
+    keys: Mounted<KeyBar, D>,
 }
 
 impl<D: Deps> Shell<D> {
     pub fn new(model: Reader<Model>, context: Context<Action, D>) -> Self {
         Shell {
-            model,
-            context,
-            lane_columns: Cell::new(0),
+            header: Mounted::new(&model, &context),
+            lanes: Mounted::new(&model, &context),
+            notice: Mounted::new(&model, &context),
+            keys: Mounted::new(&model, &context),
         }
     }
 
-    /// Dispatch whatever this key means. Returns whether it meant anything.
+    /// Offer a key to each component in turn. Returns whether any took it.
+    ///
+    /// A release never counts: with the kitty keyboard protocol a terminal
+    /// reports them, and none of Flambé's keys act on letting go.
     pub fn handle_key(&self, key: crossterm::event::KeyEvent) -> bool {
-        match action_for(key, self.lane_columns.get()) {
-            Some(intent) => {
-                self.context.dispatch(intent.into());
-                true
-            }
-            None => false,
+        if key.kind == crossterm::event::KeyEventKind::Release {
+            return false;
         }
+        self.lanes.handle_key(key) || self.keys.handle_key(key)
     }
 
     pub fn draw(&self, frame: &mut Frame) {
-        self.lane_columns.set(draw(frame, &self.model.get()));
+        let [header, body, notice, keys] = areas(frame.area());
+        self.header.draw(frame, header);
+        self.lanes.draw(frame, body);
+        self.notice.draw(frame, notice);
+        self.keys.draw(frame, keys);
+    }
+
+    /// How many columns the thread lanes were last drawn across.
+    pub fn lane_columns(&self) -> u16 {
+        self.lanes.view(|v| v.columns)
     }
 }
 
-/// Draw a model. Separate from [`Shell`] so a test can draw one directly.
-///
-/// Returns how many columns the thread lanes were drawn across (`0` without
-/// lanes), for [`action_for`].
-pub fn draw(frame: &mut Frame, model: &Model) -> u16 {
-    let [header, body, notice, keys] = Layout::vertical([
+fn areas(area: Rect) -> [Rect; 4] {
+    Layout::vertical([
         // Two lines inside the border: the status, then the dropped-events warning.
         Constraint::Length(4),
         Constraint::Min(1),
         Constraint::Length(1),
         Constraint::Length(1),
     ])
-    .areas(frame.area());
+    .areas(area)
+}
 
-    frame.render_widget(
-        Paragraph::new(header_lines(model)).block(Block::default().borders(Borders::ALL)),
-        header,
-    );
-    let columns = draw_body(frame, body, model);
-    if let Some(n) = &model.notice {
-        let style = match n.severity {
-            Severity::Warning => Style::default().fg(Color::Yellow),
-            Severity::Error => Style::default().fg(Color::Red),
-        };
-        frame.render_widget(
-            Paragraph::new(Span::styled(n.message.to_string(), style)),
-            notice,
-        );
-    }
-    frame.render_widget(Paragraph::new(key_bar(model)).dim(), keys);
-    columns
+/// Draw a model, as [`Shell::draw`] would with that model in its store.
+///
+/// Returns how many columns the thread lanes were drawn across (`0` without
+/// lanes): the width a `MoveCursor` intent needs.
+pub fn draw(frame: &mut Frame, model: &Model) -> u16 {
+    let [header, body, notice, keys] = areas(frame.area());
+    render_model::<Header>(model, frame, header);
+    let lanes = render_model::<ThreadLanes>(model, frame, body);
+    render_model::<NoticeLine>(model, frame, notice);
+    render_model::<KeyBar>(model, frame, keys);
+    lanes.columns
 }
 
 /// Draw a model off-screen at a size, as text: what a user at a terminal that
@@ -111,84 +111,4 @@ pub fn screen_text(model: &Model, width: u16, height: u16) -> (String, u16) {
         .collect::<Vec<_>>()
         .join("\n");
     (text, columns)
-}
-
-/// The header, in PLAN.md §5's shape.
-pub fn header_lines(model: &Model) -> Vec<Line<'static>> {
-    let process = match (&model.target, model.phase) {
-        (Some(t), _) => format!("Process: {} ({})", t.pid, t.backend.name),
-        (None, Phase::Attaching { pid }) => format!("Process: attaching to {pid}…"),
-        (None, _) => "Process: none".to_string(),
-    };
-    let recording = match model.phase {
-        Phase::Recording { .. } => Span::styled(
-            "Recording: ON",
-            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
-        ),
-        Phase::Starting => Span::raw("Recording: starting…"),
-        Phase::Freezing => Span::raw("Recording: freezing…"),
-        Phase::Detaching => Span::raw("Detaching…"),
-        _ => Span::raw("Recording: OFF"),
-    };
-
-    let mut first = vec![Span::raw(process), Span::raw("   "), recording];
-    let mut second = Vec::new();
-    if let Some(capture) = &model.capture {
-        let threads = capture.threads().filter(|t| !t.is_agent).count();
-        // NOTE: calls rather than `capture.len()`. Most events are polled
-        // thread states, which the lanes show; a count of them means nothing.
-        let counts = capture.counts();
-        first.push(Span::raw(format!(
-            "   {} capture   {} threads   {} calls",
-            seconds(capture.duration()),
-            threads,
-            counts.function_enters,
-        )));
-        if capture.dropped() > 0 {
-            second.push(Span::styled(
-                format!(
-                    "{} events dropped: the target outran the drain, so this capture is incomplete",
-                    capture.dropped()
-                ),
-                Style::default().fg(Color::Yellow),
-            ));
-        }
-    }
-    vec![Line::from(first), Line::from(second)]
-}
-
-fn draw_body(frame: &mut Frame, area: Rect, model: &Model) -> u16 {
-    let text = match (&model.capture, model.phase) {
-        (_, Phase::Detached) => "Not attached.".to_string(),
-        (Some(c), _) if !c.is_empty() => return lanes::draw(frame, area, model, c),
-        (None, Phase::Idle) => "Press space to record.".to_string(),
-        (Some(c), Phase::Recording { .. }) => format!("Recording capture {}…", c.id()),
-        (Some(c), _) => format!(
-            "Capture {} is empty. Press space to record another.",
-            c.id()
-        ),
-        (None, _) => String::new(),
-    };
-    frame.render_widget(Paragraph::new(text), area);
-    0
-}
-
-fn key_bar(model: &Model) -> Line<'static> {
-    let space = if model.phase.is_recording() {
-        "[space] freeze"
-    } else {
-        "[space] record"
-    };
-    let frozen = model.capture.as_ref().is_some_and(|c| c.is_frozen());
-    if frozen && !model.phase.is_recording() {
-        Line::from(format!(
-            "{space}  [←→] move  [shift ←→] select  [esc] whole capture  [q] quit"
-        ))
-    } else {
-        Line::from(format!("{space}  [q] quit"))
-    }
-}
-
-fn seconds(nanos: u64) -> String {
-    format!("{:.2}s", nanos as f64 / 1e9)
 }

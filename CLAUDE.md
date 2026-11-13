@@ -2,8 +2,9 @@
 
 Guidance for Claude Code working in this repository. Detailed rules live in
 project skills under `.claude/skills/` and load when the work needs them:
-`architecture` (flambe-app, the store, stored types), `acquisition` (backends, the event
-path, macOS permissions), `verification` (testing and proving work done), `logging`
+`architecture` (flambe-app, the store, stored types), `ui-components` (flambe-tui: the
+component policy and how UI is tested), `acquisition` (backends, the event path, macOS
+permissions), `verification` (testing and proving work done), `logging`
 (tracing conventions) and `bugs` (the GitHub issue tracker).
 
 ## What this project is

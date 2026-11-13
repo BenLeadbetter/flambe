@@ -1,0 +1,55 @@
+---
+name: ui-components
+description: Flambé's UI component policy. Use this whenever you write, change, review or test anything in flambe-tui (a view, widget, panel, pane, key binding, the shell's layout or key routing, the remote-control screen), and whenever you add a new piece of UI such as the symbol browser, flame graph or call-stack tab. Also use it for questions like "where does this UI state live?", "how does a key reach the store?" or "how do I test this view?", even if the user never says "component".
+---
+
+# Flambé UI components
+
+The full policy is `crates/flambe-tui/README.md`. Read it before writing a component.
+The rules that matter most:
+
+## Every piece of UI is a `Component`
+
+The trait is `flambe_tui::Component` (`crates/flambe-tui/src/component.rs`). A component
+is a marker type with four associated pieces:
+
+- **`Props`**: what it draws. A stored value, following the `architecture` skill:
+  `Arc<str>` not `String`, `rpds::VectorSync` not `Vec`, cheap `PartialEq`.
+- **`props(&Model) -> Props`**: the selector. `Mounted` zooms the model's `Reader`
+  with it.
+- **`Action`**: its own enum of what it can ask for, plus
+  `impl From<Action> for Intent`. Never map straight to `flambe_app::Action`: going
+  through `Intent` is what stops a UI forging a result.
+- **`View`**: layout remembered from the last draw. Never model state.
+
+`on_key` and `render` are pure functions of the props and the view.
+
+## Rules
+
+- **No component touches a store, `Session`, `Backend` or `Deps`.** If it needs data,
+  the data goes in the model and the component selects it.
+- **Actions name their target.** Resolve the selected row against the props in `on_key`,
+  then dispatch `Instrument { address }`, not "toggle the selected row".
+- **Expensive props zoom in two stages.** Override `Component::zoom`: first a cheap
+  select of the inputs, then the costly build. Otherwise uniflow rebuilds the props on
+  every model change, about 30 times a second while recording.
+- **The `Shell` composes and routes keys, nothing more.** A component that takes free
+  text goes first in the key order while it is editing.
+- **One drawing path.** `shell::draw` and remote control's `screen` render through the
+  same `props` and `render` functions. Never special-case one of them.
+
+## Testing
+
+Each component gets `crates/flambe-tui/tests/<component>.rs`, covering:
+
+- `props`;
+- every key in `on_key`, including the ones it must ignore;
+- `render` into `TestBackend`, asserting text, colour and modifiers;
+- the `Action`-to-`Intent` mapping.
+
+`tests/shell.rs` holds the layout, key routing and the single uniflow glue test.
+
+**E2E tests assert on the model, not the screen.** The UI is covered exhaustively at the
+component boundary, which is the justification. Don't add new `screen` assertions to
+`crates/flambe/tests/`. The `verification` skill covers the rest of how to prove a
+change.

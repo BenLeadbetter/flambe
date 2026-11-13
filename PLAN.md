@@ -308,6 +308,23 @@ life of a capture. With persistent tables that clone is seven reference counts, 
 structure in the table. The
 convention was not a tax here; it removed a real leak.
 
+### UI components
+
+Every piece of the TUI is a **component** (`flambe_tui::Component`, policy in
+[crates/flambe-tui/README.md](crates/flambe-tui/README.md)). It meets the store at two
+uniflow types only:
+
+- **props going down**: a `Reader` zoomed from the model by a pure selector, holding
+  stored values (`Arc`, `rpds`);
+- **its own action enum going up**: mapped through `Intent` onto the store's `Action`
+  with `Context::map`, so a component can ask for nothing a remote client cannot.
+
+Key handling and drawing are pure functions of the props. So every component is
+tested exhaustively from a props value, with no store or backend. E2E tests over the
+socket then assert on the model, not the screen. Props that are expensive to build zoom
+in two stages, so uniflow's `==` dedupe stops a 30 Hz recording poll from rebuilding
+them.
+
 ### Logging and diagnostics
 
 [`tracing`](https://crates.io/crates/tracing) throughout, one convention in every crate.

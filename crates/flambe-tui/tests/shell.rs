@@ -1,35 +1,20 @@
-//! The shell, drawn from a plain model into ratatui's `TestBackend`: no store,
-//! no terminal, no process.
+//! The shell: how it lays out and routes keys to its components, and the one
+//! glue test that a mounted component really reads down and dispatches up.
+//! Each component's own behaviour is tested from its props in its own file.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use flambe_app::{Action, Intent, Model, Notice, Target, reduce};
+mod support;
+
+use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
+use flambe_app::{Action, Model, Notice};
 use flambe_aquisition::RunState;
-use flambe_aquisition::testing::{Scripted, session_with};
-use flambe_tui::{Shell, action_for};
+use flambe_aquisition::testing::Scripted;
+use flambe_tui::Shell;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use uniflow::{Read, Write};
 
-fn screen(model: &Model) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(100, 10)).unwrap();
-    terminal
-        .draw(|f| {
-            flambe_tui::shell::draw(f, model);
-        })
-        .unwrap();
-    let buffer = terminal.backend().buffer();
-    (0..buffer.area.height)
-        .map(|y| {
-            (0..buffer.area.width)
-                .map(|x| buffer[(x, y)].symbol())
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
+use support::{buffer, press, recorded, text, with_kind};
 
-/// A model recording a capture of three thread states, with five events
-/// dropped.
 fn recording() -> Model {
     let script = (0..3)
         .map(|i| Scripted::ThreadState {
@@ -38,103 +23,77 @@ fn recording() -> Model {
             state: RunState::Running,
         })
         .collect();
-    let mut session = session_with(script, 5);
-    let target = Target {
-        pid: session.pid(),
-        backend: session.backend_info().clone(),
-    };
-    let id = session.start_capture().unwrap();
-    let snapshot = session.poll().unwrap();
-    [
-        Action::Attach(session.pid()),
-        Action::Attached(target),
-        Action::ToggleRecording,
-        Action::RecordingStarted(id),
-        Action::CaptureAdvanced(snapshot),
-    ]
-    .into_iter()
-    .fold(Model::default(), |m, a| reduce(m, a).0)
+    recorded(script, 5, false)
+}
+
+fn screen(model: &Model) -> String {
+    text(&buffer(100, 10, |f, _| {
+        flambe_tui::shell::draw(f, model);
+    }))
 }
 
 #[test]
-fn the_header_says_what_is_being_recorded() {
-    let text = screen(&recording());
-    assert!(text.contains("Process: 4242 (fake)"), "{text}");
-    assert!(text.contains("Recording: ON"), "{text}");
-    assert!(text.contains("1.00s capture"), "{text}");
-    assert!(text.contains("1 threads"), "{text}");
-    assert!(!text.contains("samples"), "nothing is sampled: {text}");
-    assert!(text.contains("0 calls"), "{text}");
-    assert!(text.contains("5 events dropped"), "{text}");
-    assert!(text.contains("[space] freeze"), "{text}");
-}
-
-#[test]
-fn detached_says_so_and_shows_the_notice() {
+fn the_shell_stacks_header_lanes_notice_and_keys() {
     let model = Model {
         notice: Some(Notice::error("could not attach to pid 1: no such process")),
         ..Model::default()
     };
     let text = screen(&model);
-    assert!(text.contains("Process: none"), "{text}");
-    assert!(text.contains("Recording: OFF"), "{text}");
-    assert!(text.contains("could not attach to pid 1"), "{text}");
-    assert!(text.contains("[space] record"), "{text}");
-}
-
-fn press(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
-    KeyEvent::new(code, modifiers)
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines[1].contains("Process: none"), "{text}");
+    assert!(lines[4].starts_with("Not attached."), "{text}");
+    assert!(lines[8].starts_with("could not attach to pid 1"), "{text}");
+    assert!(lines[9].starts_with("[space] record"), "{text}");
 }
 
 #[test]
-fn space_records_and_q_or_ctrl_c_quits() {
-    let action = |k| action_for(k, 80).map(|a: Intent| format!("{a:?}"));
-    assert_eq!(
-        action(press(KeyCode::Char(' '), KeyModifiers::NONE)).as_deref(),
-        Some("ToggleRecording")
-    );
-    assert_eq!(
-        action(press(KeyCode::Char('q'), KeyModifiers::NONE)).as_deref(),
-        Some("Quit")
-    );
-    assert_eq!(
-        action(press(KeyCode::Char('c'), KeyModifiers::CONTROL)).as_deref(),
-        Some("Quit")
-    );
-    assert_eq!(action(press(KeyCode::Char('c'), KeyModifiers::NONE)), None);
+fn remote_controls_screen_is_the_shells_drawing() {
+    let model = recording();
+    let (text, columns) = flambe_tui::screen_text(&model, 100, 10);
+    let drawn: Vec<String> = screen(&model)
+        .lines()
+        .map(|l| l.trim_end().to_string())
+        .collect();
+    assert_eq!(text, drawn.join("\n"));
+    assert_eq!(columns, 92, "100 wide, less `tid 259 ` for the label");
 }
 
-#[test]
-fn releasing_space_does_not_toggle_again() {
-    let mut release = press(KeyCode::Char(' '), KeyModifiers::NONE);
-    release.kind = KeyEventKind::Release;
-    assert!(action_for(release, 80).is_none());
-}
-
-#[test]
-fn the_shell_reads_down_and_dispatches_up() {
-    // A plain `State` stands in for the app store going down, and a store that
-    // only records what it is sent stands in for it going up. The shell cannot
-    // tell either from the real thing.
-    uniflow::manual_spawner::init().expect("executor");
+/// A plain `State` stands in for the app store going down, and a store that
+/// only records what it is sent stands in for it going up. No component can
+/// tell either from the real thing.
+fn mounted() -> (
+    uniflow::State<Model>,
+    uniflow::Store<Vec<String>, Action>,
+    Shell,
+) {
+    // NOTE: the executor is process-global; a second init in this binary fails
+    // harmlessly.
+    let _ = uniflow::manual_spawner::init();
     let state = uniflow::State::new(Model::default());
     let sent = uniflow::Store::new(Vec::<String>::new(), |mut log: Vec<String>, a: Action| {
         log.push(format!("{a:?}"));
         log
     });
     let shell = Shell::new(state.reader(), sent.context());
+    (state, sent, shell)
+}
+
+#[test]
+fn the_shell_reads_down_and_dispatches_up() {
+    let (state, sent, shell) = mounted();
 
     state.set(recording());
     let mut terminal = Terminal::new(TestBackend::new(100, 10)).unwrap();
     terminal.draw(|f| shell.draw(f)).unwrap();
     let drawn = format!("{:?}", terminal.backend().buffer());
     assert!(drawn.contains("Recording: ON"), "{drawn}");
+    assert_eq!(shell.lane_columns(), 92);
 
+    // The key bar's key, then the lanes' key with the width they were drawn
+    // at, then a key nothing takes.
     assert!(shell.handle_key(press(KeyCode::Char(' '), KeyModifiers::NONE)));
-    assert!(!shell.handle_key(press(KeyCode::Char('x'), KeyModifiers::NONE)));
-    // An arrow moves by a column of the lanes as last drawn: 100 wide, less
-    // `tid 259 ` for the label.
     assert!(shell.handle_key(press(KeyCode::Right, KeyModifiers::NONE)));
+    assert!(!shell.handle_key(press(KeyCode::Char('x'), KeyModifiers::NONE)));
     uniflow::manual_spawner::step();
     assert_eq!(
         sent.get(),
@@ -146,34 +105,12 @@ fn the_shell_reads_down_and_dispatches_up() {
 }
 
 #[test]
-fn arrows_move_shift_selects_and_escape_clears() {
-    let action = |code, modifiers| action_for(press(code, modifiers), 40).map(|a| format!("{a:?}"));
-    let moved = |by: i32, extend: bool| {
-        Some(format!(
-            "MoveCursor {{ by: {by}, columns: 40, extend: {extend} }}"
-        ))
-    };
-    assert_eq!(action(KeyCode::Left, KeyModifiers::NONE), moved(-1, false));
-    assert_eq!(action(KeyCode::Right, KeyModifiers::SHIFT), moved(1, true));
-    assert_eq!(
-        action(KeyCode::Char('h'), KeyModifiers::NONE),
-        moved(-1, false)
-    );
-    assert_eq!(
-        action(KeyCode::Char('L'), KeyModifiers::SHIFT),
-        moved(1, true)
-    );
-    assert_eq!(
-        action(KeyCode::Esc, KeyModifiers::NONE).as_deref(),
-        Some("ClearSelection")
-    );
-}
-
-#[test]
-fn holding_an_arrow_keeps_moving_but_holding_space_does_not_toggle() {
-    let mut repeat = press(KeyCode::Right, KeyModifiers::NONE);
-    repeat.kind = KeyEventKind::Repeat;
-    assert!(action_for(repeat, 40).is_some());
-    repeat.code = KeyCode::Char(' ');
-    assert!(action_for(repeat, 40).is_none());
+fn a_released_key_reaches_no_component() {
+    let (_state, sent, shell) = mounted();
+    for code in [KeyCode::Char(' '), KeyCode::Right, KeyCode::Char('q')] {
+        let release = with_kind(press(code, KeyModifiers::NONE), KeyEventKind::Release);
+        assert!(!shell.handle_key(release));
+    }
+    uniflow::manual_spawner::step();
+    assert!(sent.get().is_empty());
 }

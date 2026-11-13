@@ -16,11 +16,10 @@ once.
 
 - reducer behaviour (`crates/flambe-app/tests/reducer.rs`)
 - projections and the profile model
-- views
+- UI components, each from its props alone, as the `ui-components` skill describes.
+  `crates/flambe-tui/tests/lanes.rs` shows the pattern.
 
-Draw a view into ratatui's `TestBackend` from a plain model and assert on the screen
-text. `crates/flambe-tui/tests/shell.rs` shows the pattern. `flambe_aquisition::testing`
-has `Scripted` backends and `session_with` for building sessions without a process.
+`flambe_aquisition::testing` has `Scripted` backends and `session_with` for building sessions without a process.
 
 **Doctests** are for what the docs promise. When a doc comment states behaviour (a wire
 format, an error case, a guarantee such as a socket's mode), show it as an example on
@@ -42,8 +41,9 @@ on the reducer alone.
 them for what the lower rungs can't reach:
 
 - a live attach through the binary: CLI, logging, the acquisition thread, a real target
-- the whole loop a user runs (attach, record, freeze, select), checked on the model and
-  on the screen
+- the whole loop a user runs (attach, record, freeze, select), checked on the model.
+  New E2E tests do not assert on the screen: the UI is covered at the component
+  boundary (see the `ui-components` skill).
 - process lifecycle, such as the target exiting mid-capture (issue #1), or Flambé
   detaching cleanly on quit
 

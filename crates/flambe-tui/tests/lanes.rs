@@ -4,13 +4,18 @@
 //! columns of ~100 ms over 0–999 ms, and the polled thread states placed
 //! inside them.
 
-use flambe_app::{Action, Model, Target, reduce};
+mod support;
+
+use crossterm::event::{KeyCode, KeyModifiers};
+use flambe_app::{Action, Intent, Model, Phase};
 use flambe_aquisition::RunState;
-use flambe_aquisition::testing::{Scripted, session_with};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
+use flambe_aquisition::testing::Scripted;
+use flambe_tui::Component;
+use flambe_tui::lanes::{LanesAction, Props, ThreadLanes, View};
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
+
+use support::{apply, buffer, press, recorded, row};
 
 const MS: u64 = 1_000_000;
 
@@ -41,48 +46,18 @@ fn frozen() -> Model {
         at(515, 550, Uninterruptible),
         at(259, 999, Running),
     ];
-    let mut session = session_with(script, 0);
-    let target = Target {
-        pid: session.pid(),
-        backend: session.backend_info().clone(),
-    };
-    let id = session.start_capture().unwrap();
-    let snapshot = session.poll().unwrap();
-    let capture = session.freeze().unwrap();
-    apply(
-        Model::default(),
-        [
-            Action::Attach(session.pid()),
-            Action::Attached(target),
-            Action::ToggleRecording,
-            Action::RecordingStarted(id),
-            Action::CaptureAdvanced(snapshot),
-            Action::ToggleRecording,
-            Action::CaptureFrozen(capture),
-        ],
-    )
-}
-
-fn apply(model: Model, actions: impl IntoIterator<Item = Action>) -> Model {
-    actions.into_iter().fold(model, |m, a| reduce(m, a).0)
+    recorded(script, 0, true)
 }
 
 /// Draw only the lanes, `width` wide: the label is `tid 259` plus a space, so
 /// 18 leaves exactly ten columns of time.
 fn draw(model: &Model, width: u16, height: u16) -> (Buffer, u16) {
-    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-    let mut columns = 0;
-    let capture = model.capture.clone().unwrap();
-    terminal
-        .draw(|f| columns = flambe_tui::lanes::draw(f, f.area(), model, &capture))
-        .unwrap();
-    (terminal.backend().buffer().clone(), columns)
-}
-
-fn row(buffer: &Buffer, y: u16) -> String {
-    (0..buffer.area.width)
-        .map(|x| buffer[(x, y)].symbol())
-        .collect()
+    let mut view = View::default();
+    let props = ThreadLanes::props(model);
+    let drawn = buffer(width, height, |f, area| {
+        ThreadLanes::render(&props, &mut view, f, area)
+    });
+    (drawn, view.columns)
 }
 
 /// The lane cells of row `y`, past the label.
@@ -139,4 +114,70 @@ fn threads_that_do_not_fit_are_counted_not_dropped() {
     // saying a lane is missing rather than silently showing half the threads.
     let (buffer, _) = draw(&frozen(), 18, 4);
     assert_eq!(row(&buffer, 1).trim_end(), "+2 more threads");
+}
+
+#[test]
+fn without_a_capture_the_body_says_what_to_do() {
+    let says = |phase| {
+        let props = Props {
+            phase,
+            ..Props::default()
+        };
+        let mut view = View::default();
+        let drawn = buffer(40, 3, |f, area| {
+            ThreadLanes::render(&props, &mut view, f, area)
+        });
+        assert_eq!(
+            view.columns, 0,
+            "no lanes, nothing for a cursor to move over"
+        );
+        row(&drawn, 0)
+    };
+    assert!(says(Phase::Detached).starts_with("Not attached."));
+    assert!(says(Phase::Idle).starts_with("Press space to record."));
+}
+
+#[test]
+fn arrows_move_by_a_column_of_the_last_draw_and_shift_selects() {
+    let view = View { columns: 40 };
+    let on =
+        |code, modifiers| ThreadLanes::on_key(&Props::default(), &view, press(code, modifiers));
+    let moved = |by, extend| {
+        Some(LanesAction::Move {
+            by,
+            columns: 40,
+            extend,
+        })
+    };
+    assert_eq!(on(KeyCode::Left, KeyModifiers::NONE), moved(-1, false));
+    assert_eq!(on(KeyCode::Right, KeyModifiers::SHIFT), moved(1, true));
+    assert_eq!(on(KeyCode::Char('h'), KeyModifiers::NONE), moved(-1, false));
+    assert_eq!(on(KeyCode::Char('l'), KeyModifiers::NONE), moved(1, false));
+    assert_eq!(on(KeyCode::Char('H'), KeyModifiers::SHIFT), moved(-1, true));
+    assert_eq!(on(KeyCode::Char('L'), KeyModifiers::SHIFT), moved(1, true));
+    assert_eq!(
+        on(KeyCode::Esc, KeyModifiers::NONE),
+        Some(LanesAction::ClearSelection)
+    );
+    assert_eq!(on(KeyCode::Char(' '), KeyModifiers::NONE), None);
+}
+
+#[test]
+fn its_actions_are_the_cursor_intents() {
+    assert_eq!(
+        Intent::from(LanesAction::Move {
+            by: -3,
+            columns: 80,
+            extend: true
+        }),
+        Intent::MoveCursor {
+            by: -3,
+            columns: 80,
+            extend: true
+        }
+    );
+    assert_eq!(
+        Intent::from(LanesAction::ClearSelection),
+        Intent::ClearSelection
+    );
 }

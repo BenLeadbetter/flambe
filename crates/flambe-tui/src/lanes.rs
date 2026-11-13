@@ -1,12 +1,15 @@
 //! The thread lanes: each thread's polled run state across the capture, and
 //! the time selection made over them.
 //!
-//! The lanes are built from the model at draw time
+//! The lanes are built from the props at draw time
 //! ([`Lanes::build`](flambe_aquisition::Lanes::build)), always over the whole
 //! capture: this is the overview the selection is made *in*, so it must not
 //! zoom into the selection itself.
 
-use flambe_app::{Model, Phase};
+use std::sync::Arc;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use flambe_app::{Intent, Model, Phase};
 use flambe_aquisition::{Bucket, Capture, Lanes, Nanos, RunState, ThreadId, TimeScale, Window};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -15,14 +18,121 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
+use crate::component::Component;
+
 /// Thread labels are cut to this, so a long name cannot squeeze out the lanes.
 const MAX_LABEL: usize = 16;
 
+pub struct ThreadLanes;
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Props {
+    pub phase: Phase,
+    pub capture: Option<Arc<Capture>>,
+    pub window: Window,
+    pub cursor: Option<Nanos>,
+}
+
+/// Layout from the last draw.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct View {
+    /// How many columns of time the lanes were laid across: what a cursor key
+    /// moves by. `0` when nothing was drawn.
+    pub columns: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LanesAction {
+    /// Move the cursor `by` columns of a lane `columns` wide, extending the
+    /// selection if `extend`.
+    Move {
+        by: i32,
+        columns: u16,
+        extend: bool,
+    },
+    ClearSelection,
+}
+
+impl From<LanesAction> for Intent {
+    fn from(action: LanesAction) -> Intent {
+        match action {
+            LanesAction::Move {
+                by,
+                columns,
+                extend,
+            } => Intent::MoveCursor {
+                by,
+                columns,
+                extend,
+            },
+            LanesAction::ClearSelection => Intent::ClearSelection,
+        }
+    }
+}
+
+impl Component for ThreadLanes {
+    type Props = Props;
+    type Action = LanesAction;
+    type View = View;
+
+    fn props(model: &Model) -> Props {
+        Props {
+            phase: model.phase,
+            capture: model.capture.clone(),
+            window: model.window.clone(),
+            cursor: model.cursor,
+        }
+    }
+
+    /// Arrows move the cursor, with shift to select, and `esc` clears the
+    /// selection. Repeats count, so holding an arrow keeps moving.
+    fn on_key(_: &Props, view: &View, key: KeyEvent) -> Option<LanesAction> {
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let step = |by, extend| {
+            Some(LanesAction::Move {
+                by,
+                columns: view.columns,
+                extend,
+            })
+        };
+        match key.code {
+            KeyCode::Left => step(-1, shift),
+            KeyCode::Right => step(1, shift),
+            // NOTE: not every terminal reports shift on an arrow key, so the
+            // vi keys are there too, with capitals for extending.
+            KeyCode::Char('h') => step(-1, false),
+            KeyCode::Char('l') => step(1, false),
+            KeyCode::Char('H') => step(-1, true),
+            KeyCode::Char('L') => step(1, true),
+            KeyCode::Esc => Some(LanesAction::ClearSelection),
+            _ => None,
+        }
+    }
+
+    fn render(props: &Props, view: &mut View, frame: &mut Frame, area: Rect) {
+        view.columns = 0;
+        let text = match (&props.capture, props.phase) {
+            (_, Phase::Detached) => "Not attached.".to_string(),
+            (Some(c), _) if !c.is_empty() => {
+                view.columns = draw(frame, area, props, c);
+                return;
+            }
+            (None, Phase::Idle) => "Press space to record.".to_string(),
+            (Some(c), Phase::Recording { .. }) => format!("Recording capture {}…", c.id()),
+            (Some(c), _) => format!(
+                "Capture {} is empty. Press space to record another.",
+                c.id()
+            ),
+            (None, _) => String::new(),
+        };
+        frame.render_widget(Paragraph::new(text), area);
+    }
+}
+
 /// Draw the lanes for `capture` into `area`. Returns how many columns of time
-/// they were laid across, which is what a cursor key moves by; `0` when there
-/// was no room or nothing to draw.
-pub fn draw(frame: &mut Frame, area: Rect, model: &Model, capture: &Capture) -> u16 {
-    let title = match model.phase {
+/// they were laid across; `0` when there was no room or nothing to draw.
+fn draw(frame: &mut Frame, area: Rect, props: &Props, capture: &Capture) -> u16 {
+    let title = match props.phase {
         Phase::Recording { .. } => format!(" Threads · recording capture {} ", capture.id()),
         _ => format!(" Threads · capture {}, frozen ", capture.id()),
     };
@@ -49,11 +159,11 @@ pub fn draw(frame: &mut Frame, area: Rect, model: &Model, capture: &Capture) -> 
     .areas(inner);
 
     let scale = lanes.scale();
-    let selected = model
+    let selected = props
         .window
         .range()
         .map(|(from, to)| (scale.column_of(from), scale.column_of(to)));
-    let cursor = model.cursor.map(|at| scale.column_of(at));
+    let cursor = props.cursor.map(|at| scale.column_of(at));
 
     // NOTE: one row is kept back to say how many threads did not fit, rather
     // than letting them vanish off the bottom.
@@ -100,7 +210,7 @@ pub fn draw(frame: &mut Frame, area: Rect, model: &Model, capture: &Capture) -> 
         selected,
         cursor,
     );
-    frame.render_widget(Paragraph::new(info_line(model, capture, scale)), info);
+    frame.render_widget(Paragraph::new(info_line(props, capture, scale)), info);
     columns
 }
 
@@ -164,10 +274,10 @@ fn draw_ruler(buffer: &mut Buffer, area: Rect, selected: Option<(u16, u16)>, cur
 }
 
 /// What is selected, in seconds from the start of the capture, then the legend.
-pub fn info_line(model: &Model, capture: &Capture, scale: TimeScale) -> Line<'static> {
+pub fn info_line(props: &Props, capture: &Capture, scale: TimeScale) -> Line<'static> {
     let origin = capture.span().map_or(0, |(from, _)| from);
     let at = |t: Nanos| seconds(t.saturating_sub(origin));
-    let place = match (model.window.range(), model.cursor) {
+    let place = match (props.window.range(), props.cursor) {
         (Some((from, to)), _) => format!(
             "selected {} – {} ({})",
             at(from),
@@ -179,7 +289,7 @@ pub fn info_line(model: &Model, capture: &Capture, scale: TimeScale) -> Line<'st
             at(cursor),
             seconds(scale.end_of(0) - scale.start_of(0) + 1)
         ),
-        (None, None) if model.phase.is_recording() => String::new(),
+        (None, None) if props.phase.is_recording() => String::new(),
         (None, None) => "whole capture".to_string(),
     };
     let mut spans = vec![Span::raw(format!("{place:<44}"))];
