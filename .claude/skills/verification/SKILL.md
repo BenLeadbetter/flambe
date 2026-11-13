@@ -95,23 +95,35 @@ through MCP.** Don't hand the user steps to follow.
    third thread that blocks half the time.
 2. Drive Flambé with the `flambe` MCP server's tools:
    - `intent` with `{"Attach":{"pid":N}}`, then `wait_for` phase `Idle`.
-   - `intent` `"ToggleRecording"`, then `wait_for` `Recording`. Let it run, send
-     `"ToggleRecording"` again, then `wait_for` `Idle`.
+   - `intent` `ToggleRecording`, then `wait_for` `Recording`. Let it run, send
+     `ToggleRecording` again, then `wait_for` `Idle`. A unit variant is the bare
+     string. Passing it with its JSON quotes (`"\"ToggleRecording\""`) fails with
+     "unknown variant".
    - `state` gives the numbers. `screen` gives what a user would see, at any size.
-   - `MoveCursor` takes `lane_columns` from `screen`.
+   - `MoveCursor` takes `lane_columns` from `screen`. The first move puts the cursor at
+     one end and ignores `by`.
+   - Finish with `Detach`, not `Quit`. `Quit` ends the headless Flambé the MCP server
+     owns, and the tools then fail until the server reconnects.
 
    With no `--socket`, `flambe mcp` starts and stops a headless Flambé of its own. To
    drive a TUI the user has open, they start it with
    `FLAMBE_IPC=/tmp/f.sock just run attach <N>`, and you use an MCP server registered
    with `--socket /tmp/f.sock`.
 
+   **The server runs the binary it was started with.** `flambe mcp` starts its
+   `flambe serve` once, at startup, so a rebuild reaches the tools only after the
+   server reconnects (`/mcp`, or a Claude Code restart). Before a check, compare the
+   start time of the running `flambe mcp` (`ps -o lstart= -p <pid>`) with the mtime of
+   `target/debug/flambe`.
+
    **If the `flambe` tools are not available**, ask the user to register the server and
    restart Claude Code:
    `cargo build -p flambe && claude mcp add flambe -- "$PWD/target/debug/flambe" mcp`.
-   Note that the server runs whatever binary was last built, so rebuild before a check.
-   Until it is registered, get the same results with
-   `just serve --attach <N> --socket /tmp/f.sock` in the background, sending request
-   lines with `socat` (see docs/remote-control.md).
+   If it is registered but "failed to connect" (`CONNECTION_CLOSED`), run
+   `claude mcp get flambe`. The usual causes are a missing `mcp` argument, which runs
+   the TUI instead, and a relative path. Until it is registered, get the same results
+   with `just serve --attach <N> --socket /tmp/f.sock` in the background, sending
+   request lines with `socat` or `nc -U` (see docs/remote-control.md).
 
 3. Read Flambé's own logs. It never prints to the terminal.
    - `just log` streams the unified log (subsystem `dev.flambe`).
@@ -119,11 +131,14 @@ through MCP.** Don't hand the user steps to follow.
      MCP is logged at `info`.
    - `FLAMBE_LOG=debug` raises the level. The default is `info`.
 4. Clean up. Kill `demo-target` and any `flambe serve` you started, and check with
-   `pgrep -fl flambe`.
+   `pgrep -fl flambe`. The MCP server's own `flambe mcp` and `flambe serve` pair is
+   expected to stay.
 
 Expected values you can check against:
 
-- About 2,000 samples a second, from two busy threads sampled at 1 kHz.
+- About 2,000 samples a second, from two busy threads sampled at 1 kHz. With
+  `--sleeper`, about 3,000: the sleeper is sampled while it sleeps too, as waiting.
+- With `--sleeper`, its lane alternates `█` and `░` with a 400 ms period.
 - The freeze log line reports the same sample count as the frozen capture in `state`.
 
 **Only hand steps to the user for real terminal behaviour**, such as key handling,
