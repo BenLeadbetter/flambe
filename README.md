@@ -1,8 +1,8 @@
 # Flambé
 
-**An interactive profiling workbench for macOS.** Sample broadly, find something
-suspicious, instrument exactly that function on the still-running process, record again
-— in seconds, from the terminal.
+**An interactive profiling workbench for macOS.** Choose a few functions, instrument
+them in the still-running process, see exactly their calls, follow the slow one back up
+its call stack, instrument more, record again — in seconds, from the terminal.
 
 > **Status: pre-alpha.** The acquisition layer is real and tested against live
 > processes — attach, sample, instrument a chosen function, get exact entry/exit events
@@ -27,12 +27,14 @@ Conventional profilers collect everything, then let you look at it. Flambé inve
           └──────────────────────  instrument it
 ```
 
-You start with cheap statistical sampling — thread lanes, CPU occupancy, a flame graph.
-You spot that `updateNodes()` looks expensive but you cannot tell why. You put the cursor
-on it and press `i`. Flambé instruments that one function in the live process. You press
-`space` to record a two-second window. Now you have _exact_ calls — count, total time,
-median, and what they called — laid over the same timeline as the samples. You see
-`expensiveThing()` inside it. Press `i` again. Repeat.
+Flambé shows you only what you asked for. Attach, and you see thread lanes — which
+threads are running, blocked or waiting — and nothing else. Open the symbol browser,
+type `update`, and press `i` on `updateScene()`. Flambé instruments that one function in
+the live process. Press `space` to record a two-second window. Now the flame graph holds
+_exact_ calls of `updateScene()` — count, total time, median — and nothing you did not
+choose. One call is slow. Select it and open the call-stack tab: it shows how that call
+was reached, including callers nobody has instrumented. Press `i` on the frames you
+suspect. Record again. Repeat.
 
 No recompiling. No relaunching. No leaving the terminal.
 
@@ -68,13 +70,14 @@ can, it stands on their engines rather than writing new ones.
 │  render     ░░█████████████████████████████████              │
 │  worker-1   ░░░░░░████████████████████░░░░░░░                │
 │             <------ selected window ------>                  │
-├──────────────────────────────────────────────────────────────┤
-│ Call tree                                                    │
-│ > renderFrame()                             38.2%            │
-│   > updateScene()                           21.4%            │
-│     > updateNodes()                         17.9%            │
-├──────────────────────────────────────────────────────────────┤
-│ [space] record  [enter] inspect  [i] instrument  [←→] zoom   │
+├──────────────────────────────┬───────────────────────────────┤
+│ Flame graph (instrumented)   │ [Symbols]  Call stack         │
+│ renderFrame        82 ms     │ filter: update_               │
+│  updateScene  41ms ·····     │   I  function                 │
+│   updateNodes 35ms           │   X  updateScene              │
+│                              │      updateLights             │
+├──────────────────────────────┴───────────────────────────────┤
+│ [space] record  [tab] symbols/stack  [i] toggle instrumented │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -87,9 +90,11 @@ $ flambe inspect capture.fl  # open a saved capture in the TUI
 $ flambe export --gecko      # hand off to the Firefox Profiler
 ```
 
-Samples and instrumented calls are **two kinds of evidence about one timeline**, not two
-separate modes. The TUI is optimised for the fast investigation loop; exporting to the
-Firefox Profiler stays available when you want the large polished visualisation.
+The flame graph is built from **instrumented calls only** — no sampled stacks — so
+everything in it is exact, and a capture with nothing instrumented is deliberately
+empty apart from the thread lanes. The TUI is optimised for the fast investigation loop;
+exporting to the Firefox Profiler stays available when you want the large polished
+visualisation.
 
 ## What has to be true first
 

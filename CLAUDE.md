@@ -9,9 +9,11 @@ path, macOS permissions), `verification` (testing and proving work done), `loggi
 ## What this project is
 
 Flambé is an interactive profiling workbench for macOS: a ratatui TUI that drives the
-loop **record → inspect → select a function → instrument it → record again**. It layers
-cheap statistical sampling with exact, on-demand instrumentation of a _small chosen
-subset_ of functions in an already-running process.
+loop **choose functions → instrument them → record → inspect → follow the call stack →
+instrument more → record again**. Views show only instrumented calls: exact, on-demand
+instrumentation of a _small chosen subset_ of functions in an already-running process.
+Functions are chosen from a symbol browser or from the call stack of a selected call.
+Thread lanes show run state only, and no view draws sampled stacks.
 
 Read [PLAN.md](PLAN.md) before doing design work — it holds the architecture, the
 milestones, and the open questions. [README.md](README.md) is the user-facing pitch.
@@ -33,7 +35,8 @@ disclosure:
 > collect just enough information to decide what information to collect next.
 
 Any suggestion that amounts to "instrument everything and aggregate" or "just make the
-flamegraph prettier" is off-thesis. Say so rather than implementing it.
+flamegraph prettier" is off-thesis. Say so rather than implementing it. Bringing sampled stacks back into a
+view is a design change for the user to make, not an improvement to slip in.
 
 ## Vocabulary (matters in code, docs and UI)
 

@@ -7,6 +7,12 @@
 > `space` record/freeze in a bare TUI — is done, and its second — thread lanes with a time
 > selection — passes its tests and awaits a live run. The flame graph, the call tree and
 > everything after are still design intent. This document captures that intent and the order in which to attack it.
+>
+> **Direction change (2026-11-13): the views show instrumented calls only.** Sampled
+> stacks no longer feed any view. A fresh capture is empty except for the thread lanes,
+> and you choose what to see from a symbol browser and a call-stack tab, not from
+> samples. §1, §5, M3, M4 and launch mode are written to that model. Earlier milestone
+> write-ups still describe the sampler, because they describe what was built.
 
 ## 1. What we are building
 
@@ -14,7 +20,7 @@ Flambé is an interactive **profiling workbench** for macOS: a terminal-first to
 the loop
 
 ```
-record → inspect → select a function → instrument it → record again → repeat
+browse symbols → instrument a few → record → inspect → follow the call stack → instrument more → record again
 ```
 
 The important claim is that this is **not "a TUI flamegraph viewer"**. A conventional
@@ -23,19 +29,28 @@ disclosure_:
 
 > collect just enough information to decide what information to collect next.
 
-Level 0 — **system observation.** Cheap, broad, statistical: sampled stacks, per-thread
-lanes, CPU/core scheduling.
+**The views show only what you instrumented.** A capture with nothing instrumented is
+empty apart from the thread lanes. Instrument a function and its calls appear in the
+flame graph, with exact times and nesting, and nothing else does. There are no sampled
+stacks in any view. A function you have not instrumented is never drawn, so you cannot
+pick the next function from the picture. There are two ways to choose instead:
 
-Level 1 — **function instrumentation.** Expensive, narrow, exact: entry/exit events for
-the handful of functions you have decided you care about.
+Level 0 — **thread overview.** Cheap and always on: per-thread lanes showing whether
+each thread is running, blocked or waiting. No stacks.
 
-Level 2 — **deeper instrumentation.** You discovered `mysterious_expensive_thing()`
-inside the exact trace; instrument that too, and go round again.
+Level 1 — **chosen functions.** You pick functions from the **symbol browser**, a
+filterable list of every function in the binary with an "instrumented" column you toggle
+in place. Their calls, and only theirs, make up the flame graph.
 
-This is the workflow the (now unmaintained) [Orbit profiler](https://orbitprofiler.com/)
-converged on — sampling plus dynamic instrumentation, no recompilation of the target.
-Orbit targeted Windows/Linux. Nothing on macOS offers this loop as a first-class
-interaction.
+Level 2 — **how did we get here.** You select a call in the flame graph that takes
+longer than it should. The **call-stack tab** shows the stacks it was called from,
+uninstrumented callers included, captured when the probe fired. Instrument some or all
+of that stack and go round again.
+
+Dynamic instrumentation without recompiling the target is what the (now unmaintained)
+[Orbit profiler](https://orbitprofiler.com/) offered on Windows/Linux, alongside
+sampling. Flambé keeps the instrumentation and drops sampling from the views. Nothing on
+macOS offers this loop as a first-class interaction.
 
 ### Why this doesn't already exist on macOS
 
@@ -46,7 +61,9 @@ interaction.
 | Frida                   | ✗        | ✗        | —          | ✓✓                        | ✓                 | ✓ (scripting) |
 | Tracy                   | ✓        | ✓        | ✓          | build-time                | ~                 | ✗             |
 | DTrace                  | ✓        | ✓        | ✓          | ✓                         | ✓                 | ✓ (raw)       |
-| **Flambé**              | ✓        | ✓✓       | ✓✓         | ✓✓                        | ✓✓                | ✓✓            |
+| **Flambé**              | — ¹      | ✓✓       | ✓✓         | ✓✓                        | ✓✓                | ✓✓            |
+
+¹ Deliberately: the views show instrumented calls only. See above.
 
 The pieces exist. The **orchestration and interaction layer does not** — that is the
 whole product. We stand on other people's acquisition engines rather than writing a
@@ -63,6 +80,8 @@ without relaunching".
 - **Not** a new profile file format if the Gecko/Firefox Profiler format will do.
 - **Not** a whole-program tracer. Instrumenting everything is the thing we are
   deliberately avoiding.
+- **Not** a sampling profiler. `samply` and Instruments already do that well. The
+  acquisition layer still has a sampler (M1), but no view draws its stacks.
 - **Not** cross-platform on day one. macOS (Apple Silicon) first; the architecture keeps
   the door open (see §7) but we do not pay for portability up front.
 - **Not** a reverse-engineering tool. We attach to processes the user owns and can build.
@@ -75,10 +94,14 @@ Everything interesting depends on one question:
 > an already-running Mach process, on current macOS, under normal developer
 > permissions, without relaunching or recompiling the target?**
 
-If yes, the rest is a (large but ordinary) UI and data-modelling project. If no, Flambé
-degrades to "a nicer samply frontend", which is worth much less.
+If yes, the rest is a (large but ordinary) UI and data-modelling project. If no, there is
+no Flambé: every view is built from instrumented calls. (M0 answered yes.)
 
 **So we answer this before writing any TUI code.** See Milestone 0.
+
+Launching a target under Flambé (see [Launch mode](#launch-mode)) does not change this
+premise. It is a second way in, for programs that exit before you could attach to them.
+Attaching is still the first-class case, and nothing in the loop may _require_ a relaunch.
 
 ### Candidate acquisition backends
 
@@ -128,8 +151,12 @@ native substrate if permissions permit, and we keep both behind one trait.
 
 The **profile model** is the load-bearing abstraction, and the design rule is:
 
-> Sampling and instrumentation are two kinds of _evidence about the same timeline_, not
-> two different products.
+> Every event lands on one timeline, on one clock. The views draw only what the user
+> chose to instrument.
+
+(Until 2026-11-13 this rule read "sampling and instrumentation are two kinds of evidence
+about the same timeline". The event model below still carries `Sample`, which the
+acquisition layer can produce and Gecko export can use. No view draws it.)
 
 ```rust
 struct Event {
@@ -140,17 +167,17 @@ struct Event {
 }
 
 enum EventKind {
-    Sample(StackId),          // statistical, cheap, always on
+    Sample(StackId),          // statistical; produced, not drawn
     FunctionEnter(FuncId),    // exact, from instrumentation
     FunctionExit(FuncId),
-    ThreadSwitch { .. },      // scheduling / core occupancy
+    ThreadSwitch { .. },      // run state, for the thread lanes
 }
 ```
 
-Everything the UI shows is a projection of that stream: flame graph, call tree, thread
-lanes, CPU lanes, call-stack inspector, per-function statistics (call count, total,
-median). Samples and exact calls **overlay on the same lane** — that combination is the
-thing no existing tool shows.
+Everything the UI shows is a projection of that stream: the flame graph of instrumented
+calls, thread lanes, the call-stack tab, per-function statistics (call count, total,
+median). The symbol browser is the one view that does not come from the stream: it reads
+the target's symbol tables.
 
 ### Crate layout
 
@@ -345,22 +372,35 @@ for the big polished visualisation. Instrumentation events likely ride as **mark
 │  audio      ███████████████████████████████████              │
 │  worker-1   ░░░░░░████████████████████░░░░░░░                │
 │             <------ selected window ------>                  │
-├──────────────────────────────────────────────────────────────┤
-│ Call tree                                                    │
-│ > renderFrame()                             38.2%            │
-│   > updateScene()                           21.4%            │
-│     > updateNodes()                         17.9%            │
-│       > foo()                                9.2%            │
-│       > bar()                                4.1%            │
-├──────────────────────────────────────────────────────────────┤
-│ [space] record  [enter] inspect  [i] instrument  [←→] zoom   │
+├──────────────────────────────┬───────────────────────────────┤
+│ Flame graph (instrumented)   │ [Symbols]  Call stack         │
+│ renderFrame        82 ms     │ filter: update_               │
+│  updateScene  41ms ·····     │   I  function                 │
+│   updateNodes 35ms           │   X  updateScene              │
+│                              │   X  updateNodes              │
+│  · = time in code that is    │      updateLights             │
+│      not instrumented        │      update_bounds            │
+├──────────────────────────────┴───────────────────────────────┤
+│ [space] record  [tab] symbols/stack  [i] toggle instrumented │
 └──────────────────────────────────────────────────────────────┘
 ```
 
 Principles:
 
+- **Nothing is drawn that you did not ask for.** The flame graph holds instrumented calls
+  only, nested by when they ran on each thread. A gap between a call and its instrumented
+  children is time spent in code nobody instrumented. It is labelled as that, not
+  presented as the parent's own work.
+- **Two ways to choose what to instrument, side by side.** The **Symbols** tab is a
+  text-filterable list of the target's functions with an "instrumented" column, toggled
+  in place with `i`. The **Call stack** tab shows how the call selected in the flame
+  graph was reached, and its frames toggle the same way. Both act on the live target at
+  once, and removing is as cheap as adding.
 - **Recording is a window, not a session.** `space` starts, `space` freezes. You inspect
   a frozen capture while the target keeps running.
+- **For a launched target, a run is the default window.** The capture covers the whole
+  process lifetime unless `space` freezes it early. "Record again" means "run again", with
+  the same instrumented set.
 - **Keyboard navigation is the methodology.** No export → open another app → find symbol
   → configure instrument → record. Seconds, not minutes.
 - **Zoom in both axes** — time and stack depth.
@@ -371,10 +411,12 @@ Principles:
 ### CLI vocabulary
 
 ```
+flambe             # open with no target; attach or launch from inside
 flambe record      # launch or attach and capture
 flambe attach      # attach to a running pid
+flambe launch      # prepare a program to run under Flambé: flambe launch ./bin -- args
 flambe inspect     # open a capture in the TUI
-flambe instrument  # add a function to the instrumented set
+flambe instrument  # add/remove a function in a running session's instrumented set (via flambe-ipc)
 flambe export      # emit a Gecko profile
 ```
 
@@ -504,11 +546,32 @@ Constraints inherited from M0 — see
 - `flambe-app`: the uniflow store on tokio, the action set, and acquisition wired in as
   an `Effect`. Build and test this _without_ a terminal first — the point of splitting
   `app` from `tui` is that it can be.
-- Thread lanes, coloured by sampled `RunState`, with a selectable time window. (CPU lanes
+- Thread lanes, coloured by polled `RunState`, with a selectable time window. (CPU lanes
   were dropped: `Event::cpu` is always `None`, because nothing without kernel scheduling
   data can say which core an event ran on. Run state is the scheduling evidence we
-  actually have.)
-- Flame graph widget with zoom in both axes.
+  actually have.) Run state comes from the sampler today, which reads `thread_info` and
+  then suspends the thread to walk its stack. The lanes need only the `thread_info`
+  read. So the sampler becomes a **thread-state poll**: no suspension, no stack walk,
+  no `Sample` events. The stack-walking sampler stays in the acquisition layer, tested
+  and unused by the views, until it costs more to keep than to delete.
+- **Symbol browser**, the first way to choose. It is a text-filterable list of every
+  function symbol in the target's own binary, with an "Instrumented" column showing `X`.
+  `i` toggles the row under the cursor on the live target. The list comes from
+  `SymbolIndex`, which reads the Mach-O symbol table the way `nm` does, local symbols
+  included. No new research is needed. To plan for:
+  - **Names are demangled for display and filtering.** A Rust binary has tens of
+    thousands of symbols, one per generic instantiation, so the filter has to be quick.
+  - **Inlining.** A function inlined everywhere has no symbol and cannot appear. A
+    function inlined at _some_ call sites has a symbol, but those inlined copies bypass
+    the probe, so its call count is silently low. See open question 6.
+  - **A stripped binary lists almost nothing.** Flambé says so, not just showing an
+    empty list.
+  - **Scope.** The executable first. Its dylibs can be listed by module, and the
+    shared-cache system libraries only from a live process.
+- Flame graph widget with zoom in both axes, built from **instrumented calls only**:
+  `FunctionEnter`/`FunctionExit` pairs per thread, nested by time. It needs a new
+  projection beside M2's sample-based `CallTree`. `calls.rs` already pairs entries
+  with exits.
 
   **Reference: [flamelens](https://github.com/YS-L/flamelens)** (MIT, v0.4.0 read
   2026-11-10). We do not depend on it: its library API runs its own terminal loop, it
@@ -521,15 +584,16 @@ Constraints inherited from M0 — see
   rebuilt graph (`state.rs`, `handle_flamegraph_replacement`), and its "top" table of
   functions by own and total time.
 
-- Call tree with call-stack inspection at a chosen point.
 - `space` record/freeze against a live process.
 - Logging to both sinks, since from here on stdout is unavailable for debugging.
 
 > **Status: slice 1 of 4 done; slice 2 tested, live run pending** — `flambe-app`, the
 > `flambe` binary with both log sinks, a `flambe-tui` shell that records and freezes a live
 > process, and thread lanes coloured by sampled run state with a cursor and a time
-> selection. Findings: [docs/m3-app.md](docs/m3-app.md). Next: the flame graph, then the
-> call tree.
+> selection. Findings: [docs/m3-app.md](docs/m3-app.md). Next, per the 2026-11-13
+> direction change: the lanes move to the thread-state poll, then the symbol browser,
+> then the flame graph of instrumented calls. The browser comes first because, without
+> it, the flame graph has nothing to show.
 >
 > The things worth carrying forward from slice 2:
 >
@@ -598,14 +662,128 @@ model next to the TUI. It adds no new path into the reducer.
 
 ### M4 — Close the loop
 
-- Select a function in any view → `i` → it is instrumented on the running target.
-- Next capture contains exact calls overlaid on the samples.
+M3 lets you choose functions by name and see their calls. M4 adds the second way to
+choose, from the picture itself: "this call is slow, how did we get here?"
+
+- **Spike first: what does a stack at probe entry cost?** The call-stack tab needs the
+  caller chain of an instrumented call, uninstrumented callers included. Only the probe
+  can see it, at the moment it fires. The agent already walks frame-pointer chains for
+  the sampler. Walking its _own_ thread inside a probe is simpler, because nothing has
+  to be suspended. But M0's ~85 ns per boundary was measured with no walk, and a
+  20-frame walk plus an interned stack per call could multiply it. Measure the cost per
+  call against stack depth, and the drain bytes per call (open question 12). Then decide
+  between a stack on every call, the first N calls per function, or a per-function
+  switch. Record it in `docs/spike-call-stacks.md`.
+- **Call-stack tab**, beside Symbols. For the call selected in the flame graph, it shows
+  the distinct stacks that reached that function, each with how often it occurred. One
+  flame-graph node can be reached several ways. Frames toggle "instrumented" with `i`,
+  like rows in the browser. "Instrument this whole stack" is a batch toggle of its
+  frames. The `<probe trampoline>` frame that M2 found replacing an instrumented
+  function's own frame is resolved back to that function here, never shown raw.
+- **Multi-select and batch toggle** in both tabs. The filter has no "select all
+  matching", so a batch stays something you picked by hand. That keeps it on-thesis.
 - Per-function statistics panel (calls, total, median).
 - Instrumented-set management: what is currently instrumented, and its measured cost.
+  Removing a function is as cheap as adding one. Both act on the live target and never
+  detach, restart or relaunch it. The instrumented set is session state that changes
+  as you work, not configuration fixed up front.
+- The symbol browser grows to the target's dylibs and, from a live process, the
+  shared-cache system libraries.
+
+### Launch mode
+
+Not a milestone of its own either. `flambe attach <pid>` suits a long-running process.
+It does not suit a short example program or a benchmark binary that is gone before you
+can type its pid. Launch mode lets Flambé start with no target and run the program
+itself from a panel in the TUI. The capture then covers the program's whole lifetime.
+
+**Why it is on-thesis.** For a short program, the loop is still the same loop. Only
+"record again" changes: it becomes "run again". Before the first run you pick functions
+in the symbol browser, which works with no process because it reads symbols from disk.
+The run then traces them from the first instruction. After the run, the call-stack tab
+suggests what to add for the next run. The browser has no "select all". If it ever
+becomes a way to instrument a whole module, it is off-thesis.
+
+**The shape of a run.**
+
+1. `flambe` opens with no target, or `flambe launch ./bin -- args` opens with the launch
+   panel already filled in. The panel holds a **launch config**: program, arguments,
+   working directory and environment. It is a value in the model, as `Arc<str>` and
+   `VectorSync`, and so it reaches `flambe-ipc` like any other model field.
+2. A launch key starts the program **suspended**. Flambé attaches to it, installs the
+   thread-state poll and the instrumented set, starts recording, and only then lets it run. Without
+   the suspended start, a 50 ms program would finish before the first probe was in place.
+3. The capture runs until the process exits, and it freezes on exit. `space` freezes it
+   early, as it does for an attached process. Freezing early does not kill the process.
+   A separate key kills it.
+4. When the process has exited, the frozen capture stays up for inspection. The phase says
+   the process exited, with its exit status, and that is not the same as being detached.
+   Relaunch runs the same config with the same instrumented set.
+
+**What has to be true underneath.**
+
+- **Spawn suspended, then attach.** Frida has `spawn` / `attach` / `resume` for exactly
+  this. It stops the process early enough that the agent can be injected before `main`.
+  `FridaBackend::attach` documents "attach, never spawn". That rule stays true of
+  attaching: launch mode is a separate constructor, and the attach path does not change.
+  Spawning yourself with `POSIX_SPAWN_START_SUSPENDED` and then calling the existing
+  attach is the fallback. It is likely to fail, because injecting into a process before
+  dyld has initialised is the hard part that Frida's spawn path already solves.
+- **The last events must not die with the process.** Events are _pulled_ over RPC from an
+  agent that lives inside the target. When the target exits, whatever is still in the
+  agent's ring is lost. A short program can be mostly tail. So the agent must intercept
+  the exit path (`exit`, and the return from `main`), and block there until the host has
+  done a final drain. A crash or `SIGKILL` cannot be intercepted that way. The capture
+  must then say it is truncated, rather than look complete.
+- **The instrumented set is stored by name or module + offset, never by address.** ASLR
+  (address space layout randomisation) moves every module on every launch, so an address
+  from the last run is wrong in the next. `FunctionSpec::Name` and
+  `FunctionSpec::ModuleOffset` already exist for this. Relaunch re-resolves them against
+  the new process.
+- **Some functions are not loaded yet at spawn time.** Libraries the program `dlopen`s
+  later are not mapped yet when it starts. A function in one of them must be held as
+  _pending_ and instrumented when its module loads, not reported as a failure.
+- **The target must not write to Flambé's terminal.** The TUI owns it. The child's stdin
+  is `/dev/null`. Its stdout and stderr go to a pipe that Flambé captures, and the TUI
+  can show it in an output pane. This is the same rule as "never write to stdout",
+  applied to the target.
+- **Symbols before launch come from disk.** `SymbolIndex` already reads the full Mach-O
+  symbol table from files, local symbols included. So M3's symbol browser can list the
+  executable's functions, and those of its on-disk dylibs, without a process. It cannot
+  list system dylibs, because those live in the dyld shared cache with no file behind
+  them. They become browsable once the program is running, or never, for a short program.
+  That is acceptable: the functions a user is hunting are in their own binary.
+- **`Phase` grows a target kind.** `Detached` already means "no target". Launching adds
+  states such as `Launching`, running to exit, and `Exited { status }`. `Intent` grows
+  `Launch`, `Relaunch`, `Kill` and the launch-config edits. Over remote control, a
+  `Launch` intent runs an arbitrary program as the user. That is the same trust as
+  `Attach`, and the socket is already `0600`.
+
+**Slices.**
+
+1. **Spike: spawn, run to exit, nothing lost.** Spawn `demo-target` suspended under
+   Frida, instrument known functions before it runs, let it exit, and count calls
+   against a known workload. This
+   answers the two risks above, and it needs no UI. Write it up in
+   `docs/launch-mode.md`. This can happen any time.
+2. **Launch from the app.** Model, intents and effect, `flambe launch`, the launch panel,
+   run-to-exit, early freeze, kill, relaunch, and the target's output captured. The
+   symbol browser works before launch, from disk, and the instrumented set is installed
+   before the program runs. This needs M3's browser and flame graph, so it comes after M3.
+3. **Across relaunches.** The instrumented set carries over by name or module + offset,
+   and functions in `dlopen`ed libraries are held as pending until their module loads.
+
+Each slice is tested end to end over `flambe-ipc`, with a short-lived target whose
+call counts are known in advance.
 
 ### M5 — Sharpening
 
 - Save/load captures.
+- **DWARF in the symbol browser**, from the `.dSYM` bundle or the object files the debug
+  map points to. The symbol table is enough to list and instrument functions. DWARF adds
+  grouping by source file, file and line for each row, and which functions were inlined,
+  which can then be shown as visible but not instrumentable. With no DWARF, the browser
+  stays a flat list of names.
 - "Open in Firefox Profiler" escape hatch.
 - Cooperative `#[flambe::instrumentable]` path.
 - Second platform behind the same `Backend` trait, if the abstraction has held up.
@@ -702,7 +880,10 @@ New questions raised by M0:
 6. What does Flambé show when the function the user selected was inlined away by the
    optimiser? M0 only proved instrumentation of functions deliberately marked `noinline`.
    (**still open** — M1's integration target marks them `noinline` too, so this is
-   untested rather than solved.)
+   untested rather than solved. Sharper now that the symbol browser is the main way to
+   choose. A fully inlined function is missing from the list, which is honest. A
+   partly inlined one is listed, and its count is low with no warning, which is not.
+   DWARF (M5) can tell the two apart.)
 7. Does the picture hold at scale — dozens of instrumented functions across a large
    binary and its dylibs, rather than three functions in a toy target? (**still open** —
    M1 exercised three functions in a 45-module process, which is not scale.)
@@ -725,8 +906,8 @@ New questions raised by M0:
     from, so both the window and the derived tree can live in the model without a `Reader`
     deep-comparing anything. Whether recomputing a projection per frame is affordable is
     answered for the thread lanes (M3 slice 2): one pass over the events, ~4.8 ms per
-    million in a release build and 85 ms in a debug one, independent of width. The call
-    tree, which walks every sample's stack, is still unmeasured. M1 made the `Arc<Capture>` half cheap: the event log is a
+    million in a release build and 85 ms in a debug one, independent of width. The flame
+    graph, now built from instrumented calls rather than samples, is still unmeasured. M1 made the `Arc<Capture>` half cheap: the event log is a
     chain of sealed chunks behind `Arc`s, so a snapshot copies pointers plus one partial
     chunk however long the capture has run.)
 
@@ -739,4 +920,32 @@ New questions raised by M1:
     binary message path is the unsound one. Measured throughput is ~230k events/s, which
     is roughly four instrumented functions at M0's 1%-overhead budget. Beyond that the
     host falls behind and the agent's ring drops events — reported, but still lost. Fix
-    is a shared-memory or binary drain; blocked on the crate. (**open** — M4.)
+    is a shared-memory or binary drain; blocked on the crate. (**open** — M4. Now that
+    every view is built from instrumented calls, this is the ceiling on the whole
+    product, and stacks at probe entry would add to it.)
+
+New questions raised by launch mode:
+
+13. **Can Frida spawn a target unprivileged and keep M0's guarantees?** That means a
+    probe in place before `main`, the thread-state poll working from the first instruction, and no
+    entitlements beyond those an attach needs. (**open** — the launch-mode spike.)
+14. **How long does a spawn take before the program's first instruction?** If injecting
+    the agent costs hundreds of milliseconds, then for a short program it dwarfs the run.
+    It is not part of the capture, but it is part of the loop's latency. (**open**.)
+15. **Can the agent hold the process at exit until the host has drained it**, and does
+    that hold up for a program that calls `_exit` directly or exits from another thread?
+    (**open** — the launch-mode spike.)
+16. ~~What does a capture of a 5 ms program look like?~~ **Answered by the 2026-11-13
+    direction change.** The worry was that 1 kHz sampling gives about five samples per
+    thread. No view draws samples now, and instrumented calls are exact however short
+    the run. A 5 ms program's capture is its traced calls, complete. Merging runs may
+    still be wanted for statistics, but it is no longer needed to see anything.
+
+New questions raised by the instrumented-only views:
+
+17. **What does a stack at probe entry cost, and how many can the drain carry?** The
+    call-stack tab depends on it. (**open** — M4's first spike.)
+18. **What does the flame graph show for a call that is still open when the window
+    ends**, or that started before it? M2 carries these as half-seen intervals in
+    Gecko. The flame graph needs a drawing for them that does not look like a complete
+    call. (**open** — M3's flame graph.)
