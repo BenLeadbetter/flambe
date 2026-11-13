@@ -1,5 +1,5 @@
-//! The status header: the process, whether it is recording, and what the
-//! capture holds.
+//! The status line, in the footer above the key bar: the process, whether it
+//! is recording, and what the capture holds.
 
 use std::sync::Arc;
 
@@ -10,11 +10,11 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::Paragraph;
 
 use crate::component::{Component, NoAction};
 
-pub struct Header;
+pub struct StatusLine;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Props {
@@ -23,7 +23,7 @@ pub struct Props {
     pub capture: Option<Arc<Capture>>,
 }
 
-impl Component for Header {
+impl Component for StatusLine {
     type Props = Props;
     type Action = NoAction;
     type View = ();
@@ -41,16 +41,12 @@ impl Component for Header {
     }
 
     fn render(props: &Props, _: &mut (), frame: &mut Frame, area: Rect) {
-        frame.render_widget(
-            Paragraph::new(lines(props)).block(Block::default().borders(Borders::ALL)),
-            area,
-        );
+        frame.render_widget(Paragraph::new(line(props)), area);
     }
 }
 
-/// The header's two lines, in PLAN.md §5's shape: the status, then the
-/// dropped-events warning.
-pub fn lines(props: &Props) -> Vec<Line<'static>> {
+/// The status, then the dropped-events warning if there is one.
+pub fn line(props: &Props) -> Line<'static> {
     let process = match (&props.target, props.phase) {
         (Some(t), _) => format!("Process: {} ({})", t.pid, t.backend.name),
         (None, Phase::Attaching { pid }) => format!("Process: attaching to {pid}…"),
@@ -67,30 +63,29 @@ pub fn lines(props: &Props) -> Vec<Line<'static>> {
         _ => Span::raw("Recording: OFF"),
     };
 
-    let mut first = vec![Span::raw(process), Span::raw("   "), recording];
-    let mut second = Vec::new();
+    let mut spans = vec![Span::raw(process), Span::raw("   "), recording];
     if let Some(capture) = &props.capture {
         let threads = capture.threads().filter(|t| !t.is_agent).count();
         // NOTE: calls rather than `capture.len()`. Most events are polled
         // thread states, which the lanes show; a count of them means nothing.
         let counts = capture.counts();
-        first.push(Span::raw(format!(
+        spans.push(Span::raw(format!(
             "   {} capture   {} threads   {} calls",
             seconds(capture.duration()),
             threads,
             counts.function_enters,
         )));
         if capture.dropped() > 0 {
-            second.push(Span::styled(
+            spans.push(Span::styled(
                 format!(
-                    "{} events dropped: the target outran the drain, so this capture is incomplete",
+                    "   {} events dropped: this capture is incomplete",
                     capture.dropped()
                 ),
                 Style::default().fg(Color::Yellow),
             ));
         }
     }
-    vec![Line::from(first), Line::from(second)]
+    Line::from(spans)
 }
 
 fn seconds(nanos: u64) -> String {

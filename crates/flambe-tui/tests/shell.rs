@@ -33,16 +33,16 @@ fn screen(model: &Model) -> String {
 }
 
 #[test]
-fn the_shell_stacks_header_lanes_notice_and_keys() {
+fn the_shell_stacks_lanes_over_a_footer_of_notice_status_and_keys() {
     let model = Model {
         notice: Some(Notice::error("could not attach to pid 1: no such process")),
         ..Model::default()
     };
     let text = screen(&model);
     let lines: Vec<&str> = text.lines().collect();
-    assert!(lines[1].contains("Process: none"), "{text}");
-    assert!(lines[4].starts_with("Not attached."), "{text}");
-    assert!(lines[8].starts_with("could not attach to pid 1"), "{text}");
+    assert!(lines[0].starts_with("Not attached."), "{text}");
+    assert!(lines[7].starts_with("could not attach to pid 1"), "{text}");
+    assert!(lines[8].starts_with("Process: none"), "{text}");
     assert!(lines[9].starts_with("[space] record"), "{text}");
 }
 

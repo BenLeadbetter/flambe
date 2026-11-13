@@ -72,7 +72,9 @@ skill.
 - **Layout state is a component's `View`.** The lanes' width, which `MoveCursor` needs,
   moved from a `Cell` on the shell into the lanes component's `View`.
 - **Tests are per component** (`tests/header.rs`, `keybar.rs`, `lanes.rs`,
-  `notice.rs`), each from props alone. `tests/shell.rs` keeps the layout, the key
+  `notice.rs`), each from props alone. The header later became the footer's status line
+  (`status.rs`), one row above the key bar, with the dropped-events warning on the same
+  row. `tests/shell.rs` keeps the layout, the key
   routing and the single uniflow glue test.
 
 ## 3c: the symbol browser

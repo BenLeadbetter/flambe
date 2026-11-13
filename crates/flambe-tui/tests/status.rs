@@ -1,4 +1,4 @@
-//! The header component, from its props alone.
+//! The status line, from its props alone.
 
 mod support;
 
@@ -7,7 +7,7 @@ use flambe_aquisition::RunState;
 use flambe_aquisition::testing::Scripted;
 use flambe_tui::Component;
 use flambe_tui::component::render_model;
-use flambe_tui::header::{Header, Props};
+use flambe_tui::status::{Props, StatusLine};
 
 use support::{buffer, recorded, text};
 
@@ -24,14 +24,14 @@ fn recording() -> Model {
 }
 
 fn screen(props: &Props) -> String {
-    text(&buffer(100, 4, |f, area| {
-        Header::render(props, &mut (), f, area)
+    text(&buffer(120, 1, |f, area| {
+        StatusLine::render(props, &mut (), f, area)
     }))
 }
 
 #[test]
-fn the_header_says_what_is_being_recorded() {
-    let text = screen(&Header::props(&recording()));
+fn the_status_says_what_is_being_recorded() {
+    let text = screen(&StatusLine::props(&recording()));
     assert!(text.contains("Process: 4242 (fake)"), "{text}");
     assert!(text.contains("Recording: ON"), "{text}");
     assert!(text.contains("1.00s capture"), "{text}");
@@ -42,7 +42,7 @@ fn the_header_says_what_is_being_recorded() {
 }
 
 #[test]
-fn the_header_says_what_phase_it_is_in() {
+fn the_status_says_what_phase_it_is_in() {
     let says = |phase| {
         screen(&Props {
             phase,
@@ -58,10 +58,10 @@ fn the_header_says_what_phase_it_is_in() {
 }
 
 #[test]
-fn a_header_drawn_from_a_model_is_the_header_of_its_props() {
+fn a_status_drawn_from_a_model_is_the_status_of_its_props() {
     let model = recording();
-    let from_model = text(&buffer(100, 4, |f, area| {
-        render_model::<Header>(&model, f, area)
+    let from_model = text(&buffer(120, 1, |f, area| {
+        render_model::<StatusLine>(&model, f, area)
     }));
-    assert_eq!(from_model, screen(&Header::props(&model)));
+    assert_eq!(from_model, screen(&StatusLine::props(&model)));
 }

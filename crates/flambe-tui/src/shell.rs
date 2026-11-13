@@ -12,33 +12,33 @@ use uniflow::{Context, Deps, Reader};
 use crate::browser::{self, SymbolBrowser};
 use crate::calls::InstrumentedCalls;
 use crate::component::{Mounted, render_model};
-use crate::header::Header;
 use crate::keybar::KeyBar;
 use crate::lanes::ThreadLanes;
 use crate::notice::NoticeLine;
+use crate::status::StatusLine;
 
-/// The status header, the thread lanes over the flame graph and the symbol
-/// browser, a notice line and the key bar.
+/// The thread lanes over the flame graph and the symbol browser, then a
+/// footer: the notice line, the status line and the key bar.
 ///
 /// Its whole contract is a reader of the model and a context to dispatch into;
 /// each component zooms the one and maps the other.
 pub struct Shell<D: Deps = ()> {
-    header: Mounted<Header, D>,
     lanes: Mounted<ThreadLanes, D>,
     calls: Mounted<InstrumentedCalls, D>,
     browser: Mounted<SymbolBrowser, D>,
     notice: Mounted<NoticeLine, D>,
+    status: Mounted<StatusLine, D>,
     keys: Mounted<KeyBar, D>,
 }
 
 impl<D: Deps> Shell<D> {
     pub fn new(model: Reader<Model>, context: Context<Action, D>) -> Self {
         Shell {
-            header: Mounted::new(&model, &context),
             lanes: Mounted::new(&model, &context),
             calls: Mounted::new(&model, &context),
             browser: Mounted::new(&model, &context),
             notice: Mounted::new(&model, &context),
+            status: Mounted::new(&model, &context),
             keys: Mounted::new(&model, &context),
         }
     }
@@ -58,11 +58,11 @@ impl<D: Deps> Shell<D> {
 
     pub fn draw(&self, frame: &mut Frame) {
         let areas = areas(frame.area());
-        self.header.draw(frame, areas.header);
         self.lanes.draw(frame, areas.lanes);
         self.calls.draw(frame, areas.calls);
         self.browser.draw(frame, areas.browser);
         self.notice.draw(frame, areas.notice);
+        self.status.draw(frame, areas.status);
         self.keys.draw(frame, areas.keys);
     }
 
@@ -79,21 +79,20 @@ impl<D: Deps> Shell<D> {
 }
 
 struct Areas {
-    header: Rect,
     lanes: Rect,
     calls: Rect,
     browser: Rect,
     notice: Rect,
+    status: Rect,
     keys: Rect,
 }
 
-/// PLAN.md §5's layout: the header, the lanes, then the flame graph beside
-/// the symbol browser, then a notice line and the key bar.
+/// The lanes, then the flame graph beside the symbol browser, then a footer
+/// of the notice line, the status line and the key bar.
 fn areas(area: Rect) -> Areas {
-    let [header, body, notice, keys] = Layout::vertical([
-        // Two lines inside the border: the status, then the dropped-events warning.
-        Constraint::Length(4),
+    let [body, notice, status, keys] = Layout::vertical([
         Constraint::Min(1),
+        Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
     ])
@@ -103,11 +102,11 @@ fn areas(area: Rect) -> Areas {
     let [calls, browser] =
         Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(panes);
     Areas {
-        header,
         lanes,
         calls,
         browser,
         notice,
+        status,
         keys,
     }
 }
@@ -118,11 +117,11 @@ fn areas(area: Rect) -> Areas {
 /// lanes): the width a `MoveCursor` intent needs.
 pub fn draw(frame: &mut Frame, model: &Model) -> u16 {
     let areas = areas(frame.area());
-    render_model::<Header>(model, frame, areas.header);
     let lanes = render_model::<ThreadLanes>(model, frame, areas.lanes);
     render_model::<InstrumentedCalls>(model, frame, areas.calls);
     render_model::<SymbolBrowser>(model, frame, areas.browser);
     render_model::<NoticeLine>(model, frame, areas.notice);
+    render_model::<StatusLine>(model, frame, areas.status);
     render_model::<KeyBar>(model, frame, areas.keys);
     lanes.columns
 }

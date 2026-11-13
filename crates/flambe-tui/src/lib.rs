@@ -8,18 +8,18 @@
 //! and drawn into ratatui's `TestBackend`. The policy, and why, is in this
 //! crate's README.
 //!
-//! The [`Shell`] lays out the [`header`], the thread [`lanes`], the flame
-//! graph's slot ([`calls`]), the symbol [`browser`], the [`notice`] line and
-//! the [`keybar`], and routes keys to them.
+//! The [`Shell`] lays out the thread [`lanes`], the flame graph's slot
+//! ([`calls`]) and the symbol [`browser`], with a footer of the [`notice`]
+//! line, the [`status`] line and the [`keybar`], and routes keys to them.
 
 pub mod browser;
 pub mod calls;
 pub mod component;
-pub mod header;
 pub mod keybar;
 pub mod lanes;
 pub mod notice;
 pub mod shell;
+pub mod status;
 
 pub use component::{Component, Mounted};
 pub use shell::{Shell, screen_text};
