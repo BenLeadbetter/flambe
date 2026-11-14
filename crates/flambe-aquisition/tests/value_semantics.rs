@@ -19,11 +19,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flambe_aquisition::capture::{Tables, ThreadInfo};
 use flambe_aquisition::{
-    Call, CallMatch, CallTree, CallTreeNode, Capabilities, Capture, CaptureId, CaptureMeta,
-    ClockOffset, CoreId, CostVerdict, DrainReport, Event, EventKind, EventLog, FuncId, Function,
-    FunctionSpec, FunctionStats, IngestStats, InstrumentedFunction, Nanos, NodeId, ProbeCost,
-    ProbeId, Recorder, ResolvedFrame, RunState, SchedulingFidelity, StackId, Symbol, ThreadId,
-    ThreadIdSpace, Unclosed, UnclosedReason, Window,
+    Call, CallIndex, CallMatch, CallRow, CallTree, CallTreeNode, Capabilities, Capture, CaptureId,
+    CaptureMeta, ClockOffset, CoreId, CostVerdict, DrainReport, Event, EventKind, EventLog,
+    FlameChart, FuncId, Function, FunctionSpec, FunctionStats, IngestStats, InstrumentedFunction,
+    Interval, Intervals, Nanos, NodeId, Open, ProbeCost, ProbeId, Recorder, ResolvedFrame,
+    RunState, SchedulingFidelity, Slot, Span, StackId, Symbol, ThreadCalls, ThreadId,
+    ThreadIdSpace, Unclosed, UnclosedReason, Window, intervals,
 };
 use rpds::VectorSync;
 
@@ -129,6 +130,12 @@ fn everything_the_model_can_hold_is_a_value() {
     assert_model_value::<CallTree>();
     assert_model_value::<CallTreeNode>();
     assert_model_value::<CallMatch>();
+    assert_model_value::<Intervals>();
+    assert_model_value::<FlameChart>();
+    // The call index, which a capture carries.
+    assert_model_value::<CallIndex>();
+    assert_model_value::<ThreadCalls>();
+    assert_model_value::<CallRow>();
 }
 
 #[test]
@@ -157,6 +164,10 @@ fn everything_on_the_event_path_is_plain_old_data() {
     assert_plain_old_data::<Unclosed>();
     assert_plain_old_data::<UnclosedReason>();
     assert_plain_old_data::<NodeId>();
+    assert_plain_old_data::<Interval>();
+    assert_plain_old_data::<Open>();
+    assert_plain_old_data::<Span>();
+    assert_plain_old_data::<Slot>();
 }
 
 #[test]
@@ -183,6 +194,16 @@ fn a_capture_compares_by_identity_and_its_contents_cannot_be_compared_at_all() {
     // comparison is provenance and not contents — but unlike `Capture` it is
     // rebuilt rather than snapshotted, so it must still *have* one.
     const { assert!(has_partial_eq!(CallTree)) };
+    // So are a capture's intervals, which the timeline holds as props.
+    const { assert!(has_partial_eq!(Intervals)) };
+    // A capture's call index holds every call, and is compared through the
+    // capture.
+    const {
+        assert!(
+            !has_partial_eq!(CallIndex),
+            "CallIndex must not be comparable: it holds every call"
+        )
+    };
 }
 
 #[test]
@@ -262,7 +283,8 @@ fn populated_capture() -> Arc<Capture> {
         recorder.see_thread(ThreadId(259 + thread), 1_000, Some("worker"), false);
     }
     // Enough events to seal several chunks, so `chunks` is not a one-element
-    // vector that a `Vec` would get away with.
+    // vector that a `Vec` would get away with. They are entries, so the call
+    // index has open calls on every thread too.
     for i in 0..200_000u64 {
         recorder.push(Event {
             timestamp: 2_000 + i,
@@ -295,6 +317,22 @@ fn cloning_a_capture_allocates_nothing() {
     );
     assert_eq!(clone, *capture, "and the clone is the same value");
     assert_eq!(clone.len(), capture.len());
+}
+
+#[test]
+fn cloning_a_captures_intervals_allocates_nothing() {
+    // The timeline holds these as props, cloned on every read.
+    let found = intervals(&populated_capture(), &Window::all().between(0, 1_000_000));
+    let warmup = found.clone();
+    drop(warmup);
+
+    let mut clone = None;
+    let allocations = allocations(|| clone = Some(found.clone()));
+    assert_eq!(
+        allocations, 0,
+        "cloning Intervals must be pointer copies only"
+    );
+    assert_eq!(clone.unwrap(), found);
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! The timeline, drawn from a plain model into ratatui's `TestBackend`: the
-//! thread lanes, the flame graph's slot and the time axis, and the cursor
-//! painted through them.
+//! thread lanes, the flame chart and the time axis, and the cursor painted
+//! through them.
 //!
 //! The capture is laid out so every column's contents are known by hand: ten
 //! columns of ~100 ms over 0–999 ms, and the polled thread states placed
@@ -11,13 +11,14 @@ mod support;
 use crossterm::event::{KeyCode, KeyModifiers};
 use flambe_app::{Action, Intent, Model, Phase, Probe};
 use flambe_aquisition::testing::Scripted;
-use flambe_aquisition::{ProbeId, RunState};
+use flambe_aquisition::{Capture, FuncId, ProbeId, RunState};
 use flambe_tui::Component;
+use flambe_tui::timeline::flame::{DENSE, TITLE, color_of};
 use flambe_tui::timeline::{GUTTER, Props, Timeline, TimelineAction, View};
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
 
-use support::{apply, buffer, press, recorded, row, text};
+use support::{apply, buffer, press, recorded, recorded_with, row, text};
 
 const MS: u64 = 1_000_000;
 
@@ -53,7 +54,7 @@ fn frozen() -> Model {
 
 /// Draw only the timeline, 27 wide: the gutter is 17 columns, so ten columns
 /// of time. Twelve rows: the lanes in 0–3 (a title, then a row per thread),
-/// the flame graph in 4–8, then the axis's ruler, info line and border.
+/// the flame chart in 4–8, then the axis's ruler, info line and border.
 fn draw(model: &Model) -> (Buffer, u16) {
     draw_at(model, 27, 12)
 }
@@ -95,10 +96,10 @@ fn each_column_shows_how_much_was_on_a_core_and_what_dominated() {
 }
 
 #[test]
-fn the_flame_graph_sits_under_the_lanes_with_no_border_between() {
+fn the_flame_chart_sits_under_the_lanes_with_no_border_between() {
     let (buffer, _) = draw(&frozen());
     assert!(
-        row(&buffer, 4).starts_with("Flame graph"),
+        row(&buffer, 4).starts_with("Flame chart"),
         "{}",
         text(&buffer)
     );
@@ -115,7 +116,7 @@ fn the_flame_graph_sits_under_the_lanes_with_no_border_between() {
 }
 
 #[test]
-fn the_cursor_is_one_line_through_the_lanes_and_the_flame_graph() {
+fn the_cursor_is_one_line_through_the_lanes_and_the_flame_chart() {
     let step = |by| Action::MoveCursor {
         by,
         columns: 10,
@@ -222,7 +223,7 @@ fn flame_text(props: Props) -> String {
 }
 
 #[test]
-fn with_nothing_instrumented_the_flame_graph_says_where_to_choose() {
+fn with_nothing_instrumented_the_flame_chart_says_where_to_choose() {
     let text = flame_text(Props {
         phase: Phase::Idle,
         ..Props::default()
@@ -232,7 +233,7 @@ fn with_nothing_instrumented_the_flame_graph_says_where_to_choose() {
 }
 
 #[test]
-fn the_flame_graph_counts_the_instrumented_set_and_the_calls() {
+fn without_calls_the_flame_chart_counts_the_instrumented_set() {
     let props = Timeline::props(&recorded(vec![], 0, true));
     let text = flame_text(Props {
         instrumented: 2,
@@ -243,7 +244,7 @@ fn the_flame_graph_counts_the_instrumented_set_and_the_calls() {
         text.contains("2 functions instrumented, 1 changing"),
         "{text}"
     );
-    assert!(text.contains("0 calls in this capture"), "{text}");
+    assert!(text.contains("No calls in this capture."), "{text}");
 
     let text = flame_text(Props {
         phase: Phase::Idle,
@@ -315,4 +316,195 @@ fn its_actions_are_the_cursor_intents() {
         Intent::from(TimelineAction::ClearSelection),
         Intent::ClearSelection
     );
+}
+
+// ── The flame chart ──────────────────────────────────────────────────────────
+
+/// 57 wide: the gutter, then 40 columns of 25 ms over 0–999 ms.
+const WIDE: u16 = GUTTER + 40;
+
+fn enter(probe: u32, thread: u32, ms: u64) -> Scripted {
+    Scripted::Enter(probe, thread, ms * MS)
+}
+
+fn exit(probe: u32, thread: u32, ms: u64) -> Scripted {
+    Scripted::Exit(probe, thread, ms * MS)
+}
+
+/// Frozen, with 0x20 and 0x40 instrumented. Thread 259 calls 0x20 from 100 to
+/// 600 ms (columns 4–24), which calls 0x40 from 200 to 400 ms (8–16). Thread
+/// 515 calls 0x40 three times inside column 28.
+fn called() -> Model {
+    use RunState::Running;
+    let script = vec![
+        at(259, 0, Running),
+        at(515, 0, Running),
+        enter(0, 259, 100),
+        enter(1, 259, 200),
+        exit(1, 259, 400),
+        exit(0, 259, 600),
+        enter(1, 515, 700),
+        exit(1, 515, 701),
+        enter(1, 515, 702),
+        exit(1, 515, 703),
+        enter(1, 515, 704),
+        exit(1, 515, 705),
+        at(259, 999, Running),
+    ];
+    recorded_with(&[0x20, 0x40], script, 0, true)
+}
+
+/// The track of row `y` as text, past the gutter.
+fn track(buffer: &Buffer, y: u16) -> String {
+    (GUTTER..buffer.area.width)
+        .map(|x| buffer[(x, y)].symbol())
+        .collect()
+}
+
+fn func_named(capture: &Capture, name: &str) -> FuncId {
+    capture
+        .tables()
+        .functions
+        .iter()
+        .find(|(id, _)| capture.function_name(*id) == name)
+        .map(|(id, _)| id)
+        .unwrap_or_else(|| panic!("no function {name}"))
+}
+
+#[test]
+fn a_band_per_thread_with_calls_labelled_as_its_lane() {
+    let (buffer, _) = draw_at(&called(), WIDE, 12);
+    let all = text(&buffer);
+    assert!(TITLE.starts_with(row(&buffer, 4).trim_end()), "{all}");
+    assert!(row(&buffer, 5).starts_with("tid 259 "), "{all}");
+    assert!(
+        row(&buffer, 6).starts_with(&" ".repeat(usize::from(GUTTER))),
+        "depth 1 has no label:\n{all}"
+    );
+    assert!(row(&buffer, 7).starts_with("tid 515 "), "{all}");
+}
+
+#[test]
+fn a_call_is_named_inside_its_columns_on_its_functions_colour() {
+    let model = called();
+    let (buffer, _) = draw_at(&model, WIDE, 12);
+    let all = text(&buffer);
+    let outer = track(&buffer, 5);
+    assert_eq!(
+        &outer[..26],
+        "    [fake+0x20          ] ",
+        "columns 4 to 24:\n{all}"
+    );
+    assert_eq!(&track(&buffer, 6)[..18], "        [fake+0x] ", "{all}");
+
+    let capture = model.capture.as_ref().expect("capture");
+    let (a, b) = (
+        func_named(capture, "fake+0x20"),
+        func_named(capture, "fake+0x40"),
+    );
+    let bg = |column: u16, y: u16| buffer[(GUTTER + column, y)].bg;
+    assert!((4..=24).all(|c| bg(c, 5) == color_of(a)), "the whole call");
+    assert!((8..=16).all(|c| bg(c, 6) == color_of(b)));
+    assert_eq!(bg(3, 5), Color::Reset, "nothing before it");
+    assert_eq!(
+        bg(20, 6),
+        Color::Reset,
+        "blank under a call: time in code nobody instrumented"
+    );
+}
+
+#[test]
+fn calls_too_short_for_a_column_still_mark_it() {
+    let (buffer, _) = draw_at(&called(), WIDE, 12);
+    let calls = track(&buffer, 7);
+    let marked: Vec<usize> = calls
+        .chars()
+        .enumerate()
+        .filter(|(_, c)| c.to_string() == DENSE)
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(marked, [28], "{}", text(&buffer));
+    assert!(
+        buffer[(GUTTER + 28, 7)].modifier.contains(Modifier::DIM),
+        "dim, so it reads as a hint and not a call"
+    );
+}
+
+#[test]
+fn a_call_the_capture_cut_is_open_at_that_end() {
+    use RunState::Running;
+    // Recording: 0x40 returns with no entry (it began before the capture),
+    // and 0x20 is still running.
+    let script = vec![
+        at(259, 0, Running),
+        exit(1, 259, 300),
+        enter(0, 259, 500),
+        at(259, 999, Running),
+    ];
+    let model = recorded_with(&[0x20, 0x40], script, 0, false);
+    let (buffer, _) = draw_at(&model, WIDE, 12);
+    let calls = track(&buffer, 5);
+    let at = |column: usize| calls.chars().nth(column).expect("column");
+    assert_eq!(at(0), '‹', "began before the capture:\n{}", text(&buffer));
+    assert_eq!(at(12), ']');
+    assert_eq!(at(20), '[');
+    assert_eq!(at(39), '›', "still running");
+}
+
+#[test]
+fn bands_and_depths_that_do_not_fit_are_counted_not_dropped() {
+    use RunState::Running;
+    // Each thread is three calls deep.
+    let model = |threads: &[u32]| {
+        let mut script = vec![at(259, 0, Running)];
+        for &thread in threads {
+            script.extend([
+                enter(0, thread, 100),
+                enter(1, thread, 200),
+                enter(2, thread, 300),
+                exit(2, thread, 400),
+                exit(1, thread, 500),
+                exit(0, thread, 600),
+            ]);
+        }
+        script.push(at(259, 999, Running));
+        recorded_with(&[0x20, 0x40, 0x60], script, 0, true)
+    };
+    let three = model(&[259, 515, 771]);
+
+    // A title and four rows: the first band, then a row saying two are left.
+    let (buffer, _) = draw_at(&three, WIDE, 12);
+    let all = text(&buffer);
+    assert!(row(&buffer, 5).starts_with("tid 259 "), "{all}");
+    assert!(row(&buffer, 8).starts_with("+2 more threads"), "{all}");
+
+    // A title and two rows: one row of the first band, then the count.
+    let (buffer, _) = draw_at(&three, WIDE, 8);
+    let all = text(&buffer);
+    assert!(row(&buffer, 3).starts_with("tid 259 +2 "), "{all}");
+    assert!(row(&buffer, 4).starts_with("+2 more threads"), "{all}");
+
+    // One thread in a title and two rows: its last row says what is hidden.
+    let (buffer, _) = draw_at(&model(&[259]), WIDE, 8);
+    let all = text(&buffer);
+    assert!(row(&buffer, 3).starts_with("tid 259 "), "{all}");
+    assert!(row(&buffer, 4).starts_with("+1 deeper"), "{all}");
+}
+
+#[test]
+fn the_cursor_runs_through_a_call_and_its_name_shows_through() {
+    let step = |by| Action::MoveCursor {
+        by,
+        columns: 40,
+        extend: false,
+    };
+    let model = apply(called(), [step(1), step(5)]);
+    let (buffer, _) = draw_at(&model, WIDE, 12);
+    let cell = &buffer[(GUTTER + 5, 5)];
+    assert!(
+        cell.modifier.contains(Modifier::REVERSED),
+        "{}",
+        text(&buffer)
+    );
+    assert_eq!(cell.symbol(), "f");
 }

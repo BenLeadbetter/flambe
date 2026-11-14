@@ -1,18 +1,70 @@
-//! Where the flame graph of instrumented calls will be (M3 slice 4). Until
-//! then, how much is instrumented and how many calls the capture holds, so
-//! that pressing `i` visibly does something.
+//! The flame chart: the capture's instrumented calls, where they ran, on the
+//! lanes' time scale.
+//!
+//! One band per thread that made calls, labelled in the gutter as its lane
+//! is, and a row per depth of nesting (PLAN.md, open question 19). Only
+//! instrumented calls are drawn. A blank cell under a call is time it spent in
+//! code nobody instrumented, not the call's own work, and the title says so.
+//!
+//! - A call `[name]`, on a colour of its own function's.
+//! - Cut by the capture: `‹` where it began before, `›` where it had not
+//!   returned (PLAN.md, open question 18).
+//! - [`DENSE`]: calls too short to cross a column. Zoom is the way in.
 
+use flambe_aquisition::{Capture, FlameChart, FuncId, Span, TimeScale, Window};
 use ratatui::Frame;
+use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Stylize;
+use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
+use rpds::VectorSync;
 
-use super::Props;
+use super::{MAX_LABEL, Props, label, split};
 
-/// Draw the flame graph's slot into `area`.
-pub fn draw(frame: &mut Frame, area: Rect, props: &Props) {
-    let mut lines = vec![Line::from("Flame graph (instrumented)").bold()];
+pub const TITLE: &str = "Flame chart (instrumented) · blank under a call = not instrumented";
+
+/// A column holding calls that start and end inside it.
+pub const DENSE: &str = "┇";
+
+/// Function colours: warm, and distinct enough side by side.
+const PALETTE: [u8; 8] = [208, 172, 214, 166, 178, 202, 136, 220];
+
+/// The background a function's calls are drawn on, the same everywhere.
+pub fn color_of(func: FuncId) -> Color {
+    // NOTE: a multiplicative hash, so that neighbouring ids (a function and
+    // the one it calls, interned one after the other) land apart.
+    let index = (func.0.wrapping_mul(2_654_435_761) >> 29) as usize % PALETTE.len();
+    Color::Indexed(PALETTE[index])
+}
+
+/// Draw the flame chart into `area`, its track on `scale`.
+pub fn draw(frame: &mut Frame, area: Rect, props: &Props, scale: Option<TimeScale>) {
+    let chart = match (&props.capture, scale) {
+        (Some(capture), Some(scale)) if props.attached() && !capture.calls().is_empty() => {
+            Some((capture, FlameChart::build(capture, &Window::all(), scale)))
+        }
+        _ => None,
+    };
+    let Some((capture, chart)) = chart else {
+        frame.render_widget(Paragraph::new(empty(props)), area);
+        return;
+    };
+    if area.height == 0 {
+        return;
+    }
+    frame.render_widget(Paragraph::new(Line::from(TITLE).bold()), area);
+    let rows = Rect {
+        y: area.y + 1,
+        height: area.height - 1,
+        ..area
+    };
+    bands(frame.buffer_mut(), rows, capture, &chart);
+}
+
+/// What the slot says when there is no chart to draw.
+fn empty(props: &Props) -> Vec<Line<'static>> {
+    let mut lines = vec![Line::from(TITLE).bold()];
     if !props.attached() {
         lines.push(Line::from("Not attached.").dim());
     } else if props.instrumented + props.pending == 0 {
@@ -30,13 +82,120 @@ pub fn draw(frame: &mut Frame, area: Rect, props: &Props) {
         }
         lines.push(Line::from(said));
         lines.push(match &props.capture {
-            Some(c) => Line::from(format!(
-                "{} calls in this capture",
-                c.counts().function_enters
-            )),
+            Some(_) => Line::from("No calls in this capture.").dim(),
             None => Line::from("Press space to record.").dim(),
         });
-        lines.push(Line::from("The flame graph arrives in M3 slice 4.").dim());
     }
-    frame.render_widget(Paragraph::new(lines), area);
+    lines
+}
+
+/// Draw the bands top-down into `area`.
+///
+/// When they do not all fit, a band that is not the last keeps a row back for
+/// the next, and the last row says how many threads did not fit. A band cut
+/// short says in its gutter how many depths are hidden: `+k deeper` on its
+/// last row, or `+k` after its label when it has only the one.
+fn bands(buffer: &mut Buffer, area: Rect, capture: &Capture, chart: &FlameChart) {
+    let (gutter, track) = split(area);
+    let total = chart.len();
+    let mut y = area.y;
+    for (index, band) in chart.bands().enumerate() {
+        let remaining = area.bottom() - y;
+        let more = index + 1 < total;
+        if remaining == 0 {
+            break;
+        }
+        if remaining == 1 && more {
+            buffer.set_string(
+                gutter.x,
+                y,
+                format!("+{} more threads", total - index),
+                Style::default().dim(),
+            );
+            break;
+        }
+        let depth = band.rows.len() as u16;
+        let room = if more { remaining - 1 } else { remaining };
+        let shown = depth.min(room);
+        let hidden = depth - shown;
+
+        for (d, row) in band.rows.iter().take(usize::from(shown)).enumerate() {
+            let at = y + d as u16;
+            let last = d as u16 + 1 == shown;
+            let cut = hidden > 0 && last;
+            let text = match (d, cut) {
+                (0, false) => label(capture, band.thread),
+                // NOTE: a band cut to a single row shares it with its label,
+                // so the note is short enough to leave a `tid N` whole.
+                (0, true) => {
+                    let note = format!(" +{hidden}");
+                    let room = usize::from(MAX_LABEL).saturating_sub(note.len());
+                    let name: String = label(capture, band.thread).chars().take(room).collect();
+                    format!("{name}{note}")
+                }
+                (_, true) => format!("+{hidden} deeper"),
+                (_, false) => String::new(),
+            };
+            let style = if d == 0 {
+                Style::default()
+            } else {
+                Style::default().dim()
+            };
+            buffer.set_string(gutter.x, at, text, style);
+            spans(buffer, track, at, capture, &row.spans);
+        }
+        y += shown;
+    }
+}
+
+/// Draw one row's spans: the dense runs first, then the calls over them.
+fn spans(buffer: &mut Buffer, track: Rect, y: u16, capture: &Capture, spans: &VectorSync<Span>) {
+    let x = |column: u16| track.x + column;
+    let fits = |column: u16| column < track.width;
+    for span in spans {
+        if let Span::Dense { from, to, .. } = *span {
+            for column in (from..=to).filter(|&c| fits(c)) {
+                buffer[(x(column), y)]
+                    .set_symbol(DENSE)
+                    .set_style(Style::default().fg(Color::Gray).add_modifier(Modifier::DIM));
+            }
+        }
+    }
+    for span in spans {
+        let Span::Call {
+            func,
+            from,
+            to,
+            open,
+        } = *span
+        else {
+            continue;
+        };
+        let width = usize::from(to - from) + 1;
+        let (left, right) = (
+            if open.left { '‹' } else { '[' },
+            if open.right { '›' } else { ']' },
+        );
+        let glyphs: Vec<char> = match width {
+            1 if open.left => vec![left],
+            1 if open.right => vec![right],
+            1 => vec![' '],
+            _ => {
+                let name = capture
+                    .function_name(func)
+                    .chars()
+                    .chain(std::iter::repeat(' '));
+                std::iter::once(left)
+                    .chain(name.take(width - 2))
+                    .chain(std::iter::once(right))
+                    .collect()
+            }
+        };
+        let style = Style::default().fg(Color::Black).bg(color_of(func));
+        for (column, glyph) in (from..=to).zip(glyphs).filter(|&(c, _)| fits(c)) {
+            buffer[(x(column), y)]
+                .set_symbol(glyph.encode_utf8(&mut [0; 4]))
+                .set_style(style);
+        }
+    }
 }

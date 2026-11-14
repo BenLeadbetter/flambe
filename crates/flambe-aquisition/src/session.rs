@@ -434,12 +434,22 @@ impl Session {
             functions = counters.functions,
             stacks = counters.stacks,
             event_bytes = counters.event_bytes,
+            calls_out_of_order = counters.calls_out_of_order,
             unmapped_frames = self.stats.unmapped_frames,
             trampoline_frames = self.stats.trampoline_frames,
             unnamed_frames = self.stats.unnamed_frames,
             truncated_stacks = self.stats.truncated_stacks,
             "capture frozen"
         );
+        if counters.calls_out_of_order > 0 {
+            warn!(
+                pid = self.pid,
+                capture = %capture.id(),
+                out_of_order = counters.calls_out_of_order,
+                "instrumentation events arrived out of order on their thread; \
+                 the flame chart matched them at the time of the event before"
+            );
+        }
         if counters.dropped > 0 {
             warn!(
                 pid = self.pid,

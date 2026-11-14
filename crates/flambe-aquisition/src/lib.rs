@@ -81,12 +81,14 @@
 
 pub mod backend;
 mod backends;
+pub mod callindex;
 pub mod calls;
 pub mod calltree;
 pub mod capture;
 pub mod clock;
 pub mod cost;
 pub mod event;
+pub mod flame;
 pub mod gecko;
 pub mod intern;
 pub mod lanes;
@@ -102,12 +104,16 @@ pub use backend::{
     AcquisitionError, Backend, BackendInfo, Capabilities, DrainReport, EventSink, FunctionSpec,
     InstrumentedFunction, ProbeId, RawEvent, Result, SchedulingFidelity,
 };
-pub use calls::{Call, CallMatch, Unclosed, UnclosedReason, calls};
+pub use callindex::{CallIndex, CallRow, Slot, ThreadCalls};
+pub use calls::{
+    Call, CallMatch, Interval, Intervals, Open, Unclosed, UnclosedReason, calls, intervals,
+};
 pub use calltree::{CallTree, CallTreeNode, NodeId, RenderOptions, render};
 pub use capture::{Capture, CaptureId, CaptureMeta, FunctionStats, Recorder, function_stats};
 pub use clock::{ClockOffset, DurationNanos, Nanos};
 pub use cost::{CostVerdict, ProbeCost, verdict};
 pub use event::{CoreId, Event, EventKind, EventLog, RunState};
+pub use flame::{Band, FlameChart, Row, Span};
 pub use gecko::{ExportReport, GeckoError, ImportReport};
 pub use intern::{FuncId, Function, StackId, Symbol};
 pub use lanes::{Bucket, Lane, Lanes, TimeScale};

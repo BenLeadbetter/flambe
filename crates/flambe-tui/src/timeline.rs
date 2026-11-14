@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use flambe_app::{Intent, Model, Phase, Probe};
-use flambe_aquisition::{Capture, Nanos, TimeScale, Window};
+use flambe_aquisition::{Capture, Nanos, ThreadId, TimeScale, Window};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -99,25 +99,31 @@ impl From<TimelineAction> for Intent {
     }
 }
 
+/// A select, cheap on every model change: the flame chart draws from the
+/// capture's call index, which the recorder keeps as events arrive.
+fn select(model: &Model) -> Props {
+    let instrumented = model
+        .instrumented
+        .values()
+        .filter(|p| matches!(p, Probe::On(_)))
+        .count();
+    Props {
+        phase: model.phase,
+        capture: model.capture.clone(),
+        window: model.window.clone(),
+        cursor: model.cursor,
+        instrumented,
+        pending: model.instrumented.size() - instrumented,
+    }
+}
+
 impl Component for Timeline {
     type Props = Props;
     type Action = TimelineAction;
     type View = View;
 
     fn props(model: &Model) -> Props {
-        let instrumented = model
-            .instrumented
-            .values()
-            .filter(|p| matches!(p, Probe::On(_)))
-            .count();
-        Props {
-            phase: model.phase,
-            capture: model.capture.clone(),
-            window: model.window.clone(),
-            cursor: model.cursor,
-            instrumented,
-            pending: model.instrumented.size() - instrumented,
-        }
+        select(model)
     }
 
     /// Arrows move the cursor, with shift to select, and `esc` clears the
@@ -157,6 +163,13 @@ impl Component for Timeline {
         ])
         .areas(area);
         let (_, track) = split(area);
+        // NOTE: the scale the lanes are built on (`Lanes::build` over
+        // `Window::all()` resolves to the capture's span), so the flame chart
+        // and the lanes agree column for column.
+        let scale = props
+            .span()
+            .filter(|_| props.phase != Phase::Detached)
+            .and_then(|span| TimeScale::new(span, track.width));
 
         let drawn = match &props.capture {
             Some(capture) if !capture.is_empty() && props.phase != Phase::Detached => {
@@ -172,11 +185,9 @@ impl Component for Timeline {
                 None
             }
         };
-        flame::draw(frame, flame_area, props);
+        flame::draw(frame, flame_area, props, scale);
 
-        let scale = drawn
-            .and(props.span())
-            .and_then(|span| TimeScale::new(span, track.width));
+        let scale = drawn.and(scale);
         if let (Some(rows), Some(scale)) = (drawn, scale) {
             view.columns = track.width;
             // NOTE: from the first lane down to the axis, so the cursor runs
@@ -217,6 +228,17 @@ fn empty_lanes(props: &Props) -> String {
         ),
         (None, _) => String::new(),
     }
+}
+
+/// A thread's label in the gutter: its name if the capture has one, otherwise
+/// its id, cut to [`MAX_LABEL`].
+pub fn label(capture: &Capture, id: ThreadId) -> String {
+    let name = capture
+        .thread(id)
+        .and_then(|t| t.name)
+        .and_then(|sym| capture.string(sym))
+        .map_or_else(|| format!("tid {id}"), str::to_string);
+    name.chars().take(usize::from(MAX_LABEL)).collect()
 }
 
 /// Split an area into its gutter and its track.

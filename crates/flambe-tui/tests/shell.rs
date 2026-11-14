@@ -82,9 +82,14 @@ fn mounted() -> (
     uniflow::Store<Vec<String>, Action>,
     Shell,
 ) {
-    // NOTE: the executor is process-global; a second init in this binary fails
-    // harmlessly.
-    let _ = uniflow::manual_spawner::init();
+    // NOTE: the executor is process-global, and `init` sets it in two steps.
+    // A second, concurrent `init` returns "already set" after the first step
+    // but before the second, and its `Store::new` then spawns into no executor.
+    // `Once` makes every test wait for the one init to finish.
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        let _ = uniflow::manual_spawner::init();
+    });
     let state = uniflow::State::new(Model::default());
     let sent = uniflow::Store::new(Vec::<String>::new(), |mut log: Vec<String>, a: Action| {
         log.push(format!("{a:?}"));

@@ -4,9 +4,10 @@
 > live processes, and a capture now projects into a call tree and round-trips through the
 > Firefox Profiler's format. (M2 has one outstanding manual check; see its milestone.)
 > M3 is under way: its first slice — the store, acquisition as an effect, logging and
-> `space` record/freeze in a bare TUI — is done, and so is its second — thread lanes with a
-> time selection, checked live over MCP. The flame graph, the call tree and
-> everything after are still design intent. This document captures that intent and the order in which to attack it.
+> `space` record/freeze in a bare TUI — is done, and so are its second (thread lanes with a
+> time selection), third (the symbol browser) and fourth (the flame chart of instrumented
+> calls), and the first half of its fifth (a call index, so the chart is built at the
+> view's size). Time zoom keys and everything after are still design intent. This document captures that intent and the order in which to attack it.
 >
 > **Direction change (2026-11-13): the views show instrumented calls only.** Sampled
 > stacks no longer feed any view. A fresh capture is empty except for the thread lanes,
@@ -664,18 +665,44 @@ Constraints inherited from M0 — see
 - `space` record/freeze against a live process.
 - Logging to both sinks, since from here on stdout is unavailable for debugging.
 
-> **Status: slices 1–3 of 4 done.** Built so far:
+> **Status: slices 1–4 and 5a done.** Built so far:
 >
 > - `flambe-app`, and the `flambe` binary with both log sinks;
 > - a `flambe-tui` shell that records and freezes a live process;
 > - thread lanes coloured by polled run state, with a cursor and a time selection;
-> - a symbol browser that instruments and uninstruments functions on the live target.
+> - a symbol browser that instruments and uninstruments functions on the live target;
+> - a flame chart of the instrumented calls under the lanes, on their time scale, one
+>   band per thread;
+> - a call index the recorder keeps as events arrive, from which the chart is built at
+>   the view's size, whatever the size of the capture.
 >
 > The TUI is built from components under one policy (§4, UI components). Findings:
-> [docs/m3-app.md](docs/m3-app.md). Next is slice 4, the flame graph of instrumented
-> calls; its groundwork is in: the lanes and the flame graph's slot are one `Timeline`
-> component on one time axis, with the browser down the right. After it, time zoom and
-> scroll with follow mode.
+> [docs/m3-app.md](docs/m3-app.md). Next is 5b: time zoom, scroll and follow mode, over
+> the index's query. Still to decide in 5b: a call cut by the view's edge is not one the
+> capture never saw, and should not be drawn `‹`/`›` as if it were.
+>
+> The things worth carrying forward from slice 5a:
+>
+> - **Index once, query per frame.** Each event is matched once, as it is recorded (about
+>   7 ns per event in release). On one thread at one depth calls never overlap, so a row
+>   is sorted by start and by end, and a frame binary-searches it a few times per column:
+>   0.6 ms at a million calls, where 4b's rebuild was 100 ms.
+> - **Columns are summarised, not sampled.** A column's count of short calls is the
+>   difference of two positions in a row: exact, and it can't flicker.
+> - **The fast chart is tested against the slow one.** Over random scripts,
+>   `FlameChart::build` must equal 4b's layout from every interval. This found a 4b bug,
+>   where a return with no entry made later returns vanish.
+>
+> The things worth carrying forward from slice 4:
+>
+> - **A flame chart, not a flame graph**: one band per thread with calls, a row per
+>   depth. Half-seen calls are drawn open at the cut end (`‹`, `›`), and calls shorter
+>   than two columns are a dim `┇` rather than nothing.
+> - **A column belongs to one call.** The first live run drew overlapping brackets until
+>   a named call needed two columns and a later call gave up a shared column.
+> - **Building the calls is not affordable at a million calls while recording**: 135 ms
+>   in release, rebuilt on every poll. Up to about 100,000 it fits a frame. (Fixed in
+>   5a by the call index.)
 >
 > The things worth carrying forward from slice 3:
 >
@@ -1001,7 +1028,11 @@ New questions raised by M0:
     deep-comparing anything. Whether recomputing a projection per frame is affordable is
     answered for the thread lanes (M3 slice 2): one pass over the events, ~4.8 ms per
     million in a release build and 85 ms in a debug one, independent of width. The flame
-    graph, now built from instrumented calls rather than samples, is still unmeasured. M1 made the `Arc<Capture>` half cheap: the event log is a
+    chart's calls are not (slice 4): building them sorts every instrumentation event, 23 ms
+    for 100,000 calls and 135 ms for a million in release, and it reruns on every
+    recording poll. Slice 5a fixed it: the recorder keeps a call index as events arrive
+    (about 7 ns per event), and the chart is a query against it at the view's size,
+    0.6 ms at a million calls in release. M1 made the `Arc<Capture>` half cheap: the event log is a
     chain of sealed chunks behind `Arc`s, so a snapshot copies pointers plus one partial
     chunk however long the capture has run.)
 
@@ -1046,11 +1077,16 @@ New questions raised by the instrumented-only views:
 18. **What does the flame graph show for a call that is still open when the window
     ends**, or that started before it? M2 carries these as half-seen intervals in
     Gecko. The flame graph needs a drawing for them that does not look like a complete
-    call. (**open** — M3's flame graph.)
+    call. (**Answered**, M3 slice 4: `intervals` keeps them at their true depth, and the
+    chart draws them open at the cut end, `‹` for one that began before the capture and
+    `›` for one that had not returned. A return with no entry no longer leaves that
+    call's children a level too shallow.)
 19. **How is the flame chart's thread chosen?** The lanes have a cursor in time but no
     thread selection yet. Up and down in the lanes could focus a thread, but the browser
     uses them too while it has focus. Alternatively the chart could stack a band per
-    thread. (**open** — M3's flame graph.)
+    thread. (**Answered**, M3 slice 4: a band per thread that made calls, in the lanes'
+    order, with no focus model. A focused thread can come with call selection in M4 if
+    the bands run out of room.)
 20. **How does the user keep their bearings when zoomed?** Settled (2026-11-13): the
     viewport (start, nanoseconds per column) lives in the model beside the selection
     `Window`, which also settles the zoom half of question 10. Still to decide: the

@@ -26,6 +26,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use rpds::{RedBlackTreeMapSync, VectorSync};
 
+use crate::callindex::{CallIndex, CallMatcher};
 use crate::calls::calls;
 use crate::clock::{DurationNanos, Nanos};
 use crate::cost::ProbeCost;
@@ -129,6 +130,7 @@ pub struct Capture {
     counts: EventCounts,
     span: Option<(Nanos, Nanos)>,
     dropped: u64,
+    calls: CallIndex,
 }
 
 /// Identity comparison, on purpose. See the module docs: a derived `PartialEq`
@@ -287,6 +289,11 @@ impl Capture {
     }
 
     /// The frames of a stack, leaf first.
+    /// Every instrumented call, matched as it was recorded.
+    pub fn calls(&self) -> &CallIndex {
+        &self.calls
+    }
+
     pub fn stack_frames(&self, id: StackId) -> impl Iterator<Item = FuncId> + '_ {
         self.tables.stacks.frames_leaf_first(id)
     }
@@ -312,6 +319,7 @@ pub struct Recorder {
     sealed: VectorSync<Arc<EventLog>>,
     tail: EventLog,
     dropped: u64,
+    matcher: CallMatcher,
 }
 
 impl Recorder {
@@ -325,6 +333,7 @@ impl Recorder {
             sealed: VectorSync::new_sync(),
             tail: EventLog::with_capacity(CHUNK_ROWS.min(4096)),
             dropped: 0,
+            matcher: CallMatcher::default(),
         }
     }
 
@@ -355,6 +364,7 @@ impl Recorder {
             self.seal();
         }
         self.observe_thread(event.thread, event.timestamp);
+        self.matcher.push(&event);
         self.tail.push(event);
     }
 
@@ -458,6 +468,7 @@ impl Recorder {
             counts,
             span,
             dropped: self.dropped,
+            calls: self.matcher.index(),
         })
     }
 
@@ -494,6 +505,7 @@ impl Recorder {
             stacks: self.tables.stacks.len(),
             strings: self.tables.strings.len(),
             event_bytes: self.sealed.iter().map(|c| c.bytes()).sum::<usize>() + self.tail.bytes(),
+            calls_out_of_order: self.matcher.out_of_order(),
         }
     }
 }
@@ -508,6 +520,9 @@ pub struct RecorderCounters {
     pub stacks: usize,
     pub strings: usize,
     pub event_bytes: usize,
+    /// Entries and returns that arrived before an earlier event of their own
+    /// thread. Matching assumes they never do (see [`crate::callindex`]).
+    pub calls_out_of_order: u64,
 }
 
 /// Per-function statistics derived from the exact instrumentation events in a

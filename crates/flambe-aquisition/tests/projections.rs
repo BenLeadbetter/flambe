@@ -1,4 +1,5 @@
-//! Projections over a capture: windows, call matching, the call tree.
+//! Projections over a capture: windows, call matching, the call tree, the
+//! lanes and the flame chart.
 //!
 //! Every input here is scripted, so every expected figure is arithmetic rather
 //! than something that looked about right. That is the point: a call tree is
@@ -10,8 +11,8 @@
 
 use flambe_aquisition::backend::FunctionSpec;
 use flambe_aquisition::{
-    CallTree, CallTreeNode, Capture, Lanes, NodeId, RenderOptions, RunState, Session, ThreadId,
-    Window, calls, function_stats, render,
+    CallTree, CallTreeNode, Capture, FlameChart, Lanes, NodeId, Open, RenderOptions, RunState,
+    Session, Span, ThreadId, TimeScale, Window, calls, function_stats, intervals, render,
 };
 
 mod support;
@@ -437,4 +438,459 @@ fn lanes_cover_the_window_and_leave_out_the_agent() {
 fn an_empty_capture_has_no_lanes() {
     let (_s, capture) = frozen(vec![]);
     assert!(Lanes::build(&capture, &Window::all(), 10).is_none());
+}
+
+// ── The flame chart ──────────────────────────────────────────────────────────
+
+/// A session with `functions` instrumented, in probe order, over `script`.
+fn instrumented(functions: &[u64], script: Vec<Scripted>) -> std::sync::Arc<Capture> {
+    let mut session = session_with(script, 0);
+    for &offset in functions {
+        session
+            .instrument(&FunctionSpec::Address(BASE + offset))
+            .expect("instrument");
+    }
+    session.start_capture().expect("start");
+    session.freeze().expect("freeze")
+}
+
+/// The chart from the call index, checked against the one laid out from every
+/// interval.
+fn chart(capture: &Capture, columns: u16) -> FlameChart {
+    let scale = TimeScale::new(capture.span().expect("span"), columns).expect("scale");
+    let chart = FlameChart::build(capture, &Window::all(), scale);
+    let reference = FlameChart::from_intervals(&intervals(capture, &Window::all()), scale);
+    assert_eq!(chart, reference);
+    chart
+}
+
+fn row(chart: &FlameChart, band: usize, depth: usize) -> Vec<Span> {
+    let band = chart.bands().nth(band).expect("band");
+    band.rows
+        .get(depth)
+        .expect("row")
+        .spans
+        .iter()
+        .copied()
+        .collect()
+}
+
+#[test]
+fn a_band_per_thread_with_calls_in_the_lanes_order() {
+    let capture = instrumented(
+        &[0x20],
+        vec![
+            sampled_in(259, 0, RunState::Running),
+            sampled_in(260, 0, RunState::Running),
+            sampled_in(261, 0, RunState::Running),
+            Scripted::Enter(0, 261, 100),
+            Scripted::Exit(0, 261, 600),
+            Scripted::Enter(0, 259, 200),
+            Scripted::Exit(0, 259, 700),
+            sampled_in(259, 999, RunState::Running),
+        ],
+    );
+    let chart = chart(&capture, 10);
+    let lanes = Lanes::build(&capture, &Window::all(), 10).expect("lanes");
+    let lane_order: Vec<ThreadId> = lanes.lanes().map(|l| l.thread).collect();
+    let band_order: Vec<ThreadId> = chart.bands().map(|b| b.thread).collect();
+
+    assert_eq!(
+        band_order,
+        [ThreadId(259), ThreadId(261)],
+        "thread 260 made no calls, so it has no band"
+    );
+    assert!(
+        lane_order
+            .iter()
+            .filter(|t| band_order.contains(t))
+            .eq(band_order.iter()),
+        "the bands keep the lanes' order: {lane_order:?}"
+    );
+}
+
+#[test]
+fn nesting_is_rows_and_a_cut_call_is_open_where_it_was_cut() {
+    // 0x20 is open when the capture starts and 0x40 runs inside it; 0x60 is
+    // still running when it freezes.
+    let capture = instrumented(
+        &[0x20, 0x40, 0x60],
+        vec![
+            sampled_in(259, 0, RunState::Running),
+            Scripted::Enter(1, 259, 100),
+            Scripted::Exit(1, 259, 300),
+            Scripted::Exit(0, 259, 400),
+            Scripted::Enter(2, 259, 800),
+            sampled_in(259, 999, RunState::Running),
+        ],
+    );
+    let chart = chart(&capture, 10);
+    let [outer, inner, last] = [0x20, 0x40, 0x60].map(|o| {
+        capture
+            .tables()
+            .functions
+            .iter()
+            .find(|(_, f)| f.address == Some(BASE + o))
+            .map(|(id, _)| id)
+            .expect("function")
+    });
+
+    assert_eq!(
+        row(&chart, 0, 0),
+        [
+            Span::Call {
+                func: outer,
+                from: 0,
+                to: 4,
+                open: Open {
+                    left: true,
+                    right: false
+                },
+            },
+            Span::Call {
+                func: last,
+                from: 8,
+                to: 9,
+                open: Open {
+                    left: false,
+                    right: true
+                },
+            },
+        ]
+    );
+    assert_eq!(
+        row(&chart, 0, 1),
+        [Span::Call {
+            func: inner,
+            from: 1,
+            to: 3,
+            open: Open::default(),
+        }]
+    );
+}
+
+#[test]
+fn calls_inside_one_column_merge_into_runs_of_adjacent_columns() {
+    // Ten columns of 100 ns. Short calls in columns 1, 2 and 4 (twice): two
+    // runs, since column 3 holds none.
+    let capture = instrumented(
+        &[0x20],
+        vec![
+            sampled_in(259, 0, RunState::Running),
+            Scripted::Enter(0, 259, 110),
+            Scripted::Exit(0, 259, 120),
+            Scripted::Enter(0, 259, 210),
+            Scripted::Exit(0, 259, 220),
+            Scripted::Enter(0, 259, 410),
+            Scripted::Exit(0, 259, 420),
+            Scripted::Enter(0, 259, 450),
+            Scripted::Exit(0, 259, 460),
+            sampled_in(259, 999, RunState::Running),
+        ],
+    );
+    assert_eq!(
+        row(&chart(&capture, 10), 0, 0),
+        [
+            Span::Dense {
+                from: 1,
+                to: 2,
+                calls: 2
+            },
+            Span::Dense {
+                from: 4,
+                to: 4,
+                calls: 2
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_call_is_bucketed_with_the_lanes_scale() {
+    // At 7 columns over 0..=999 the boundaries are not round numbers; a call
+    // from the first instant of column 2 to the last of column 4 must land in
+    // exactly those columns.
+    let scale = TimeScale::new((0, 999), 7).expect("scale");
+    let (start, end) = (scale.start_of(2), scale.end_of(4));
+    let capture = instrumented(
+        &[0x20],
+        vec![
+            sampled_in(259, 0, RunState::Running),
+            Scripted::Enter(0, 259, start),
+            Scripted::Exit(0, 259, end),
+            sampled_in(259, 999, RunState::Running),
+        ],
+    );
+    assert!(matches!(
+        row(&chart(&capture, 7), 0, 0)[..],
+        [Span::Call { from: 2, to: 4, .. }]
+    ));
+}
+
+#[test]
+fn a_call_shorter_than_two_columns_is_dense_across_the_columns_it_touched() {
+    // Ten columns of 100 ns. 180–260 is under a column but crosses into the
+    // next; 400–550 is one and a half columns, which is still too narrow for a
+    // name and its brackets.
+    let capture = instrumented(
+        &[0x20],
+        vec![
+            sampled_in(259, 0, RunState::Running),
+            Scripted::Enter(0, 259, 180),
+            Scripted::Exit(0, 259, 260),
+            Scripted::Enter(0, 259, 400),
+            Scripted::Exit(0, 259, 550),
+            sampled_in(259, 999, RunState::Running),
+        ],
+    );
+    assert_eq!(
+        row(&chart(&capture, 10), 0, 0),
+        [
+            Span::Dense {
+                from: 1,
+                to: 2,
+                calls: 1
+            },
+            Span::Dense {
+                from: 4,
+                to: 5,
+                calls: 1
+            },
+        ]
+    );
+}
+
+#[test]
+fn back_to_back_calls_never_share_a_column() {
+    // 100–350 returns in column 3, and 380–700 is entered in it.
+    let capture = instrumented(
+        &[0x20],
+        vec![
+            sampled_in(259, 0, RunState::Running),
+            Scripted::Enter(0, 259, 100),
+            Scripted::Exit(0, 259, 350),
+            Scripted::Enter(0, 259, 380),
+            Scripted::Exit(0, 259, 700),
+            sampled_in(259, 999, RunState::Running),
+        ],
+    );
+    let columns: Vec<(u16, u16)> = row(&chart(&capture, 10), 0, 0)
+        .iter()
+        .map(Span::columns)
+        .collect();
+    assert_eq!(
+        columns,
+        [(1, 3), (4, 7)],
+        "the later call starts a column on"
+    );
+}
+
+#[test]
+fn a_capture_with_no_calls_has_no_bands() {
+    let (_s, capture) = frozen(vec![sampled_in(259, 0, RunState::Running)]);
+    assert!(chart(&capture, 10).is_empty());
+}
+
+// ── The call index against the plain definition ─────────────────────────────
+
+/// A small, deterministic pseudo-random generator, so the scripts below are
+/// the same on every run.
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self, below: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % below
+    }
+}
+
+/// A recorder over `threads` threads with three functions, fed a random walk
+/// of entries and returns: nesting, recursion, returns with no entry,
+/// abandoned calls, calls still open, and gaps from zero to far wider than a
+/// column. Unless `wild`, only nesting and returns, which keeps the stack
+/// shallow and its rows long.
+fn random_capture(
+    seed: u64,
+    threads: u32,
+    events: usize,
+    freeze: bool,
+    wild: bool,
+) -> std::sync::Arc<Capture> {
+    use flambe_aquisition::{CaptureMeta, Event, EventKind, Function, ProbeCost, Recorder};
+    let mut r = Recorder::new(CaptureMeta {
+        pid: 1,
+        backend: std::sync::Arc::from("test"),
+        started_at: 0,
+        frozen_at: None,
+        wall_clock_unix_nanos: None,
+        probe_cost: ProbeCost::UNKNOWN,
+        instrumented: rpds::VectorSync::new_sync(),
+    });
+    let funcs: Vec<_> = ["a", "b", "c"]
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let t = r.tables_mut();
+            let (module, name) = (t.strings.intern("target"), t.strings.intern(name));
+            t.functions.intern(Function {
+                name,
+                raw_name: None,
+                module,
+                address: Some(0x10 * (i as u64 + 1)),
+                module_offset: Some(0x10 * (i as u64 + 1)),
+            })
+        })
+        .collect();
+    let mut rng = Lcg(seed);
+    let mut stacks: Vec<Vec<usize>> = vec![Vec::new(); threads as usize];
+    let mut clocks = vec![0u64; threads as usize];
+    for _ in 0..events {
+        let t = rng.next(u64::from(threads)) as usize;
+        clocks[t] += [0, 1, 7, 150, 5_000][rng.next(5) as usize];
+        let stack = &mut stacks[t];
+        let (roll, enter) = if wild {
+            (rng.next(20), 9)
+        } else {
+            (rng.next(17), 8)
+        };
+        let kind = if roll < enter || stack.is_empty() && roll < 17 {
+            let f = rng.next(3) as usize;
+            stack.push(f);
+            EventKind::FunctionEnter(funcs[f])
+        } else if roll < 17 {
+            EventKind::FunctionExit(funcs[stack.pop().expect("not empty")])
+        } else if roll < 19 && !stack.is_empty() {
+            // A return from further down the stack abandons what is above.
+            let at = rng.next(stack.len() as u64) as usize;
+            let f = stack[at];
+            stack.truncate(at);
+            EventKind::FunctionExit(funcs[f])
+        } else {
+            // A return from a function not open: entered before recording.
+            let f = rng.next(3) as usize;
+            if stack.contains(&f) {
+                continue;
+            }
+            EventKind::FunctionExit(funcs[f])
+        };
+        r.push(Event {
+            timestamp: clocks[t],
+            thread: ThreadId(t as u32 + 1),
+            cpu: None,
+            kind,
+        });
+    }
+    if freeze {
+        let end = clocks.iter().copied().max().unwrap_or(0);
+        r.freeze(end)
+    } else {
+        r.snapshot()
+    }
+}
+
+#[test]
+fn the_index_lays_out_the_same_chart_as_every_interval_at_every_width() {
+    let mut checked = 0;
+    for seed in 0..40 {
+        let freeze = seed % 2 == 0;
+        let capture = random_capture(
+            seed,
+            1 + (seed % 3) as u32,
+            400 + 50 * seed as usize,
+            freeze,
+            true,
+        );
+        let Some(span) = capture.span() else {
+            continue;
+        };
+        let reference = intervals(&capture, &Window::all());
+        for columns in [1, 2, 3, 7, 10, 57, 100, 300, 2_000] {
+            let scale = TimeScale::new(span, columns).expect("scale");
+            assert_eq!(
+                FlameChart::build(&capture, &Window::all(), scale),
+                FlameChart::from_intervals(&reference, scale),
+                "seed {seed}, {columns} columns"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 300, "{checked}");
+}
+
+#[test]
+fn rows_longer_than_a_block_are_searched_across_blocks() {
+    // Enough calls that each row of the index spans several sealed blocks,
+    // and a live snapshot, so the last block holds the calls still open.
+    for (seed, freeze) in [(101, false), (102, true)] {
+        let capture = random_capture(seed, 1, 100_000, freeze, false);
+        let row = capture.calls().thread(ThreadId(1)).expect("thread");
+        let longest = row.rows().map(|r| r.len()).max().unwrap_or(0);
+        assert!(longest > 2 * 1024, "several blocks: {longest}");
+        let span = capture.span().expect("span");
+        let reference = intervals(&capture, &Window::all());
+        for columns in [1, 10, 100, 1_000, 30_000] {
+            let scale = TimeScale::new(span, columns).expect("scale");
+            assert_eq!(
+                FlameChart::build(&capture, &Window::all(), scale),
+                FlameChart::from_intervals(&reference, scale),
+                "seed {seed}, {columns} columns"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_column_of_many_short_calls_is_counted_exactly() {
+    // Long runs of tiny calls exercise the bulk count rather than the step.
+    use flambe_aquisition::{CaptureMeta, Event, EventKind, Function, ProbeCost, Recorder};
+    let mut r = Recorder::new(CaptureMeta {
+        pid: 1,
+        backend: std::sync::Arc::from("test"),
+        started_at: 0,
+        frozen_at: None,
+        wall_clock_unix_nanos: None,
+        probe_cost: ProbeCost::UNKNOWN,
+        instrumented: rpds::VectorSync::new_sync(),
+    });
+    let t = r.tables_mut();
+    let (module, name) = (t.strings.intern("target"), t.strings.intern("f"));
+    let f = t.functions.intern(Function {
+        name,
+        raw_name: None,
+        module,
+        address: Some(0x10),
+        module_offset: Some(0x10),
+    });
+    let at = |timestamp, kind| Event {
+        timestamp,
+        thread: ThreadId(1),
+        cpu: None,
+        kind,
+    };
+    // Bursts of 3 ns calls, a burst every 1000 ns, then one abandoned call in
+    // the middle of a burst, which must still be drawn by name.
+    let mut clock = 0;
+    for burst in 0..50u64 {
+        clock = burst * 1_000;
+        for _ in 0..(burst * 7) % 40 {
+            r.push(at(clock, EventKind::FunctionEnter(f)));
+            r.push(at(clock + 3, EventKind::FunctionExit(f)));
+            clock += 4;
+        }
+    }
+    r.push(at(clock + 10, EventKind::FunctionEnter(f)));
+    let capture = r.freeze(clock + 20);
+    let span = capture.span().expect("span");
+    let reference = intervals(&capture, &Window::all());
+    for columns in [1, 5, 50, 49, 333] {
+        let scale = TimeScale::new(span, columns).expect("scale");
+        assert_eq!(
+            FlameChart::build(&capture, &Window::all(), scale),
+            FlameChart::from_intervals(&reference, scale),
+            "{columns} columns"
+        );
+    }
 }

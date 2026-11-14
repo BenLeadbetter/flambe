@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 
 use rpds::{RedBlackTreeMapSync, VectorSync};
 
-use crate::capture::Capture;
+use crate::capture::{Capture, CaptureId};
 use crate::clock::{DurationNanos, Nanos};
 use crate::event::{Event, EventKind};
 use crate::intern::FuncId;
@@ -111,21 +111,7 @@ impl CallMatch {
 /// Cost is one sort of the window's instrumentation events plus a linear pass;
 /// sampled events are skipped without being copied.
 pub fn calls(capture: &Capture, window: &Window) -> CallMatch {
-    // The working collections are locals, so they are the fast `std` ones; only
-    // the value that leaves is persistent.
-    let mut ordered: Vec<Event> = window
-        .events(capture)
-        .filter(|e| {
-            matches!(
-                e.kind,
-                EventKind::FunctionEnter(_) | EventKind::FunctionExit(_)
-            )
-        })
-        .collect();
-    // Stable, so that an entry and an exit stamped in the same nanosecond keep
-    // their arrival order — which is the only thing that keeps the nesting
-    // readable when a call takes less time than the clock can resolve.
-    ordered.sort_by_key(|e| e.timestamp);
+    let ordered = instrumentation(capture, window);
 
     let mut open: BTreeMap<ThreadId, Vec<(FuncId, Nanos)>> = BTreeMap::new();
     let mut calls: Vec<Call> = Vec::new();
@@ -193,6 +179,290 @@ pub fn calls(capture: &Capture, window: &Window) -> CallMatch {
     CallMatch {
         calls: calls.into_iter().collect(),
         unclosed: unclosed.into_iter().collect(),
+    }
+}
+
+/// The instrumentation events a window selects, in time order.
+fn instrumentation(capture: &Capture, window: &Window) -> Vec<Event> {
+    // The working collections are locals, so they are the fast `std` ones; only
+    // the value that leaves is persistent.
+    let mut ordered: Vec<Event> = window
+        .events(capture)
+        .filter(|e| {
+            matches!(
+                e.kind,
+                EventKind::FunctionEnter(_) | EventKind::FunctionExit(_)
+            )
+        })
+        .collect();
+    // Stable, so that an entry and an exit stamped in the same nanosecond keep
+    // their arrival order — which is the only thing that keeps the nesting
+    // readable when a call takes less time than the clock can resolve.
+    ordered.sort_by_key(|e| e.timestamp);
+    ordered
+}
+
+/// Which ends of an [`Interval`] the capture did not see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Open {
+    /// The call was already running when the window began.
+    pub left: bool,
+    /// The call had not returned when the window ended, or never will (see
+    /// [`UnclosedReason::Abandoned`]).
+    pub right: bool,
+}
+
+/// A call as a span of time on its thread, including the half-seen ones.
+///
+/// Where [`Call`] is only a call seen whole, an interval is anything a
+/// timeline should draw. A missing end is taken from the window's edge (or,
+/// for an abandoned call, from the return that abandoned it) and flagged in
+/// [`Interval::open`], so it is never drawn as a complete call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Interval {
+    pub func: FuncId,
+    pub thread: ThreadId,
+    pub start: Nanos,
+    pub end: Nanos,
+    /// Nesting among instrumented calls, as [`Call::depth`].
+    pub depth: u16,
+    pub open: Open,
+}
+
+impl Interval {
+    /// As drawn: up to the window's edge where an end is open.
+    pub fn duration(&self) -> DurationNanos {
+        self.end.saturating_sub(self.start)
+    }
+}
+
+/// Every instrumented call a window holds, half-seen ones included, as
+/// [`intervals`] builds them.
+///
+/// Compares by provenance, `(capture id, generation, window)`, as
+/// [`CallTree`](crate::calltree::CallTree) does: it is held where uniflow
+/// compares it on every model change, and a derived `PartialEq` would walk
+/// every call.
+#[derive(Debug, Clone)]
+pub struct Intervals {
+    /// Ordered by start time.
+    intervals: VectorSync<Interval>,
+    /// The threads that have intervals, in the window's thread order.
+    threads: VectorSync<ThreadId>,
+    provenance: Provenance,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Provenance {
+    capture: CaptureId,
+    generation: u64,
+    window: Window,
+}
+
+/// Identity comparison, on purpose. See [`Intervals`].
+impl PartialEq for Intervals {
+    fn eq(&self, other: &Self) -> bool {
+        self.provenance == other.provenance
+    }
+}
+
+impl Eq for Intervals {}
+
+impl Intervals {
+    pub fn iter(&self) -> impl Iterator<Item = &Interval> {
+        self.intervals.iter()
+    }
+
+    pub fn len(&self) -> usize {
+        self.intervals.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.intervals.is_empty()
+    }
+
+    /// The threads that have intervals, in the window's thread order.
+    pub fn threads(&self) -> impl Iterator<Item = ThreadId> + '_ {
+        self.threads.iter().copied()
+    }
+}
+
+/// Match the instrumentation events a window selects into intervals, keeping
+/// the half-seen calls that [`calls`] reports only as [`Unclosed`].
+///
+/// - **A return with no entry** was a call already running when the window
+///   began. It starts at the window's start, open on the left, and the calls
+///   it made sit one level deeper, as they did on the stack. (To know that,
+///   each thread's returns are matched once to find these calls, which then
+///   seed that thread's stack for the second pass.)
+/// - **An entry that never returned** ends at the window's end, open on the
+///   right.
+/// - **An abandoned entry** ends at the return that abandoned it, open on the
+///   right.
+///
+/// ```
+/// # use std::sync::Arc;
+/// # use rpds::VectorSync;
+/// # use flambe_aquisition::{CaptureMeta, Event, EventKind, Function, ProbeCost, Recorder, RunState, ThreadId};
+/// use flambe_aquisition::{Open, Window, intervals};
+///
+/// # let mut r = Recorder::new(CaptureMeta {
+/// #     pid: 1, backend: Arc::from("test"), started_at: 0, frozen_at: None,
+/// #     wall_clock_unix_nanos: None, probe_cost: ProbeCost::UNKNOWN,
+/// #     instrumented: VectorSync::new_sync(),
+/// # });
+/// # let mut func = |name: &str, offset: u64| {
+/// #     let t = r.tables_mut();
+/// #     let (module, name) = (t.strings.intern("target"), t.strings.intern(name));
+/// #     t.functions.intern(Function {
+/// #         name, raw_name: None, module, address: Some(offset), module_offset: Some(offset),
+/// #     })
+/// # };
+/// # let (a, b, c) = (func("A", 0x10), func("B", 0x20), func("C", 0x30));
+/// # let at = |timestamp, kind| Event { timestamp, thread: ThreadId(1), cpu: None, kind };
+/// // The window opens inside A. B runs inside it, then A returns, then C is
+/// // entered and is still running when the window closes at 500.
+/// r.push(at(100, EventKind::FunctionEnter(b)));
+/// r.push(at(200, EventKind::FunctionExit(b)));
+/// r.push(at(300, EventKind::FunctionExit(a)));
+/// r.push(at(400, EventKind::FunctionEnter(c)));
+/// r.push(at(500, EventKind::ThreadSwitch { state: RunState::Running }));
+/// let capture = r.freeze(500);
+///
+/// let found: Vec<_> = intervals(&capture, &Window::all())
+///     .iter()
+///     .map(|i| (i.func, i.start, i.end, i.depth, i.open))
+///     .collect();
+/// let shut = Open::default();
+/// let left = Open { left: true, right: false };
+/// let right = Open { left: false, right: true };
+/// assert_eq!(found, [
+///     (a, 100, 300, 0, left),  // from the window's start, with B inside it
+///     (b, 100, 200, 1, shut),
+///     (c, 400, 500, 0, right), // to the window's end
+/// ]);
+/// ```
+pub fn intervals(capture: &Capture, window: &Window) -> Intervals {
+    let provenance = Provenance {
+        capture: capture.id(),
+        generation: capture.generation(),
+        window: window.clone(),
+    };
+    let Some((from, to)) = window.resolved_range(capture) else {
+        return Intervals {
+            intervals: VectorSync::new_sync(),
+            threads: VectorSync::new_sync(),
+            provenance,
+        };
+    };
+    let ordered = instrumentation(capture, window);
+
+    // NOTE: the first pass. A return that matches nothing on its thread's
+    // stack was entered before the window began. Those returns come innermost
+    // first, so reversed they are the bottom of the stack at the window's start.
+    let mut seeds: BTreeMap<ThreadId, Vec<FuncId>> = BTreeMap::new();
+    {
+        let mut open: BTreeMap<ThreadId, Vec<FuncId>> = BTreeMap::new();
+        for event in &ordered {
+            match event.kind {
+                EventKind::FunctionEnter(func) => open.entry(event.thread).or_default().push(func),
+                EventKind::FunctionExit(func) => {
+                    let stack = open.entry(event.thread).or_default();
+                    match stack.iter().rposition(|f| *f == func) {
+                        Some(position) => stack.truncate(position),
+                        // NOTE: the seed sits below everything open, so its
+                        // return abandons all of it, as the second pass does.
+                        None => {
+                            stack.clear();
+                            seeds.entry(event.thread).or_default().push(func);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    struct Frame {
+        func: FuncId,
+        start: Nanos,
+        left: bool,
+    }
+    let mut open: BTreeMap<ThreadId, Vec<Frame>> = seeds
+        .into_iter()
+        .map(|(thread, funcs)| {
+            let stack = funcs
+                .into_iter()
+                .rev()
+                .map(|func| Frame {
+                    func,
+                    start: from,
+                    left: true,
+                })
+                .collect();
+            (thread, stack)
+        })
+        .collect();
+    let mut found: Vec<Interval> = Vec::new();
+    let depth = |position: usize| position.min(u16::MAX as usize) as u16;
+
+    for event in ordered {
+        match event.kind {
+            EventKind::FunctionEnter(func) => open.entry(event.thread).or_default().push(Frame {
+                func,
+                start: event.timestamp,
+                left: false,
+            }),
+            EventKind::FunctionExit(func) => {
+                let stack = open.entry(event.thread).or_default();
+                // NOTE: every return matches now, since the first pass seeded
+                // the ones that had no entry. A miss would mean the two passes
+                // disagree, so it is skipped rather than invented.
+                let Some(position) = stack.iter().rposition(|f| f.func == func) else {
+                    continue;
+                };
+                for (above, frame) in stack.drain(position..).enumerate() {
+                    found.push(Interval {
+                        func: frame.func,
+                        thread: event.thread,
+                        start: frame.start,
+                        end: event.timestamp,
+                        depth: depth(position + above),
+                        open: Open {
+                            left: frame.left,
+                            right: above > 0,
+                        },
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    for (thread, stack) in open {
+        for (position, frame) in stack.into_iter().enumerate() {
+            found.push(Interval {
+                func: frame.func,
+                thread,
+                start: frame.start,
+                end: to,
+                depth: depth(position),
+                open: Open {
+                    left: frame.left,
+                    right: true,
+                },
+            });
+        }
+    }
+
+    found.sort_by_key(|i| (i.start, i.thread, i.depth));
+    let threads = window
+        .threads(capture)
+        .filter(|t| found.iter().any(|i| i.thread == *t))
+        .collect();
+    Intervals {
+        intervals: found.into_iter().collect(),
+        threads,
+        provenance,
     }
 }
 
@@ -313,5 +583,137 @@ mod tests {
             vec![UnclosedReason::NoEntry, UnclosedReason::NeverReturned]
         );
         assert_eq!(m.unclosed_by_function()[&a], 2);
+    }
+
+    fn spans(m: &Intervals) -> Vec<(FuncId, u32, Nanos, Nanos, u16, bool, bool)> {
+        m.iter()
+            .map(|i| {
+                (
+                    i.func,
+                    i.thread.0,
+                    i.start,
+                    i.end,
+                    i.depth,
+                    i.open.left,
+                    i.open.right,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_abandoned_interval_ends_where_its_caller_returned() {
+        let mut r = recorder();
+        let a = func(&mut r, "A", 0x10);
+        let b = func(&mut r, "B", 0x20);
+        r.push(at(100, 1, EventKind::FunctionEnter(a)));
+        r.push(at(150, 1, EventKind::FunctionEnter(b)));
+        r.push(at(300, 1, EventKind::FunctionExit(a)));
+        let capture = r.freeze(400);
+
+        assert_eq!(
+            spans(&intervals(&capture, &Window::all())),
+            vec![
+                (a, 1, 100, 300, 0, false, false),
+                (b, 1, 150, 300, 1, false, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn each_thread_is_seeded_and_matched_on_its_own() {
+        let mut r = recorder();
+        let a = func(&mut r, "A", 0x10);
+        let b = func(&mut r, "B", 0x20);
+        // Thread 1 is inside A when the window opens; thread 2 is not.
+        r.push(at(100, 2, EventKind::FunctionEnter(b)));
+        r.push(at(150, 1, EventKind::FunctionEnter(b)));
+        r.push(at(200, 1, EventKind::FunctionExit(b)));
+        r.push(at(250, 2, EventKind::FunctionExit(b)));
+        r.push(at(300, 1, EventKind::FunctionExit(a)));
+        let capture = r.freeze(400);
+
+        let found = intervals(&capture, &Window::all());
+        assert_eq!(
+            spans(&found),
+            vec![
+                (a, 1, 100, 300, 0, true, false),
+                (b, 2, 100, 250, 0, false, false),
+                (b, 1, 150, 200, 1, false, false),
+            ]
+        );
+        assert_eq!(found.threads().count(), 2);
+    }
+
+    #[test]
+    fn a_return_with_no_entry_abandons_what_is_open_and_later_returns_still_count() {
+        let mut r = recorder();
+        let a = func(&mut r, "A", 0x10);
+        let b = func(&mut r, "B", 0x20);
+        // B is entered, then A returns with no entry: A was below B, so B is
+        // abandoned there. B's own return later is a call already running
+        // when the window began, not a return to drop.
+        r.push(at(100, 1, EventKind::FunctionEnter(b)));
+        r.push(at(200, 1, EventKind::FunctionExit(a)));
+        r.push(at(300, 1, EventKind::FunctionExit(b)));
+        let capture = r.freeze(400);
+
+        assert_eq!(
+            spans(&intervals(&capture, &Window::all())),
+            vec![
+                (b, 1, 100, 300, 0, true, false),
+                (a, 1, 100, 200, 1, true, false),
+                (b, 1, 100, 200, 2, false, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn recursion_open_at_the_start_seeds_both_frames() {
+        let mut r = recorder();
+        let a = func(&mut r, "A", 0x10);
+        r.push(at(100, 1, EventKind::FunctionExit(a)));
+        r.push(at(200, 1, EventKind::FunctionExit(a)));
+        let capture = r.freeze(300);
+
+        assert_eq!(
+            spans(&intervals(&capture, &Window::all())),
+            vec![
+                (a, 1, 100, 200, 0, true, false),
+                (a, 1, 100, 100, 1, true, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_window_cuts_calls_at_its_edges() {
+        let mut r = recorder();
+        let a = func(&mut r, "A", 0x10);
+        r.push(at(100, 1, EventKind::FunctionEnter(a)));
+        r.push(at(900, 1, EventKind::FunctionExit(a)));
+        let capture = r.freeze(1_000);
+
+        let found = intervals(&capture, &Window::all().between(200, 800));
+        assert!(found.is_empty(), "neither half is inside the window");
+        let found = intervals(&capture, &Window::all().between(50, 800));
+        assert_eq!(spans(&found), vec![(a, 1, 100, 800, 0, false, true)]);
+    }
+
+    #[test]
+    fn intervals_compare_by_what_they_were_built_from() {
+        let mut r = recorder();
+        let a = func(&mut r, "A", 0x10);
+        r.push(at(100, 1, EventKind::FunctionEnter(a)));
+        let first = r.snapshot();
+        r.push(at(200, 1, EventKind::FunctionExit(a)));
+        let second = r.snapshot();
+
+        let all = Window::all();
+        assert_eq!(intervals(&first, &all), intervals(&first, &all));
+        assert_ne!(intervals(&first, &all), intervals(&second, &all));
+        assert_ne!(
+            intervals(&second, &all),
+            intervals(&second, &all.clone().between(0, 150))
+        );
     }
 }

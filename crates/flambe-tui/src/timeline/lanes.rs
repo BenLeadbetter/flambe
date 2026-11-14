@@ -5,12 +5,12 @@
 //! ([`Lanes::build`](flambe_aquisition::Lanes::build)), always over the whole
 //! capture.
 
-use flambe_aquisition::{Bucket, Capture, Lanes, RunState, ThreadId, Window};
+use flambe_aquisition::{Bucket, Capture, Lanes, RunState, Window};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 
-use super::MAX_LABEL;
+use super::label;
 
 /// Draw a lane per thread into `rows`: its label in the gutter, then its run
 /// state across `track`'s columns. Returns `false`, drawing nothing, when
@@ -45,16 +45,6 @@ pub fn draw(buffer: &mut Buffer, rows: Rect, track: Rect, capture: &Capture) -> 
         );
     }
     true
-}
-
-/// The thread's name if the capture has one, otherwise its id.
-fn label(capture: &Capture, id: ThreadId) -> String {
-    let name = capture
-        .thread(id)
-        .and_then(|t| t.name)
-        .and_then(|sym| capture.string(sym))
-        .map_or_else(|| format!("tid {id}"), str::to_string);
-    name.chars().take(usize::from(MAX_LABEL)).collect()
 }
 
 /// How much of a column was on a core, as a glyph: solid for all of it, light

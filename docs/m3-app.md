@@ -1,16 +1,238 @@
 # M3 — the application model and the TUI
 
-M3 is built in four slices, newest first below:
+M3 is built in slices, newest first below:
 
 1. the store, the binary and a bare shell;
 2. thread lanes with a time selection;
 3. the thread-state poll, the UI component policy and the symbol browser;
-4. the flame graph of instrumented calls.
+4. the flame chart of instrumented calls;
+5. time zoom and scroll: 5a a call index and a chart built at the view's size, 5b the
+   keys, the viewport and follow mode.
 
-# Slice 4 — the flame graph of instrumented calls
+# Slice 5a — a call index, and a flame chart built at the view's size
 
-Status: **in progress**. The flame graph does not exist yet; this is the ground it
-stands on.
+Status: **done** (2026-11-14). Next is 5b: zoom, scroll and follow mode (PLAN.md).
+
+4b rebuilt every call on every recording poll, which did not fit a frame at a million
+calls (Q10, below). Building the chart only at the resolution the view can show is not
+enough on its own: what is at a column and depth depends on the call stack at that
+moment, and only matching every earlier entry and return says what that is. So the work
+is split in two. An **index** is kept as events arrive, each event matched once. A
+**query** per frame reads only what the view can show.
+
+| Where                          | What                                                                       | Tested by                                                       |
+| ------------------------------ | -------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `flambe_aquisition::callindex` | `CallIndex`: per thread, per depth, the calls in order, kept by `Recorder` | its doctest, `tests/projections.rs`, `tests/value_semantics.rs` |
+| `Capture::calls`               | the index as of the snapshot, open calls included                          | `CallIndex`'s doctest                                           |
+| `FlameChart::build`            | the chart from the index, a few binary searches per column                 | its doctest; against `from_intervals` in `tests/projections.rs` |
+| `FlameChart::from_intervals`   | 4b's layout from every interval, kept as the definition                    | `tests/projections.rs`                                          |
+| `flambe-tui::timeline`         | props are a plain select again; the chart is built at draw time            | `tests/timeline.rs`, unchanged                                  |
+
+**Design decisions worth carrying forward:**
+
+- **A row of calls is sorted twice over.** On one thread at one depth, calls never
+  overlap and close in time order, so a row appended as calls close is ordered by start
+  and by end at once. Any slice of time is two binary searches away.
+- **Summarise columns; never sample them.** After a short call ends in column `c`,
+  every later call that starts in `c`, except the last one, also ends in `c`. So a
+  column's count of short calls is the difference between two positions in the row.
+  It is exact, and it can't flicker as the view moves. A call with an open end is
+  never counted in bulk, since it is drawn by name however short.
+- **Levels, so rows never move.** A return with no entry is a call that began before
+  recording did, so it belongs below everything seen so far. It takes a signed level
+  below the thread's lowest, and depth is counted from the lowest level. 4b's two
+  passes needed the whole capture up front.
+- **Rows are sealed blocks**, 1024 calls each behind an `Arc`, the way the event log is
+  chunked. Filing a call is a `Vec::push`, a snapshot shares every sealed block, and a
+  search runs over contiguous memory. The first version pushed onto an `rpds` vector
+  per call. That added 35 ns per event and made each query cost 2.3 ms; with blocks
+  the figures are 7 ns and 0.6 ms.
+- **The matcher needs one thread's events in time order**, and gets them. The agent
+  reserves a ring slot before it reads the clock (`agent.js`, `push_event`), and the
+  host reads slots in order. An event that breaks this is counted
+  (`calls_out_of_order` on the freeze line, with a `warn!`) and matched at the time of
+  the event before it.
+- **`FlameChart::build` equals `from_intervals`, checked over random scripts.** These
+  include nesting, recursion, returns with no entry, abandoned calls, open calls and
+  several threads, at widths from 1 to 30,000 columns, frozen and live, and with rows
+  long enough to cross blocks. A small LCG in the test file keeps the scripts the same
+  on every run.
+- **It found a bug in 4b's `intervals`.** A return with no entry left the frames open
+  above it on the first pass's stack, while the second pass abandoned them. Their
+  later returns then matched nothing and were silently dropped. The first pass now
+  clears the stack there too (the `calls.rs` unit test
+  `a_return_with_no_entry_abandons_what_is_open_and_later_returns_still_count`).
+- **The two-stage zoom is gone.** Nothing in the timeline's props is expensive any more,
+  so `props` is a select, and the chart is built at draw time because the width is
+  layout.
+- **The query takes a range already**: the scale's. Calls outside it are skipped with a
+  binary search, so 5b's zoom only has to pass a narrower scale. One question is open
+  for 5b: a call cut by the edge of the view is not the same as one the capture never
+  saw, and it should not be drawn `‹` or `›` as if it were.
+
+## Open question 10, with the index
+
+Times are p50 of 10 runs, for two threads, nests of three and a 3 s capture. 1M calls
+is 2M events. "4b's rebuild" is `intervals` plus `from_intervals` on the same capture.
+Measured with a throwaway example over a `Recorder` (not kept).
+
+| Calls     | Push per event | Snapshot | Query, 100 cols | Query, 300 cols | 4b's rebuild |
+| --------- | -------------- | -------- | --------------- | --------------- | ------------ |
+| 100,000   | 15.7 ns        | 0.06 ms  | 0.17 ms         | 0.37 ms         | 9.9 ms       |
+| 1,000,000 | 15.0 ns        | 0.78 ms  | 0.62 ms         | 1.29 ms         | 100 ms       |
+
+- **Release.** Without the index, a push is 8.2 ns and a snapshot at 1M calls is
+  0.77 ms. So the index costs about 7 ns per event, and nothing measurable at a
+  snapshot. A poll's chart is now under 1 ms where it was 100 ms.
+- **Debug.** A push is 176 ns (91 ns without the index). A query at 1M calls is 1.4 ms.
+  A snapshot is 12.9 ms, which is the same as without the index: it was there before
+  the index and is not this slice's.
+- **The query still grows a little with the capture** (0.17 to 0.62 ms for ten times the
+  calls). That is cache misses on a larger index, not more steps per column.
+- **Memory**: 24 bytes per call for the index, on top of the 48 bytes per call that the
+  call's two events already take in the event log.
+
+## The live run (5a)
+
+On 2026-11-14, debug build. A fresh `flambe serve` was driven over its socket, against
+`demo-target --sleeper`, with a, b and c instrumented:
+
+- `--work 200000000`: 51 entries and 50 returns, as on the freeze line. Named calls on
+  three bands, the sleeper's blank where its lane waits, and `‹`/`›` at the cuts. It
+  looked the same as 4b's run.
+- `--work 20000000`: 540 entries and 537 returns, as on the freeze line. Rows of `┇`
+  with `‹` and `›` at the edges.
+- `calls_out_of_order=0` both times, and no warnings in the log.
+
+## Not done, on purpose (5a)
+
+- Zoom, scroll, follow mode and a viewport in the model: that is 5b. So is snapping
+  the view to whole columns while scrolling, so that dense columns don't shimmer.
+- Bounding a capture's memory. The index grows with the calls, like the event log.
+
+# Slice 4 — the flame chart of instrumented calls
+
+Status: **done** (2026-11-13). Two parts: 4a one timeline, 4b the flame chart. Next in
+M3 is time zoom and scroll (PLAN.md).
+
+Reproduce:
+
+```sh
+cargo test                                          # everything below except the live run
+just run-example --sleeper --work 200000000         # calls of ~200 ms; prints pid=<N>
+just run attach <N>     # / flambe_probe_a, enter, i; same for _b and _c; space, wait, space
+```
+
+## 4b: the flame chart
+
+The calls of the instrumented set, where they ran, under the lanes and on their scale.
+It is a flame **chart**: x is time, so a function called twice is drawn twice. A flame
+**graph** merges identical stacks and sizes them by share of the total, and could not
+share the lanes' axis.
+
+| Where                           | What                                                                    | Tested by                                                      |
+| ------------------------------- | ----------------------------------------------------------------------- | -------------------------------------------------------------- |
+| `flambe_aquisition::intervals`  | calls as spans of time, half-seen ones included, at their true depth    | its doctest, `calls.rs` unit tests, `tests/value_semantics.rs` |
+| `flambe_aquisition::FlameChart` | intervals laid across a `TimeScale`: a band per thread, a row per depth | `FlameChart::build`'s doctest, `tests/projections.rs`          |
+| `flambe-tui::timeline`          | the calls as props, zoomed in two stages (until 5a); `label` shared     | `tests/timeline.rs`                                            |
+| `flambe-tui::timeline::flame`   | the bands, calls, dense runs, open ends and the overflow lines          | `tests/timeline.rs`                                            |
+
+**What the chart shows.**
+
+- **One band per thread that made calls** (PLAN.md Q19), labelled in the gutter as its
+  lane is, in the lanes' order. No focus model and no new keys: the instrumented set is
+  small by design. A band does not exist for a thread with no calls.
+- **A call** lasting two columns or more is `[name]` on a colour hashed from its
+  `FuncId`, the same everywhere.
+- **Shorter calls** are `┇`, dim, over every column they touched (`Span::Dense`). Drawing
+  nothing there would claim nothing ran.
+- **Cut calls** (PLAN.md Q18) are open at the cut end: `‹` began before the capture,
+  `›` had not returned when it froze, or was abandoned by a return below it.
+- **Blank under a call** is time in code nobody instrumented, and the title says so.
+- **Too little room**: `+N more threads` on the last row, `+k deeper` on a band's last
+  row (or `+k` after its label when it has one row).
+
+**Design decisions worth carrying forward:**
+
+- **`calls` stays; `intervals` is new beside it.** Stats and the Gecko export rely on
+  `calls`, which reports half-seen calls as `Unclosed` with no depth and no end. A
+  return whose entry came before the capture also left that call's children one level
+  too shallow. `intervals` matches each thread twice: the first pass finds the returns
+  with no entry, which seed the stack the second pass starts from.
+- **`Intervals` compares by provenance**, `(capture, generation, window)`, like
+  `CallTree`, and cloning it allocates nothing (asserted).
+- **The layout is a separate, small value.** `FlameChart` is threads × depth × columns
+  whatever the call count, with a real `PartialEq`, like `Lanes`. It is built at draw
+  time, because the width is layout.
+- **The zoom has two stages:** the capture alone, then `intervals` from it. Joined with
+  `uniflow::with` to the cheap fields, so a cursor move or a browser keystroke rebuilds
+  nothing.
+- **A column belongs to one call.** A named call lasts at least two columns, so it
+  always has a column of its own. Where one call returns and the next is entered in
+  the same column, the later one starts a column on. The first live run, which had
+  neither rule, drew `[[[[f[[` rows: every call crossing a column boundary was a
+  two-column `[]`, and neighbours overwrote each other's brackets. Both rules are now
+  in `tests/projections.rs`.
+- **No new E2E test.** The chart is not in the model, and E2E tests do not assert on
+  the screen (the `ui-components` skill). The existing
+  `a_function_chosen_in_the_browser_is_traced_until_it_is_taken_out` covers the loop
+  on the model. The chart was checked live instead (below).
+
+## Open question 10, for the flame chart: not affordable at a million calls
+
+`intervals` sorts every instrumentation event in the capture. While recording, each
+poll is a new capture generation, so it reruns about 30 times a second. Times are p50
+of 10 runs, for two threads, nests of three, a 3 s capture, and 100 columns for the
+chart:
+
+| Calls     | Events    | Build calls (release) | Lay out (release) | Build calls (debug) | Lay out (debug) |
+| --------- | --------- | --------------------- | ----------------- | ------------------- | --------------- |
+| 100,000   | 233,324   | 23 ms                 | 4.2 ms            | 176 ms              | 32 ms           |
+| 1,000,000 | 2,333,324 | 135 ms                | 20 ms             | 1.9 s               | 322 ms          |
+
+- **Up to about 100,000 calls it fits a 33 ms frame in release.** A million does not,
+  and a hot function reaches that in a few seconds.
+- **The fix is incremental matching**, done in 5a: the call index, above.
+- Measured with a throwaway example over a `Recorder` (not kept, as for the lanes).
+
+## The live run (4b)
+
+On 2026-11-13, debug build. A fresh `flambe serve` was driven over its socket, because
+the registered MCP server predated the build. The target was `demo-target --sleeper`.
+The run filtered and instrumented `flambe_probe_a`, `_b` and `_c`, recorded for 2.5 s,
+then froze.
+
+With `--work 20000000`, calls last about 19 ms, against 45 ms columns at 120×30.
+Freezing gave **453 calls, 453 enters and 453 exits, 0 dropped**, matching the freeze
+log line. Each band is three rows of `┇`. The sleeper's band is blank in exactly the
+columns its lane shows waiting, and the calls cut by the capture's edges show `‹` and
+`›`:
+
+```
+tid 2563         ‹┇┇┇    ┇┇┇┇┇┇    ┇┇┇┇┇    ┇┇┇┇┇┇    ┇┇┇┇┇┇┇   ┇┇┇┇┇┇    ┇┇›
+```
+
+With `--work 200000000`, calls last about 200 ms and are named in place. That capture
+had 42 enters and 38 exits; the four still running at the freeze were drawn with `›`:
+
+```
+tid 259          ‹][flambe_prob][flambe_pro][flambe_pro][flambe_p][flambe_pro›
+                 ‹][flambe_prob][flambe_pro][flambe_pro][flambe_p][flambe_pro›
+                  [flambe_probe][flambe_pro][flambe_pro][flambe_p][flambe_pro›
+tid 7427            [flambe_prob]    [flambe_pro]    [flambe_prob]    [flambe›
+```
+
+The log had no warnings for either session.
+
+**Seen, not done:**
+
+- **Names cut from the right hide what differs.** `flambe_probe_a`, `_b` and `_c` all read
+  `flambe_prob`. They differ by colour, which the text screen cannot show. Cutting a
+  common prefix, or naming the call under the cursor on the info line, would fix it.
+- **A call with neither end in the window is not drawn** by `intervals`. With the
+  chart over `Window::all()` this cannot happen. It will matter if the chart is ever
+  built over a narrower window.
+- **Not checked live:** colours in a real terminal. `tests/timeline.rs` checks them.
 
 ## 4a: one timeline
 
@@ -21,7 +243,7 @@ component, `flambe_tui::timeline::Timeline`, built from three frameless modules:
 | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------- |
 | `flambe-tui::timeline`        | the geometry (a fixed 17-column gutter, then the track), the keys, and the overlay pass that paints the cursor and selection | `tests/timeline.rs` |
 | `flambe-tui::timeline::lanes` | one row per thread, run state across the track                                                                               | `tests/timeline.rs` |
-| `flambe-tui::timeline::flame` | the flame graph's slot: counts of the instrumented set and its calls                                                         | `tests/timeline.rs` |
+| `flambe-tui::timeline::flame` | the flame graph's slot: counts of the instrumented set and its calls (the chart since 4b)                                    | `tests/timeline.rs` |
 | `flambe-tui::timeline::axis`  | the ruler (`^` or `<-->`), the info line, the border against the footer                                                      | `tests/timeline.rs` |
 
 The symbol browser moved to a full-height column on the right, out of the way of the

@@ -4,7 +4,8 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use flambe_app::{Action, Model, Target, reduce};
-use flambe_aquisition::testing::{Scripted, session_with};
+use flambe_aquisition::FunctionSpec;
+use flambe_aquisition::testing::{BASE, Scripted, session_with};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::{Frame, Terminal, backend::TestBackend};
@@ -16,7 +17,24 @@ pub fn apply(model: Model, actions: impl IntoIterator<Item = Action>) -> Model {
 /// Run `script` through a recording, as the store would, and return the model
 /// with it recording (`freeze` false) or frozen.
 pub fn recorded(script: Vec<Scripted>, dropped: u64, freeze: bool) -> Model {
+    recorded_with(&[], script, dropped, freeze)
+}
+
+/// [`recorded`], with the functions at these offsets in the fake module
+/// instrumented first, in probe order, so `Scripted::Enter(0, ..)` is a call
+/// of the first.
+pub fn recorded_with(
+    functions: &[u64],
+    script: Vec<Scripted>,
+    dropped: u64,
+    freeze: bool,
+) -> Model {
     let mut session = session_with(script, dropped);
+    for &offset in functions {
+        session
+            .instrument(&FunctionSpec::Address(BASE + offset))
+            .unwrap();
+    }
     let target = Target {
         pid: session.pid(),
         backend: session.backend_info().clone(),
