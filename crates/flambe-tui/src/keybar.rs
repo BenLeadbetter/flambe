@@ -42,6 +42,7 @@ impl Component for KeyBar {
     type Props = Props;
     type Action = KeyBarAction;
     type View = ();
+    type Key = ();
 
     fn props(model: &Model) -> Props {
         let recording = model.phase.is_recording();
@@ -56,6 +57,8 @@ impl Component for KeyBar {
     /// Only a press of `space` counts. With the kitty keyboard protocol a
     /// terminal also reports releases and repeats, and neither may freeze what
     /// the press started.
+    fn key(_: &Self::Props) {}
+
     fn on_key(_: &Props, _: &(), key: KeyEvent) -> Option<KeyBarAction> {
         match key.code {
             KeyCode::Char(' ') if key.kind == KeyEventKind::Press => {

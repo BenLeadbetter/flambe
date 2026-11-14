@@ -110,6 +110,28 @@ On 2026-11-14, debug build. A fresh `flambe serve` was driven over its socket, a
   the view to whole columns while scrolling, so that dense columns don't shimmer.
 - Bounding a capture's memory. The index grows with the calls, like the event log.
 
+## The timeline draws in two layers (after 5a)
+
+At 4M calls the whole UI lagged with the capture frozen: any model change, such as
+moving the browser's selection, redrew the shell, and the timeline rebuilt its lanes
+from every event. A component's draw now has two layers (`flambe-tui::component`):
+`render` draws a base, and `overlay` draws over it every time. A component that sets
+`CACHED` has its base kept by `Mounted` and replayed while its `key` and area are
+unchanged. The timeline's key is its props less the cursor and the selection; the paint
+and the axis are its overlay. Tested in `crates/flambe-tui/tests/component.rs`,
+including that a cursor moved over the kept base draws what a fresh draw does.
+
+One shell redraw at 4M calls (8M events, 2 threads, 200×50, p50 of 10):
+
+| Build   | Browser-only change | Cursor move | Uncached | `Lanes::build` alone | `FlameChart::build` alone |
+| ------- | ------------------- | ----------- | -------- | -------------------- | ------------------------- |
+| release | 0.16 ms             | 0.15 ms     | 9.9 ms   | 9.5 ms               | 0.23 ms                   |
+| debug   | 1.5 ms              | 1.5 ms      | 105 ms   | 102 ms               | 0.9 ms                    |
+
+So the cost was the lanes, which scan every event for thread states. A new capture,
+each poll while recording, still pays it: the lanes want an index kept as events
+arrive, as the calls got in 5a.
+
 # Slice 4 — the flame chart of instrumented calls
 
 Status: **done** (2026-11-13). Two parts: 4a one timeline, 4b the flame chart. Next in

@@ -17,10 +17,13 @@ impl Component for NoticeLine {
     type Props = Option<Notice>;
     type Action = NoAction;
     type View = ();
+    type Key = ();
 
     fn props(model: &Model) -> Option<Notice> {
         model.notice.clone()
     }
+
+    fn key(_: &Self::Props) {}
 
     fn on_key(_: &Option<Notice>, _: &(), _: KeyEvent) -> Option<NoAction> {
         None

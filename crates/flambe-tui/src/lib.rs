@@ -21,5 +21,5 @@ pub mod shell;
 pub mod status;
 pub mod timeline;
 
-pub use component::{Component, Mounted};
+pub use component::{Component, Mounted, draw_props};
 pub use shell::{Shell, screen_text};

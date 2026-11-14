@@ -8,6 +8,12 @@
 //! one vertical line through the lanes and the flame graph, and no part can
 //! disagree about which column an instant is in.
 //!
+//! It draws in two layers. The lanes and the flame chart are the costly
+//! part, and read only the capture and what is instrumented ([`ChartKey`]),
+//! so they are [cached](Component::CACHED). The paint and the axis read the
+//! cursor and the selection, cost little, and are the overlay. So a cursor
+//! move, or a change elsewhere on screen, rebuilds nothing.
+//!
 //! Every row keeps a fixed [`GUTTER`] of labels on the left and lays time
 //! across the rest, the [track](split). The gutter is a fixed width, not the
 //! width of the longest label, so a thread with a long name appearing
@@ -62,12 +68,29 @@ impl Props {
     }
 }
 
+/// What the cached layer draws from: the props less the cursor and the
+/// selection.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartKey {
+    pub phase: Phase,
+    pub capture: Option<Arc<Capture>>,
+    pub instrumented: usize,
+    pub pending: usize,
+}
+
 /// Layout from the last draw.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct View {
     /// How many columns of time the track was laid across: what a cursor key
     /// moves by. `0` when no lanes were drawn.
     pub columns: u16,
+    /// The scale the axis is drawn on.
+    pub scale: Option<TimeScale>,
+    /// The track from the first lane down to the axis, which the cursor and
+    /// the selection are painted over. `None` when no lanes were drawn.
+    pub marked: Option<Rect>,
+    pub track: Rect,
+    pub axis: Rect,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,9 +144,20 @@ impl Component for Timeline {
     type Props = Props;
     type Action = TimelineAction;
     type View = View;
+    type Key = ChartKey;
+    const CACHED: bool = true;
 
     fn props(model: &Model) -> Props {
         select(model)
+    }
+
+    fn key(props: &Props) -> ChartKey {
+        ChartKey {
+            phase: props.phase,
+            capture: props.capture.clone(),
+            instrumented: props.instrumented,
+            pending: props.pending,
+        }
     }
 
     /// Arrows move the cursor, with shift to select, and `esc` clears the
@@ -151,8 +185,11 @@ impl Component for Timeline {
         }
     }
 
+    /// The lanes and the flame chart, leaving the axis's rows blank.
+    ///
+    /// NOTE: reads nothing but the [key](Timeline::key) and the area: it is
+    /// cached on them.
     fn render(props: &Props, view: &mut View, frame: &mut Frame, area: Rect) {
-        view.columns = 0;
         // NOTE: computed rather than a `Percentage` beside a `Fill`, which the
         // layout solver does not hold to exactly.
         let lanes_height = area.height.saturating_sub(axis::HEIGHT) * 45 / 100;
@@ -188,15 +225,25 @@ impl Component for Timeline {
         flame::draw(frame, flame_area, props, scale);
 
         let scale = drawn.and(scale);
-        if let (Some(rows), Some(scale)) = (drawn, scale) {
-            view.columns = track.width;
+        *view = View {
+            columns: if scale.is_some() { track.width } else { 0 },
+            scale,
             // NOTE: from the first lane down to the axis, so the cursor runs
             // through the lanes and the flame graph as one line.
-            let marked = Rect {
+            marked: drawn.filter(|_| scale.is_some()).map(|rows| Rect {
                 y: rows.y,
                 height: flame_area.bottom() - rows.y,
                 ..track
-            };
+            }),
+            track,
+            axis: axis_area,
+        };
+    }
+
+    /// The cursor and the selection over the lanes and the flame chart, and
+    /// the axis under them.
+    fn overlay(props: &Props, view: &View, frame: &mut Frame, _: Rect) {
+        if let (Some(marked), Some(scale)) = (view.marked, view.scale) {
             paint(
                 frame.buffer_mut(),
                 marked,
@@ -205,7 +252,7 @@ impl Component for Timeline {
                 props.cursor,
             );
         }
-        axis::draw(frame, axis_area, track, props, scale);
+        axis::draw(frame, view.axis, view.track, props, view.scale);
     }
 }
 

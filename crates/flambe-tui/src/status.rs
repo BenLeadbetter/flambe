@@ -27,6 +27,7 @@ impl Component for StatusLine {
     type Props = Props;
     type Action = NoAction;
     type View = ();
+    type Key = ();
 
     fn props(model: &Model) -> Props {
         Props {
@@ -35,6 +36,8 @@ impl Component for StatusLine {
             capture: model.capture.clone(),
         }
     }
+
+    fn key(_: &Self::Props) {}
 
     fn on_key(_: &Props, _: &(), _: KeyEvent) -> Option<NoAction> {
         None

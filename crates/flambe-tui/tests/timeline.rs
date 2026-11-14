@@ -12,9 +12,9 @@ use crossterm::event::{KeyCode, KeyModifiers};
 use flambe_app::{Action, Intent, Model, Phase, Probe};
 use flambe_aquisition::testing::Scripted;
 use flambe_aquisition::{Capture, FuncId, ProbeId, RunState};
-use flambe_tui::Component;
 use flambe_tui::timeline::flame::{DENSE, TITLE, color_of};
 use flambe_tui::timeline::{GUTTER, Props, Timeline, TimelineAction, View};
+use flambe_tui::{Component, draw_props};
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
 
@@ -63,7 +63,7 @@ fn draw_at(model: &Model, width: u16, height: u16) -> (Buffer, u16) {
     let mut view = View::default();
     let props = Timeline::props(model);
     let drawn = buffer(width, height, |f, area| {
-        Timeline::render(&props, &mut view, f, area)
+        draw_props::<Timeline>(&props, &mut view, f, area)
     });
     (drawn, view.columns)
 }
@@ -204,7 +204,7 @@ fn without_a_capture_the_lanes_say_what_to_do() {
         };
         let mut view = View::default();
         let drawn = buffer(40, 8, |f, area| {
-            Timeline::render(&props, &mut view, f, area)
+            draw_props::<Timeline>(&props, &mut view, f, area)
         });
         assert_eq!(
             view.columns, 0,
@@ -218,7 +218,7 @@ fn without_a_capture_the_lanes_say_what_to_do() {
 
 fn flame_text(props: Props) -> String {
     text(&buffer(60, 12, |f, area| {
-        Timeline::render(&props, &mut View::default(), f, area)
+        draw_props::<Timeline>(&props, &mut View::default(), f, area)
     }))
 }
 
@@ -276,7 +276,10 @@ fn props_count_only_probes_on_the_target_as_instrumented() {
 
 #[test]
 fn arrows_move_by_a_column_of_the_last_draw_and_shift_selects() {
-    let view = View { columns: 40 };
+    let view = View {
+        columns: 40,
+        ..View::default()
+    };
     let on = |code, modifiers| Timeline::on_key(&Props::default(), &view, press(code, modifiers));
     let moved = |by, extend| {
         Some(TimelineAction::Move {

@@ -50,6 +50,15 @@ build overrides `Component::zoom`:
   `rpds` root);
 - the second `map` builds the props from them, and reruns only when an input changed.
 
+**A costly draw is cached, under a cheap overlay.** A draw has two layers: `render`
+draws the base and `overlay` draws over it. A component whose base is costly sets
+`Component::CACHED` and a `key`, the part of its props the base reads. `Mounted` then
+replays the base's cells while the key and the area are unchanged, and draws the
+overlay every time. So what changes often and costs little, such as the timeline's
+cursor, goes in the overlay. Opt in only when `render` is a pure function of the key
+and the area and draws nothing outside it: the browser can't, because its spinner
+advances inside `render`. Tests call `draw_props`, which draws both layers.
+
 **The `Shell` only composes.** It lays out the components and offers each key to them
 in turn. It has no behaviour of its own. Remote control's `screen` draws through the
 same `props` and `render` functions (`shell::draw`), so a remote client sees exactly

@@ -33,6 +33,10 @@ is a marker type with four associated pieces:
 - **Expensive props zoom in two stages.** Override `Component::zoom`: first a cheap
   select of the inputs, then the costly build. Otherwise uniflow rebuilds the props on
   every model change, about 30 times a second while recording.
+- **A costly draw is cached under a cheap overlay.** Set `Component::CACHED` and a
+  `key` (the props the base reads); `Mounted` replays `render`'s cells until the key or
+  area changes, and draws `overlay` every time. Put the cursor and other cheap,
+  fast-changing marks in `overlay`. Test drawing through `draw_props`.
 - **The `Shell` composes and routes keys, nothing more.** A component that takes free
   text goes first in the key order while it is editing.
 - **One drawing path.** `shell::draw` and remote control's `screen` render through the

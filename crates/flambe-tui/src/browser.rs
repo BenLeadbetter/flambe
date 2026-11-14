@@ -176,6 +176,7 @@ impl Component for SymbolBrowser {
     type Props = Props;
     type Action = BrowserAction;
     type View = View;
+    type Key = ();
 
     fn props(model: &Model) -> Props {
         build(&Inputs::of(model))
@@ -187,6 +188,8 @@ impl Component for SymbolBrowser {
     fn zoom(model: &Reader<Model>) -> Reader<Props> {
         model.map(|m| Inputs::of(&m)).map(|inputs| build(&inputs))
     }
+
+    fn key(_: &Self::Props) {}
 
     fn on_key(props: &Props, view: &View, key: KeyEvent) -> Option<BrowserAction> {
         if props.editing {

@@ -14,12 +14,21 @@
 //! action a key means ([`Component::on_key`]) and what is drawn
 //! ([`Component::render`]). So every behaviour is tested from a props value,
 //! with no store, no backend and no process, and [`Mounted`] is the only glue.
+//!
+//! A draw has two layers. [`Component::render`] draws the base, and
+//! [`Component::overlay`] draws over it. A component whose base is costly
+//! sets [`Component::CACHED`]: `Mounted` then keeps the base's cells, and
+//! draws them again without calling `render` while the base's
+//! [key](Component::key) and area are unchanged. The overlay is drawn every
+//! time. So what changes often and costs little, such as a cursor, goes in the
+//! overlay, and the costly part is redrawn only when what it shows changed.
 
 use std::cell::RefCell;
 
 use crossterm::event::KeyEvent;
 use flambe_app::{Action, Intent, Model};
 use ratatui::Frame;
+use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use uniflow::{Context, Deps, Read, Reader, Value};
 
@@ -37,6 +46,17 @@ pub trait Component {
     /// NOTE: layout, not model state. It is what turns "one column right" into
     /// a span of time, and only the last draw knows it.
     type View: Default;
+    /// What [`render`](Component::render) reads, for a cached component: the
+    /// base is drawn again only when this changes. `()` for one that is not.
+    type Key: PartialEq;
+
+    /// Whether `Mounted` keeps the base's cells between draws.
+    ///
+    /// NOTE: only for a component whose `render` is a pure function of its
+    /// [key](Component::key) and its area, and draws nothing outside the area.
+    /// A component whose `render` moves by itself, such as a spinner advanced
+    /// in its view, cannot be cached.
+    const CACHED: bool = false;
 
     /// The selector: the part of the model this component shows.
     fn props(model: &Model) -> Self::Props;
@@ -52,12 +72,20 @@ pub trait Component {
         model.map(|m| Self::props(&m))
     }
 
+    /// The part of the props the base layer reads.
+    fn key(props: &Self::Props) -> Self::Key;
+
     /// The action a key means, if any. Pure.
     fn on_key(props: &Self::Props, view: &Self::View, key: KeyEvent) -> Option<Self::Action>;
 
     /// Draw `props` into `area`, remembering any layout in `view`. Pure apart
     /// from the frame it draws into.
     fn render(props: &Self::Props, view: &mut Self::View, frame: &mut Frame, area: Rect);
+
+    /// Draw over what `render` drew, every draw, cached or not. Pure apart
+    /// from the frame it draws into. It reads the layout `render` left in
+    /// `view`, and draws nothing by default.
+    fn overlay(_props: &Self::Props, _view: &Self::View, _frame: &mut Frame, _area: Rect) {}
 }
 
 /// The action of a component that asks for nothing.
@@ -76,6 +104,16 @@ pub struct Mounted<C: Component, D: Deps = ()> {
     props: Reader<C::Props>,
     context: Context<C::Action, D>,
     view: RefCell<C::View>,
+    /// The base layer from the last draw, for a [cached](Component::CACHED)
+    /// component.
+    drawn: RefCell<Option<Drawn<C::Key>>>,
+}
+
+/// A base layer's cells, and what they were drawn from.
+struct Drawn<K> {
+    key: K,
+    area: Rect,
+    cells: Buffer,
 }
 
 impl<C: Component, D: Deps> Mounted<C, D> {
@@ -84,6 +122,7 @@ impl<C: Component, D: Deps> Mounted<C, D> {
             props: C::zoom(model),
             context: context.map(|action: C::Action| Action::from(action.into())),
             view: RefCell::new(C::View::default()),
+            drawn: RefCell::new(None),
         }
     }
 
@@ -105,7 +144,27 @@ impl<C: Component, D: Deps> Mounted<C, D> {
     }
 
     pub fn draw(&self, frame: &mut Frame, area: Rect) {
-        C::render(&self.props.get(), &mut self.view.borrow_mut(), frame, area);
+        let props = self.props.get();
+        if !C::CACHED {
+            C::render(&props, &mut self.view.borrow_mut(), frame, area);
+        } else {
+            let key = C::key(&props);
+            let mut drawn = self.drawn.borrow_mut();
+            match drawn.as_ref() {
+                Some(d) if d.area == area && d.key == key => {
+                    copy(&d.cells, frame.buffer_mut(), d.cells.area);
+                }
+                _ => {
+                    C::render(&props, &mut self.view.borrow_mut(), frame, area);
+                    let buffer = frame.buffer_mut();
+                    let kept = area.intersection(buffer.area);
+                    let mut cells = Buffer::empty(kept);
+                    copy(buffer, &mut cells, kept);
+                    *drawn = Some(Drawn { key, area, cells });
+                }
+            }
+        }
+        C::overlay(&props, &self.view.borrow(), frame, area);
     }
 
     pub fn view<T>(&self, f: impl FnOnce(&C::View) -> T) -> T {
@@ -118,6 +177,28 @@ impl<C: Component, D: Deps> Mounted<C, D> {
 /// test of `render` can use when it starts from a model.
 pub fn render_model<C: Component>(model: &Model, frame: &mut Frame, area: Rect) -> C::View {
     let mut view = C::View::default();
-    C::render(&C::props(model), &mut view, frame, area);
+    draw_props::<C>(&C::props(model), &mut view, frame, area);
     view
+}
+
+/// Draw both layers from props, uncached: [`render`](Component::render), then
+/// [`overlay`](Component::overlay). What a draw from scratch is, and what a
+/// test of a component's drawing calls.
+pub fn draw_props<C: Component>(
+    props: &C::Props,
+    view: &mut C::View,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    C::render(props, view, frame, area);
+    C::overlay(props, view, frame, area);
+}
+
+/// Copy `area`'s cells from one buffer to another; both must hold it.
+fn copy(from: &Buffer, to: &mut Buffer, area: Rect) {
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            to[(x, y)].clone_from(&from[(x, y)]);
+        }
+    }
 }
