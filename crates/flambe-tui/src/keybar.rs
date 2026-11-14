@@ -1,7 +1,9 @@
-//! The key bar, and the global commands it lists: record or freeze, and quit.
+//! The key bar, and the global commands it lists: record or freeze, move the
+//! focus between the panes, and quit. It lists the keys of the pane with the
+//! focus.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use flambe_app::{Intent, Model};
+use flambe_app::{Intent, Model, Pane};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Stylize;
@@ -18,14 +20,16 @@ pub struct Props {
     /// Keys are going into the symbol browser's filter.
     pub editing: bool,
     pub recording: bool,
-    /// A frozen capture is on screen and nothing is recording, so the lanes'
-    /// cursor keys do something.
+    /// A frozen capture with calls is on screen and nothing is recording, so
+    /// the timeline's keys select calls.
     pub frozen: bool,
+    pub focus: Pane,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyBarAction {
     ToggleRecording,
+    Focus(Pane),
     Quit,
 }
 
@@ -33,6 +37,7 @@ impl From<KeyBarAction> for Intent {
     fn from(action: KeyBarAction) -> Intent {
         match action {
             KeyBarAction::ToggleRecording => Intent::ToggleRecording,
+            KeyBarAction::Focus(pane) => Intent::Focus { pane },
             KeyBarAction::Quit => Intent::Quit,
         }
     }
@@ -50,7 +55,12 @@ impl Component for KeyBar {
             attached: model.target.is_some(),
             editing: model.browser.editing,
             recording,
-            frozen: !recording && model.capture.as_ref().is_some_and(|c| c.is_frozen()),
+            frozen: !recording
+                && model
+                    .capture
+                    .as_ref()
+                    .is_some_and(|c| c.is_frozen() && !c.calls().is_empty()),
+            focus: model.focus,
         }
     }
 
@@ -64,6 +74,10 @@ impl Component for KeyBar {
             KeyCode::Char(' ') if key.kind == KeyEventKind::Press => {
                 Some(KeyBarAction::ToggleRecording)
             }
+            // TODO: make the key bindings configurable (PLAN.md, open
+            // question 21).
+            KeyCode::Char('T') => Some(KeyBarAction::Focus(Pane::Timeline)),
+            KeyCode::Char('B') => Some(KeyBarAction::Focus(Pane::Browser)),
             KeyCode::Char('q') => Some(KeyBarAction::Quit),
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 Some(KeyBarAction::Quit)
@@ -86,11 +100,19 @@ pub fn line(props: &Props) -> Line<'static> {
     } else {
         "[space] record"
     }];
-    if props.attached {
-        keys.extend(["[/] filter", "[↑↓] function", "[i] instrument"]);
-    }
-    if props.frozen {
-        keys.extend(["[←→] time", "[shift ←→] select", "[esc] whole capture"]);
+    match props.focus {
+        Pane::Browser => {
+            if props.attached {
+                keys.extend(["[/] filter", "[jk] function", "[i] instrument"]);
+            }
+            keys.push("[T] timeline");
+        }
+        Pane::Timeline => {
+            if props.frozen {
+                keys.extend(["[hl] along", "[k] caller", "[j] callee", "[esc] none"]);
+            }
+            keys.push("[B] symbols");
+        }
     }
     keys.push("[q] quit");
     Line::from(keys.join("  "))

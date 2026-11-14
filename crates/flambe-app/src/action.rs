@@ -11,9 +11,9 @@
 
 use std::sync::Arc;
 
-use flambe_aquisition::{Capture, CaptureId, FunctionList, ProbeId, Window};
+use flambe_aquisition::{CallRef, Capture, CaptureId, FunctionList, ProbeId};
 
-use crate::model::Target;
+use crate::model::{Pane, Target};
 
 /// Which acquisition operation failed, so the reducer knows which phase to
 /// fall back to.
@@ -32,23 +32,11 @@ pub enum Action {
     Detach,
     /// `space`: start recording when idle, freeze when recording.
     ToggleRecording,
-    SetWindow(Window),
-    /// Move the thread lanes' cursor `by` columns, in lanes `columns` wide.
-    ///
-    /// The width travels with the action because "one column" is a span of
-    /// time only once you know how many columns the capture is laid across,
-    /// and that is the terminal's business. The model stores the resulting
-    /// time, so a later resize changes nothing.
-    ///
-    /// With `extend`, the cursor drags a time selection from where it was;
-    /// without, any selection is dropped.
-    MoveCursor {
-        by: i32,
-        columns: u16,
-        extend: bool,
-    },
-    /// Drop the time selection: the window goes back to the whole capture.
-    ClearSelection,
+    /// Give the keys to a pane.
+    Focus(Pane),
+    /// Select a call in the flame chart, or with `None` select none. Only a
+    /// call in the frozen capture on screen can be selected.
+    SelectCall(Option<CallRef>),
     /// The symbol browser's filter. See [`crate::browser::visible`].
     SetFilter(Arc<str>),
     EditFilter(bool),

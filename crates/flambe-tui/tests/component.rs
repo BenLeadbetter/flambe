@@ -6,9 +6,9 @@ mod support;
 use std::cell::Cell;
 
 use crossterm::event::KeyEvent;
-use flambe_app::{Action, Model, Phase};
-use flambe_aquisition::RunState;
+use flambe_app::{Action, Model, Pane, Phase};
 use flambe_aquisition::testing::Scripted;
+use flambe_aquisition::{CallRef, RunState, ThreadId};
 use flambe_tui::component::{NoAction, render_model};
 use flambe_tui::timeline::Timeline;
 use flambe_tui::{Component, Mounted};
@@ -20,7 +20,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use uniflow::Write;
 
-use support::{recorded, row};
+use support::{apply, recorded_with, row};
 
 thread_local! {
     static RENDERS: Cell<usize> = const { Cell::new(0) };
@@ -31,18 +31,19 @@ fn counts() -> (usize, usize) {
     (RENDERS.get(), OVERLAYS.get())
 }
 
-/// Draws the phase as its base and the cursor as its overlay, counting both.
+/// Draws the phase as its base and the selected call as its overlay, counting
+/// both.
 struct Counted<const CACHED: bool>;
 
 impl<const CACHED: bool> Component for Counted<CACHED> {
-    type Props = (Phase, Option<u64>);
+    type Props = (Phase, Option<usize>);
     type Action = NoAction;
     type View = ();
     type Key = Phase;
     const CACHED: bool = CACHED;
 
     fn props(model: &Model) -> Self::Props {
-        (model.phase, model.cursor)
+        (model.phase, model.selected.map(|c| c.index))
     }
 
     fn key(props: &Self::Props) -> Phase {
@@ -116,7 +117,7 @@ fn a_cached_base_is_drawn_again_only_when_its_key_or_area_changes() {
 
     // A change outside the key: the overlay shows it over the kept base.
     state.set(Model {
-        cursor: Some(5),
+        selected: Some(fifth()),
         ..Model::default()
     });
     let moved = draw(&mut terminal, &mounted, AREA);
@@ -126,7 +127,7 @@ fn a_cached_base_is_drawn_again_only_when_its_key_or_area_changes() {
 
     // A change to a part of the model it does not show at all.
     state.set(Model {
-        cursor: Some(5),
+        selected: Some(fifth()),
         notice: Some(flambe_app::Notice::error("elsewhere")),
         ..Model::default()
     });
@@ -136,7 +137,7 @@ fn a_cached_base_is_drawn_again_only_when_its_key_or_area_changes() {
     // The key changes.
     state.set(Model {
         phase: Phase::Idle,
-        cursor: Some(5),
+        selected: Some(fifth()),
         ..Model::default()
     });
     let idle = draw(&mut terminal, &mounted, AREA);
@@ -159,46 +160,70 @@ fn an_uncached_base_is_drawn_every_time() {
     assert_eq!(counts().0 - renders, 3);
 }
 
-fn recording() -> Model {
-    let script = (0..3)
-        .map(|i| Scripted::ThreadState {
-            thread: 259,
-            timestamp: 1_000_000_000 + i * 500_000_000,
-            state: RunState::Running,
-        })
-        .collect();
-    recorded(script, 0, true)
+/// A call that need not exist: `Counted` shows only its index.
+fn fifth() -> CallRef {
+    CallRef {
+        thread: ThreadId(259),
+        depth: 0,
+        index: 5,
+    }
+}
+
+/// Frozen, with thread 259 calling 0x20 three times.
+fn called() -> Model {
+    let mut script = vec![Scripted::ThreadState {
+        thread: 259,
+        timestamp: 1_000_000_000,
+        state: RunState::Running,
+    }];
+    for i in 0..3 {
+        let at = 1_100_000_000 + i * 500_000_000;
+        script.push(Scripted::Enter(0, 259, at));
+        script.push(Scripted::Exit(0, 259, at + 300_000_000));
+    }
+    script.push(Scripted::ThreadState {
+        thread: 259,
+        timestamp: 2_999_000_000,
+        state: RunState::Running,
+    });
+    recorded_with(&[0x20], script, 0, true)
+}
+
+fn select(model: &Model, index: usize) -> Model {
+    let call = CallRef {
+        thread: ThreadId(259),
+        depth: 0,
+        index,
+    };
+    apply(model.clone(), [Action::SelectCall(Some(call))])
 }
 
 #[test]
-fn the_cursor_and_the_selection_are_outside_the_timelines_key() {
-    let model = recording();
-    let moved = Model {
-        cursor: Some(1_500_000_000),
-        ..model.clone()
-    };
+fn the_selection_and_the_focus_are_outside_the_timelines_key() {
+    let model = called();
+    let key = |m: &Model| Timeline::key(&Timeline::props(m));
+    let selected = select(&model, 1);
+    assert!(selected.selected.is_some());
+    assert_eq!(key(&model), key(&selected));
     assert_eq!(
-        Timeline::key(&Timeline::props(&model)),
-        Timeline::key(&Timeline::props(&moved))
+        key(&model),
+        key(&apply(model.clone(), [Action::Focus(Pane::Timeline)]))
     );
 }
 
-/// The timeline's cached layer reads nothing outside its key: a cursor moved
+/// The timeline's cached layer reads nothing outside its key: a call selected
 /// over the kept base draws exactly what a draw from scratch does.
 #[test]
-fn a_cursor_moved_over_the_kept_timeline_draws_what_a_fresh_draw_does() {
+fn a_call_selected_over_the_kept_timeline_draws_what_a_fresh_draw_does() {
     let (state, mounted) = mount::<Timeline>();
     let mut terminal = Terminal::new(TestBackend::new(60, 16)).unwrap();
     let area = Rect::new(0, 0, 60, 16);
-    let model = recording();
+    let model = apply(called(), [Action::Focus(Pane::Timeline)]);
     state.set(model.clone());
     draw(&mut terminal, &mounted, area);
 
-    for cursor in [1_000_000_000, 1_500_000_000, 2_000_000_000] {
-        let moved = Model {
-            cursor: Some(cursor),
-            ..model.clone()
-        };
+    for index in 0..3 {
+        let moved = select(&model, index);
         state.set(moved.clone());
         let kept = draw(&mut terminal, &mounted, area);
         let mut fresh = Terminal::new(TestBackend::new(60, 16)).unwrap();
@@ -207,12 +232,12 @@ fn a_cursor_moved_over_the_kept_timeline_draws_what_a_fresh_draw_does() {
                 render_model::<Timeline>(&moved, f, area);
             })
             .unwrap();
-        assert_eq!(&kept, fresh.backend().buffer(), "cursor at {cursor}");
+        assert_eq!(&kept, fresh.backend().buffer(), "call {index}");
         assert!(
             kept.content()
                 .iter()
                 .any(|c| c.modifier.contains(Modifier::REVERSED)),
-            "the cursor is drawn"
+            "the call is drawn selected"
         );
     }
 }

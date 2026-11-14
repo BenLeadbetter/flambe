@@ -1,7 +1,9 @@
 //! The application shell: lays out the components and routes keys to them.
 //!
 //! It has no behaviour of its own. Every key is offered to the components in
-//! turn, and every pixel is drawn by one of them.
+//! turn, and every pixel is drawn by one of them. Which pane has the focus is
+//! model state: a pane without it ignores its keys, so the shell need not
+//! know.
 
 use flambe_app::{Action, Model};
 use ratatui::backend::TestBackend;
@@ -66,11 +68,6 @@ impl<D: Deps> Shell<D> {
     pub fn animating(&self) -> bool {
         self.browser.props().status == browser::Status::Loading
     }
-
-    /// How many columns the thread lanes were last drawn across.
-    pub fn lane_columns(&self) -> u16 {
-        self.timeline.view(|v| v.columns)
-    }
 }
 
 struct Areas {
@@ -103,36 +100,30 @@ fn areas(area: Rect) -> Areas {
 }
 
 /// Draw a model, as [`Shell::draw`] would with that model in its store.
-///
-/// Returns how many columns the thread lanes were drawn across (`0` without
-/// lanes): the width a `MoveCursor` intent needs.
-pub fn draw(frame: &mut Frame, model: &Model) -> u16 {
+pub fn draw(frame: &mut Frame, model: &Model) {
     let areas = areas(frame.area());
-    let timeline = render_model::<Timeline>(model, frame, areas.timeline);
+    render_model::<Timeline>(model, frame, areas.timeline);
     render_model::<SymbolBrowser>(model, frame, areas.browser);
     render_model::<NoticeLine>(model, frame, areas.notice);
     render_model::<StatusLine>(model, frame, areas.status);
     render_model::<KeyBar>(model, frame, areas.keys);
-    timeline.columns
 }
 
 /// Draw a model off-screen at a size, as text: what a user at a terminal that
 /// size would see. Remote control's `screen` request.
 ///
-/// Returns the screen, one line per row, and the thread lanes' width as
-/// [`draw`] does.
-pub fn screen_text(model: &Model, width: u16, height: u16) -> (String, u16) {
-    let mut columns = 0;
+/// Returns the screen, one line per row.
+pub fn screen_text(model: &Model, width: u16, height: u16) -> String {
     // NOTE: a `TestBackend` cannot fail to draw; the error type is `Infallible`.
     let mut terminal = match Terminal::new(TestBackend::new(width, height)) {
         Ok(terminal) => terminal,
         Err(never) => match never {},
     };
-    if let Err(never) = terminal.draw(|f| columns = draw(f, model)) {
+    if let Err(never) = terminal.draw(|f| draw(f, model)) {
         match never {}
     }
     let buffer = terminal.backend().buffer();
-    let text = (0..buffer.area.height)
+    (0..buffer.area.height)
         .map(|y| {
             let row: String = (0..buffer.area.width)
                 .map(|x| buffer[(x, y)].symbol())
@@ -140,6 +131,5 @@ pub fn screen_text(model: &Model, width: u16, height: u16) -> (String, u16) {
             row.trim_end().to_string()
         })
         .collect::<Vec<_>>()
-        .join("\n");
-    (text, columns)
+        .join("\n")
 }

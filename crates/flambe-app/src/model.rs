@@ -11,8 +11,10 @@
 
 use std::sync::Arc;
 
-use flambe_aquisition::{BackendInfo, Capture, CaptureId, FunctionList, Nanos, ProbeId, Window};
+use flambe_aquisition::{BackendInfo, CallRef, Capture, CaptureId, FunctionList, ProbeId};
 use rpds::HashTrieMapSync;
+use schemars::JsonSchema;
+use serde::Deserialize;
 use serde::Serialize;
 
 use crate::browser::Browser;
@@ -103,6 +105,16 @@ impl Functions {
     }
 }
 
+/// The panes that take keys: one has the focus at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub enum Pane {
+    /// The thread lanes and the flame chart.
+    Timeline,
+    /// The symbol browser.
+    #[default]
+    Browser,
+}
+
 /// A function in the instrumented set, or on its way in or out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Probe {
@@ -124,19 +136,11 @@ pub struct Model {
     pub target: Option<Target>,
     /// The latest snapshot while recording, or the last frozen capture.
     pub capture: Option<Arc<Capture>>,
-    /// What part of the capture the projections look at. Reset to everything
-    /// when a new recording starts, because the old range means nothing in it.
-    pub window: Window,
-    /// The thread lanes' cursor, on the capture clock. `None` until the user
-    /// first moves it.
-    ///
-    /// NOTE: a time, not a column. Columns depend on how wide the terminal is,
-    /// and a resize must not move what the user pointed at.
-    pub cursor: Option<Nanos>,
-    /// The fixed end of a time selection being extended with the cursor, or
-    /// `None` when nothing is selected. When set, `window`'s range runs from
-    /// here to the cursor.
-    pub anchor: Option<Nanos>,
+    /// The call selected in the flame chart, in the capture on screen. Only
+    /// ever one, and only in a frozen capture.
+    pub selected: Option<CallRef>,
+    /// The pane the keys go to.
+    pub focus: Pane,
     pub notice: Option<Notice>,
     /// The target's functions, for the symbol browser.
     pub functions: Functions,

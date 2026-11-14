@@ -9,8 +9,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use flambe_app::Intent;
-use flambe_aquisition::lanes::TimeScale;
+use flambe_app::{Intent, Pane};
 use flambe_ipc::Client;
 use serde_json::Value;
 
@@ -110,19 +109,16 @@ async fn serve_records_and_freezes_a_live_process_by_remote_control() {
         "no thread lanes:\n{}",
         screen.text
     );
-    assert!(screen.lane_columns > 0);
 
-    // A remote cursor move lands on the model, as an arrow key's does.
+    // A remote focus change lands on the model, as `T` does.
     client
-        .intent(Intent::MoveCursor {
-            by: 5,
-            columns: screen.lane_columns,
-            extend: false,
+        .intent(Intent::Focus {
+            pane: Pane::Timeline,
         })
         .await
         .unwrap();
     client
-        .wait_until(TIMEOUT, |m| m["cursor"].is_u64())
+        .wait_until(TIMEOUT, |m| m["focus"] == "Timeline")
         .await
         .unwrap();
 
@@ -137,10 +133,9 @@ async fn serve_records_and_freezes_a_live_process_by_remote_control() {
 }
 
 /// M3 slice 2's live run, kept: the lanes show a thread that sleeps half the
-/// time, and a selection made by remote control is whole columns of the same
-/// scale the lanes are drawn with.
+/// time.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_lanes_show_a_sleeping_thread_and_select_whole_columns() {
+async fn the_lanes_show_a_sleeping_thread() {
     let (_target, pid) = start_demo_target(&["--sleeper"]);
     let socket = std::env::temp_dir().join(format!("fl-e2e-lanes-{}.sock", std::process::id()));
     let mut flambe = Reap(
@@ -198,60 +193,6 @@ async fn the_lanes_show_a_sleeping_thread_and_select_whole_columns() {
         "the sleeper works too:\n{}",
         screen.text
     );
-
-    // The first press puts the cursor at column 0; then 10 right, then drag 20.
-    let columns = screen.lane_columns;
-    for (by, extend) in [(1, false), (10, false), (20, true)] {
-        client
-            .intent(Intent::MoveCursor {
-                by,
-                columns,
-                extend,
-            })
-            .await
-            .unwrap();
-    }
-    let span = &model["capture"]["span"];
-    let scale = TimeScale::new(
-        (span[0].as_u64().unwrap(), span[1].as_u64().unwrap()),
-        columns,
-    )
-    .unwrap();
-    let (from, to) = (scale.start_of(10), scale.end_of(30));
-    let model = client
-        .wait_until(TIMEOUT, |m| m["anchor"].is_u64())
-        .await
-        .unwrap();
-    assert_eq!(model["anchor"], from, "{model}");
-    assert_eq!(model["cursor"], scale.start_of(30), "{model}");
-    // NOTE: the window ends at the end of the cursor's column, not its start,
-    // so the column under the cursor is selected.
-    assert_eq!(
-        model["window"]["range"],
-        serde_json::json!([from, to]),
-        "{model}"
-    );
-
-    let screen = client.screen(120, 30).await.unwrap();
-    let marker = screen
-        .text
-        .lines()
-        // NOTE: the ruler's row, not a browser row beside the lanes with a
-        // generic like `Vec<T>` in it.
-        .find(|l| l.trim_start().starts_with('<'))
-        .unwrap_or_else(|| panic!("no selection marker:\n{}", screen.text));
-    let (left, right) = (marker.find('<').unwrap(), marker.find('>').unwrap());
-    // NOTE: byte offsets, which are columns here: the marker line is ASCII.
-    assert_eq!(right - left, 20, "21 columns, 10 to 30:\n{}", screen.text);
-    assert!(screen.text.contains("selected "), "{}", screen.text);
-
-    client.intent(Intent::ClearSelection).await.unwrap();
-    let model = client
-        .wait_until(TIMEOUT, |m| m["anchor"].is_null())
-        .await
-        .unwrap();
-    assert!(model["window"]["range"].is_null(), "{model}");
-    assert_eq!(model["cursor"], scale.start_of(30), "the cursor stays");
 
     client.intent(Intent::Quit).await.unwrap();
     drop(client);
@@ -326,6 +267,41 @@ async fn a_function_chosen_in_the_browser_is_traced_until_it_is_taken_out() {
     assert_eq!(counts["samples"], 0, "{capture}");
     assert!(counts["thread_switches"].as_u64() > Some(0), "{capture}");
     assert!(counts["function_exits"].as_u64() > Some(100), "{capture}");
+
+    // A call of it in the frozen capture can be selected, and one the capture
+    // does not hold cannot. The thread is the first band's, read off the
+    // screen as a user would.
+    let screen = client.screen(120, 30).await.unwrap();
+    let thread: u32 = screen
+        .text
+        .lines()
+        .skip_while(|l| !l.starts_with("Flame chart"))
+        .find_map(|l| {
+            l.strip_prefix("tid ")?
+                .split_whitespace()
+                .next()?
+                .parse()
+                .ok()
+        })
+        .unwrap_or_else(|| panic!("no band:\n{}", screen.text));
+    let select = |index| Intent::SelectCall {
+        thread,
+        depth: 0,
+        index,
+    };
+    client.intent(select(1)).await.unwrap();
+    let call = serde_json::json!({"thread": thread, "depth": 0, "index": 1});
+    client
+        .wait_until(TIMEOUT, |m| m["selected"] == call)
+        .await
+        .unwrap();
+    client.intent(select(usize::MAX)).await.unwrap();
+    client.intent(Intent::ClearCall).await.unwrap();
+    let model = client
+        .wait_until(TIMEOUT, |m| m["selected"].is_null())
+        .await
+        .unwrap();
+    assert!(model["notice"].is_null(), "{model}");
 
     // Taken out, it stops reporting.
     client

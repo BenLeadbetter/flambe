@@ -29,7 +29,7 @@
 //! # let _ = uniflow::any_spawner::Executor::init_tokio();
 //! # let connect = Arc::new(|_| Ok(session_with(vec![], 0)));
 //! # let store = store(Deps::new(Acquisition::spawn(connect)?));
-//! # let render = Arc::new(|_: &_, _, _| Screen { text: String::new(), lane_columns: 0 });
+//! # let render = Arc::new(|_: &_, _, _| Screen { text: String::new() });
 //! # let path = std::env::temp_dir().join(format!("fl-doc-wire-{}.sock", std::process::id()));
 //! # let _server = Server::bind(&path, store.reader(), store.context().map(Action::from), render)?;
 //! let mut client = Client::connect(&path, Duration::from_secs(5)).await?;
@@ -89,9 +89,6 @@ pub enum Request {
 pub struct Screen {
     /// The screen, one line per row.
     pub text: String,
-    /// How many columns the thread lanes were drawn across, or `0` with none.
-    /// [`Intent::MoveCursor`] moves by one of these.
-    pub lane_columns: u16,
 }
 
 /// Draws a model at a size. The binary supplies it from `flambe-tui`, which

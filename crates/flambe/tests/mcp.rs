@@ -147,7 +147,7 @@ fn an_agent_records_and_freezes_a_live_process_over_mcp() {
     }
     // The intent's schema is derived from `Intent`, so every key binding is in it.
     let schemas = tools.to_string();
-    assert!(schemas.contains("ToggleRecording") && schemas.contains("MoveCursor"));
+    assert!(schemas.contains("ToggleRecording") && schemas.contains("SelectCall"));
 
     session.call("intent", json!({"intent": {"Attach": {"pid": pid}}}));
     let model: Value = serde_json::from_str(
@@ -171,7 +171,6 @@ fn an_agent_records_and_freezes_a_live_process_over_mcp() {
 
     let screen = session.call("screen", json!({"width": 120, "height": 30}));
     assert!(screen.contains("Recording: OFF"), "{screen}");
-    assert!(screen.contains("lane_columns: "), "{screen}");
 
     // A bad intent is a tool error the agent can read, not a dead server.
     let bad = session.request(

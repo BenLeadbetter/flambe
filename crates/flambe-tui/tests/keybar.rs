@@ -3,7 +3,7 @@
 mod support;
 
 use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
-use flambe_app::Intent;
+use flambe_app::{Intent, Pane};
 use flambe_tui::Component;
 use flambe_tui::keybar::{KeyBar, KeyBarAction, Props};
 
@@ -31,6 +31,19 @@ fn space_records_and_q_or_ctrl_c_quits() {
 }
 
 #[test]
+fn capital_t_and_b_move_the_focus() {
+    assert_eq!(
+        on(KeyCode::Char('T'), KeyModifiers::SHIFT),
+        Some(KeyBarAction::Focus(Pane::Timeline))
+    );
+    assert_eq!(
+        on(KeyCode::Char('B'), KeyModifiers::SHIFT),
+        Some(KeyBarAction::Focus(Pane::Browser))
+    );
+    assert_eq!(on(KeyCode::Char('t'), KeyModifiers::NONE), None);
+}
+
+#[test]
 fn holding_space_does_not_toggle_again() {
     let repeat = with_kind(
         press(KeyCode::Char(' '), KeyModifiers::NONE),
@@ -46,6 +59,12 @@ fn its_actions_are_the_intents_of_the_same_name() {
         Intent::ToggleRecording
     );
     assert_eq!(Intent::from(KeyBarAction::Quit), Intent::Quit);
+    assert_eq!(
+        Intent::from(KeyBarAction::Focus(Pane::Timeline)),
+        Intent::Focus {
+            pane: Pane::Timeline
+        }
+    );
 }
 
 #[test]
@@ -58,7 +77,7 @@ fn the_bar_lists_what_the_keys_do_now() {
     };
     let detached = bar(Props::default());
     assert!(
-        detached.starts_with("[space] record  [q] quit"),
+        detached.starts_with("[space] record  [T] timeline  [q] quit"),
         "{detached}"
     );
 
@@ -67,7 +86,9 @@ fn the_bar_lists_what_the_keys_do_now() {
         ..Props::default()
     });
     assert!(
-        attached.starts_with("[space] record  [/] filter  [↑↓] function  [i] instrument  [q] quit"),
+        attached.starts_with(
+            "[space] record  [/] filter  [jk] function  [i] instrument  [T] timeline  [q] quit"
+        ),
         "{attached}"
     );
 
@@ -78,12 +99,28 @@ fn the_bar_lists_what_the_keys_do_now() {
     });
     assert!(recording.starts_with("[space] freeze"), "{recording}");
 
+    let timeline = bar(Props {
+        attached: true,
+        focus: Pane::Timeline,
+        ..Props::default()
+    });
+    assert!(
+        timeline.starts_with("[space] record  [B] symbols  [q] quit"),
+        "nothing to select yet: {timeline}"
+    );
+
     let frozen = bar(Props {
         attached: true,
         frozen: true,
+        focus: Pane::Timeline,
         ..Props::default()
     });
-    assert!(frozen.contains("[shift ←→] select"), "{frozen}");
+    assert!(
+        frozen.starts_with(
+            "[space] record  [hl] along  [k] caller  [j] callee  [esc] none  [B] symbols"
+        ),
+        "{frozen}"
+    );
 
     let editing = bar(Props {
         attached: true,

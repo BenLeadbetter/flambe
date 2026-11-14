@@ -6,8 +6,77 @@ M3 is built in slices, newest first below:
 2. thread lanes with a time selection;
 3. the thread-state poll, the UI component policy and the symbol browser;
 4. the flame chart of instrumented calls;
-5. time zoom and scroll: 5a a call index and a chart built at the view's size, 5b the
-   keys, the viewport and follow mode.
+5. time zoom and scroll: 5a a call index and a chart built at the view's size, 5b-1 key
+   focus and one selected call, 5b-2 the viewport, zoom, scroll and follow mode.
+
+# Slice 5b-1 — key focus, and one selected call
+
+Status: **done** (2026-11-14). Next is 5b-2: the viewport, zoom, scroll and follow mode,
+anchored on the selected call (PLAN.md).
+
+## Why the cursor went
+
+Slice 2 gave the lanes a time cursor and a marquee time selection, meant to scope
+projections and statistics to a range (the M2 rule that every projection takes a
+`Window`). In practice nothing read it: the lanes and the chart both built over
+`Window::all()`. The loop needs something else, a **call**: "this call is slow, how
+did we get here?" is the Call stack tab's question (M4), and a call is what zoom
+should be anchored on. So a selection is now exactly one call, and there is no range.
+
+## What exists (5b-1)
+
+| Piece                           | What it does                                                                                   | Tested by                                         |
+| ------------------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| `flambe_aquisition::navigate`   | `CallRef` (thread, depth, index in the row) and `CallIndex::step`: along a row, caller, callee | its doctest                                       |
+| `flambe-app`                    | `Model::focus` (`Pane`), `Model::selected`; `Focus`, `SelectCall`, `ClearCall` intents         | `tests/reducer.rs`                                |
+| `flambe-tui::timeline`          | `hjkl`/arrows resolved against the props into `Select(CallRef)`; the selected call's overlay   | `tests/timeline.rs`, `tests/component.rs`         |
+| `flambe-tui::browser`, `keybar` | keys only with the focus; `T`/`B` move it; the bar lists the focused pane's keys               | `tests/browser.rs`, `tests/keybar.rs`, `shell.rs` |
+| `flambe` E2E                    | a call selected over the socket in a live capture, a bad one refused, then cleared             | `tests/remote.rs`                                 |
+
+- **The action names the call.** The timeline resolves a key against its props (the
+  capture is in them) and dispatches `SelectCall { thread, depth, index }`, as the
+  browser dispatches `Instrument { address }`. The reducer takes it only if the frozen
+  capture holds that call. A remote client can select any call it can name.
+- **Up and down are spatial.** `k` from a band's outermost row goes to the band above,
+  to the deepest call running at that instant; `j` from a call with no callee goes to
+  the band below, to the outermost call nearest in time. `h`/`l` step one call at a
+  time, even through a dense `┇` run, so the selection is always exact.
+- **A position, not a time.** `CallRef` holds the call's index in its row. A frozen
+  capture never changes, and a new recording clears the selection, so the index is
+  stable. A time would be ambiguous where two calls on a row share an instant.
+- **Focus is model state, and each pane checks it.** The shell still offers every key
+  to each component in turn; a pane without the focus takes none. So the shell stays
+  composition only. Typing a filter takes the focus, and losing it stops the typing.
+- **Drawing.** The call is reversed on its row of the chart (one column if it is in a
+  dense run), its span shaded through the lanes, `<--->` under it on the axis, and the
+  info line says `name on thread: start – end (length)`, times to the microsecond. The
+  focused pane's frame is cyan. All of it is overlay: the cached chart is not redrawn.
+- **The lanes always draw their top border**, so the focus has a frame to show on
+  before anything is recorded.
+- **`lane_columns` is gone** from remote control's `screen`: nothing needs a width now.
+
+## The live run (5b-1)
+
+On 2026-11-14, debug build. `flambe serve` was driven over its socket against
+`demo-target --sleeper`, with a, b and c instrumented, recording 0.63 s:
+
+- 153,720 entries and 153,723 returns; 1,878 thread states.
+- `Focus` `"Timeline"`: the key bar became `[hl] along  [k] caller  [j] callee  [esc]
+none  [B] symbols`.
+- `SelectCall` at depths 0, 1 and 2 on the first band each landed on `selected`, and
+  the info line named `flambe_probe_a`, `_b` and `_c` in turn. A dense call drew `|`
+  on the axis. An index past the row's end was refused, with no notice.
+- The run found two display faults, both fixed: lengths read `0.000s` (they are
+  microseconds, so they are now in a fitting unit), and a long description ran into
+  the legend.
+
+## Not done, on purpose (5b-1)
+
+- Zoom, scroll and follow mode: 5b-2. Until then a call is selected over the whole
+  capture, and a short one is a single reversed column.
+- Configurable key bindings (open question 21).
+- Statistics over a range of time. If they come back, they come back scoped to the
+  selected call, or as their own mode.
 
 # Slice 5a — a call index, and a flame chart built at the view's size
 

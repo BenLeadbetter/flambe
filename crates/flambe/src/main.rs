@@ -135,9 +135,8 @@ fn remote_control(store: &Store, socket: &Path) -> std::io::Result<Server> {
         socket,
         store.reader(),
         store.context().map(Action::from),
-        Arc::new(|model, width, height| {
-            let (text, lane_columns) = flambe_tui::screen_text(model, width, height);
-            Screen { text, lane_columns }
+        Arc::new(|model, width, height| Screen {
+            text: flambe_tui::screen_text(model, width, height),
         }),
     )
 }

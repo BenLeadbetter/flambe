@@ -19,8 +19,8 @@ use crate::acquisition::Failure;
 use crate::action::{Action, Op};
 use crate::browser::visible;
 use crate::deps::Deps;
-use crate::model::{Functions, Model, Notice, Phase, Probe};
-use flambe_aquisition::{FunctionList, ProbeId, TimeScale, Window};
+use crate::model::{Functions, Model, Notice, Pane, Phase, Probe};
+use flambe_aquisition::{CallRef, FunctionList, ProbeId};
 
 /// How often the poll loop drains the target while recording.
 ///
@@ -95,9 +95,7 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
             if model.phase == Phase::Starting {
                 model.phase = Phase::Recording { capture: id };
                 model.capture = None;
-                model.window = Window::all();
-                model.cursor = None;
-                model.anchor = None;
+                model.selected = None;
                 model.notice = None;
                 Some(Command::Poll)
             } else {
@@ -157,21 +155,17 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
             }
             None
         }
-        Action::SetWindow(window) => {
-            model.window = window;
+        Action::Focus(pane) => {
+            model.focus = pane;
+            // NOTE: a filter being typed into keeps every key, so it stops
+            // when the browser loses them.
+            if pane != Pane::Browser {
+                model.browser.editing = false;
+            }
             None
         }
-        Action::MoveCursor {
-            by,
-            columns,
-            extend,
-        } => {
-            move_cursor(&mut model, by, columns, extend);
-            None
-        }
-        Action::ClearSelection => {
-            model.anchor = None;
-            model.window = Window::all();
+        Action::SelectCall(call) => {
+            select_call(&mut model, call);
             None
         }
         Action::Detach => detach(&mut model),
@@ -199,6 +193,9 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
         }
         Action::EditFilter(on) => {
             model.browser.editing = on;
+            if on {
+                model.focus = Pane::Browser;
+            }
             None
         }
         Action::SelectFunction(address) => {
@@ -252,50 +249,20 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
     (model, command)
 }
 
-/// Move the cursor and, with `extend`, the selection that trails it.
+/// Select `call`, if it is in the capture on screen, or select none.
 ///
-/// Only over a frozen capture. While recording, the capture's span grows every
-/// poll, so the same column is a different time on every frame and a cursor
-/// would drift under the user.
-fn move_cursor(model: &mut Model, by: i32, columns: u16, extend: bool) {
-    let Some(capture) = model.capture.as_ref().filter(|c| c.is_frozen()) else {
+/// Only in a frozen capture. While recording, the capture is replaced every
+/// poll, and a depth can shift under a call that was running when recording
+/// began (see `flambe_aquisition::callindex`, "Levels").
+fn select_call(model: &mut Model, call: Option<CallRef>) {
+    let Some(call) = call else {
+        model.selected = None;
         return;
     };
-    // NOTE: the same scale the lanes are drawn with, so the cursor lands in
-    // the column the user sees it move to.
-    let Some(scale) = capture
-        .span()
-        .and_then(|span| TimeScale::new(span, columns))
-    else {
-        return;
-    };
-    let last = i32::from(columns - 1);
-    let here = model.cursor.map(|at| scale.column_of(at));
-    let next = match here {
-        Some(column) => (i32::from(column) + by).clamp(0, last) as u16,
-        // The first press puts the cursor at the end it points away from.
-        None if by < 0 => last as u16,
-        None => 0,
-    };
-
-    model.anchor = if extend {
-        model
-            .anchor
-            .or_else(|| Some(scale.start_of(here.unwrap_or(next))))
-    } else {
-        None
-    };
-    model.cursor = Some(scale.start_of(next));
-    // NOTE: there is no thread selection yet, so the window is rebuilt from
-    // the whole capture rather than narrowing whatever it was.
-    model.window = match model.anchor {
-        Some(anchor) => {
-            let anchor = scale.column_of(anchor);
-            let (from, to) = (anchor.min(next), anchor.max(next));
-            Window::all().between(scale.start_of(from), scale.end_of(to))
-        }
-        None => Window::all(),
-    };
+    let frozen = model.capture.as_ref().filter(|c| c.is_frozen());
+    if frozen.is_some_and(|c| c.calls().call(call).is_some()) {
+        model.selected = Some(call);
+    }
 }
 
 /// The target is gone: its functions and its probes went with it. The filter

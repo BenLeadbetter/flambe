@@ -1,7 +1,7 @@
 //! What a user can ask for: the actions a keypress or a remote client may send.
 //!
 //! [`Action`] mixes two kinds of thing. Some are requests from the user
-//! (`ToggleRecording`, `MoveCursor`); the rest are results only an effect may
+//! (`ToggleRecording`, `SelectCall`); the rest are results only an effect may
 //! produce (`Attached`, `CaptureAdvanced`). An [`Intent`] is the first kind and
 //! nothing else, so anything that turns outside input into an action — the
 //! TUI's key map, remote control — goes through this type and cannot forge a
@@ -23,10 +23,10 @@
 //! assert_eq!(parse(r#""ToggleRecording""#)?, Intent::ToggleRecording);
 //! assert_eq!(parse(r#"{"Attach":{"pid":42}}"#)?, Intent::Attach { pid: 42 });
 //!
-//! let intent = parse(r#"{"MoveCursor":{"by":-3,"columns":80,"extend":true}}"#)?;
+//! let intent = parse(r#"{"SelectCall":{"thread":7,"depth":1,"index":0}}"#)?;
 //! assert!(matches!(
 //!     Action::from(intent),
-//!     Action::MoveCursor { by: -3, columns: 80, extend: true }
+//!     Action::SelectCall(Some(call)) if call.thread.0 == 7 && call.depth == 1
 //! ));
 //!
 //! // `Detached` is an action, but only an effect produces it. It is not an
@@ -38,7 +38,10 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use flambe_aquisition::{CallRef, ThreadId};
+
 use crate::action::Action;
+use crate::model::Pane;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Intent {
@@ -48,12 +51,20 @@ pub enum Intent {
     Detach,
     /// `space`: start recording when idle, freeze when recording.
     ToggleRecording,
-    /// Move the thread lanes' cursor `by` columns, in lanes `columns` wide;
-    /// with `extend`, drag a time selection. Only over a frozen capture.
-    /// See [`Action::MoveCursor`].
-    MoveCursor { by: i32, columns: u16, extend: bool },
-    /// Drop the time selection: look at the whole capture again.
-    ClearSelection,
+    /// Give the keys to a pane: `"Timeline"` (the lanes and the flame chart)
+    /// or `"Browser"` (the symbol browser). The model's `focus` is the pane
+    /// that has them.
+    Focus { pane: Pane },
+    /// Select a call in the flame chart: the `index`th call, in time order, at
+    /// `depth` (outermost `0`) on `thread`. Only in a frozen capture. The
+    /// model's `selected` is the selected call.
+    SelectCall {
+        thread: u32,
+        depth: usize,
+        index: usize,
+    },
+    /// Select no call.
+    ClearCall,
     /// Show only the functions whose name contains `text`, ignoring case, in
     /// the symbol browser. The selection moves to the first one shown if the
     /// selected function is filtered out.
@@ -78,16 +89,17 @@ impl From<Intent> for Action {
             Intent::Attach { pid } => Action::Attach(pid),
             Intent::Detach => Action::Detach,
             Intent::ToggleRecording => Action::ToggleRecording,
-            Intent::MoveCursor {
-                by,
-                columns,
-                extend,
-            } => Action::MoveCursor {
-                by,
-                columns,
-                extend,
-            },
-            Intent::ClearSelection => Action::ClearSelection,
+            Intent::Focus { pane } => Action::Focus(pane),
+            Intent::SelectCall {
+                thread,
+                depth,
+                index,
+            } => Action::SelectCall(Some(CallRef {
+                thread: ThreadId(thread),
+                depth,
+                index,
+            })),
+            Intent::ClearCall => Action::SelectCall(None),
             Intent::SetFilter { text } => Action::SetFilter(text.into()),
             Intent::EditFilter { on } => Action::EditFilter(on),
             Intent::SelectFunction { address } => Action::SelectFunction(address),

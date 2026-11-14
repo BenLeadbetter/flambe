@@ -92,6 +92,7 @@ pub mod flame;
 pub mod gecko;
 pub mod intern;
 pub mod lanes;
+pub mod navigate;
 pub mod session;
 mod shared;
 pub mod symbols;
@@ -117,6 +118,7 @@ pub use flame::{Band, FlameChart, Row, Span};
 pub use gecko::{ExportReport, GeckoError, ImportReport};
 pub use intern::{FuncId, Function, StackId, Symbol};
 pub use lanes::{Bucket, Lane, Lanes, TimeScale};
+pub use navigate::{CallRef, Step};
 pub use session::{IngestStats, Session};
 pub use symbols::{
     FunctionEntry, FunctionList, Module, ModuleMap, ResolvedFrame, SymbolError, SymbolIndex,

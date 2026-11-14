@@ -77,7 +77,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "The whole application model as JSON: phase, target process, the capture's summary (event counts, threads, duration, dropped events), cursor, selection, the symbol browser (`functions` count, `browser.filter`, `browser.selected` address), the instrumented set keyed by function address, and any notice."
+        description = "The whole application model as JSON: phase, target process, the capture's summary (event counts, threads, duration, dropped events), the pane with the key `focus`, the `selected` call in the flame chart (`thread`, `depth`, `index`), the symbol browser (`functions` count, `browser.filter`, `browser.selected` address), the instrumented set keyed by function address, and any notice."
     )]
     async fn state(&self) -> Result<String, String> {
         let mut client = self.client.lock().await;
@@ -86,7 +86,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Flambé's screen as text, drawn at the given size: exactly what a user at that terminal would see. The last line of the reply gives `lane_columns`, the width to pass in a MoveCursor intent."
+        description = "Flambé's screen as text, drawn at the given size: exactly what a user at that terminal would see."
     )]
     async fn screen(&self, Parameters(args): Parameters<ScreenArgs>) -> Result<String, String> {
         let mut client = self.client.lock().await;
@@ -94,10 +94,7 @@ impl Tools {
             .screen(args.width.unwrap_or(120), args.height.unwrap_or(40))
             .await
             .map_err(|e| e.to_string())?;
-        Ok(format!(
-            "{}\nlane_columns: {}",
-            screen.text, screen.lane_columns
-        ))
+        Ok(screen.text)
     }
 
     #[tool(

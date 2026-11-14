@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use flambe_app::browser::visible;
-use flambe_app::{Browser, Functions, Intent, Model, Probe};
+use flambe_app::{Browser, Functions, Intent, Model, Pane, Probe};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style, Stylize};
@@ -20,6 +20,7 @@ use throbber_widgets_tui::{Throbber, ThrobberState};
 use uniflow::Reader;
 
 use crate::component::Component;
+use crate::timeline::FOCUS;
 
 pub struct SymbolBrowser;
 
@@ -58,6 +59,8 @@ pub struct Props {
     pub module: Option<Arc<str>>,
     pub filter: Arc<str>,
     pub editing: bool,
+    /// The keys come here.
+    pub focused: bool,
     /// The functions the filter shows, in list order.
     pub rows: VectorSync<Row>,
     pub selected: Option<u64>,
@@ -113,6 +116,9 @@ pub struct Inputs {
     pub functions: Functions,
     pub browser: Browser,
     pub instrumented: HashTrieMapSync<u64, Probe>,
+    // NOTE: a change of focus rebuilds the rows too. It comes from a
+    // keypress, as a filter change does, never from a recording's polls.
+    pub focused: bool,
 }
 
 impl Inputs {
@@ -121,6 +127,7 @@ impl Inputs {
             functions: model.functions.clone(),
             browser: model.browser.clone(),
             instrumented: model.instrumented.clone(),
+            focused: model.focus == Pane::Browser,
         }
     }
 }
@@ -139,6 +146,7 @@ pub fn build(inputs: &Inputs) -> Props {
     let base = Props {
         filter: Arc::clone(&browser.filter),
         editing: browser.editing,
+        focused: inputs.focused,
         selected: browser.selected,
         ..Props::default()
     };
@@ -191,7 +199,11 @@ impl Component for SymbolBrowser {
 
     fn key(_: &Self::Props) {}
 
+    /// Only with the focus, or while the filter is being typed into.
     fn on_key(props: &Props, view: &View, key: KeyEvent) -> Option<BrowserAction> {
+        if !props.focused && !props.editing {
+            return None;
+        }
         if props.editing {
             if let Some(action) = edit(props, key) {
                 return Some(action);
@@ -222,7 +234,10 @@ impl Component for SymbolBrowser {
             Some(module) => format!(" Symbols · {module} "),
             None => " Symbols ".to_string(),
         };
-        let block = Block::default().borders(Borders::ALL).title(title);
+        let mut block = Block::default().borders(Borders::ALL).title(title);
+        if props.focused {
+            block = block.border_style(Style::default().fg(FOCUS));
+        }
         let inner = block.inner(area);
         frame.render_widget(block, area);
 

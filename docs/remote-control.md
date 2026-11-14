@@ -31,7 +31,7 @@ each reply is one line, in order.
 | -------- | ----------------- | -------------------------------------------- |
 | `intent` | `intent`          | `null`, sent at once; the effect comes later |
 | `state`  |                   | the whole `Model`                            |
-| `screen` | `width`, `height` | `{ "text": …, "lane_columns": … }`           |
+| `screen` | `width`, `height` | `{ "text": … }`                              |
 
 A failure replies `{"error": "…"}`, and the connection stays open. The request lines
 and replies are shown, and run, as doctests: the wire in `flambe-ipc`'s crate docs, the
@@ -86,7 +86,7 @@ claude mcp add flambe -- "$PWD/target/debug/flambe" mcp
 | ---------- | -------------------------------------------------------------------------------- |
 | `intent`   | sends an `Intent`; its JSON schema is derived from the type                      |
 | `state`    | the model as JSON                                                                |
-| `screen`   | the screen as text, plus `lane_columns` for `MoveCursor`                         |
+| `screen`   | the screen as text                                                               |
 | `wait_for` | waits for a phase, then returns the model; on timeout, fails with the last model |
 
 The adapter is built on `rmcp` (pinned at `=3.9.0`). That raises the `flambe` binary's

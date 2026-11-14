@@ -29,7 +29,7 @@ pub use action::{Action, Op};
 pub use browser::Browser;
 pub use deps::{Deps, FunctionSource};
 pub use intent::Intent;
-pub use model::{Functions, Model, Notice, Phase, Probe, Severity, Target};
+pub use model::{Functions, Model, Notice, Pane, Phase, Probe, Severity, Target};
 pub use reducer::{Command, POLL_INTERVAL, reduce, reducer};
 
 /// The store type the binary and the TUI share.

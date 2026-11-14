@@ -78,9 +78,12 @@ fn full_model() -> Model {
     let (model, _) = reduce(model, Action::ToggleRecording);
     let (model, _) = reduce(model, Action::RecordingStarted(snapshot.id()));
     let (mut model, _) = reduce(model, Action::CaptureAdvanced(snapshot));
-    model.window = flambe_aquisition::Window::all()
-        .between(1, 2)
-        .on_threads([flambe_aquisition::ThreadId(259)]);
+    model.selected = Some(flambe_aquisition::CallRef {
+        thread: flambe_aquisition::ThreadId(259),
+        depth: 1,
+        index: 2,
+    });
+    model.focus = flambe_app::Pane::Timeline;
     model.notice = Some(Notice::warning("a notice"));
     assert!(model.target.is_some() && model.capture.is_some());
     model

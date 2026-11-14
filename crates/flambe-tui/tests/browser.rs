@@ -43,6 +43,7 @@ fn inputs(filter: &str, selected: Option<u64>) -> Inputs {
             editing: false,
         },
         instrumented: HashTrieMapSync::new_sync(),
+        focused: true,
     }
 }
 
@@ -66,6 +67,7 @@ fn listing(names: &[&str], selected: Option<u64>) -> Props {
         total: names.len(),
         rows,
         selected,
+        focused: true,
         ..Props::default()
     }
 }
@@ -131,6 +133,42 @@ fn props_from_a_model_are_the_build_of_its_inputs() {
 }
 
 // ── on_key ───────────────────────────────────────────────────────────────────
+
+#[test]
+fn without_the_focus_no_key_is_taken_unless_the_filter_is_being_typed_into() {
+    let props = Props {
+        focused: false,
+        ..listing(&["a", "b"], Some(1))
+    };
+    for code in [
+        KeyCode::Down,
+        KeyCode::Char('j'),
+        KeyCode::Char('i'),
+        KeyCode::Char('/'),
+    ] {
+        assert_eq!(key(&props, code), None, "{code:?}");
+    }
+    let editing = Props {
+        editing: true,
+        ..props
+    };
+    assert_eq!(
+        key(&editing, KeyCode::Char('x')),
+        Some(BrowserAction::SetFilter("x".into()))
+    );
+}
+
+#[test]
+fn with_the_focus_its_frame_is_drawn_in_the_accent_colour() {
+    let focused = listing(&["a"], Some(1));
+    let unfocused = Props {
+        focused: false,
+        ..focused.clone()
+    };
+    let corner = |props: &Props| draw(props, 30, 6).0[(0, 0)].fg;
+    assert_eq!(corner(&focused), flambe_tui::timeline::FOCUS);
+    assert_ne!(corner(&unfocused), flambe_tui::timeline::FOCUS);
+}
 
 #[test]
 fn up_and_down_select_by_address_and_stop_at_the_ends() {
@@ -372,9 +410,9 @@ fn a_model_change_it_does_not_show_does_not_rebuild_the_rows() {
         counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     });
 
-    // A poll's worth of change: a notice, the cursor. Nothing the browser shows.
+    // A poll's worth of change: a notice. Nothing the browser shows.
     let mut model = state.get();
-    model.cursor = Some(5);
+    model.notice = Some(flambe_app::Notice::warning("elsewhere"));
     state.set(model.clone());
     assert_eq!(builds.load(std::sync::atomic::Ordering::Relaxed), 0);
 

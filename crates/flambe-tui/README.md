@@ -55,7 +55,7 @@ draws the base and `overlay` draws over it. A component whose base is costly set
 `Component::CACHED` and a `key`, the part of its props the base reads. `Mounted` then
 replays the base's cells while the key and the area are unchanged, and draws the
 overlay every time. So what changes often and costs little, such as the timeline's
-cursor, goes in the overlay. Opt in only when `render` is a pure function of the key
+selected call, goes in the overlay. Opt in only when `render` is a pure function of the key
 and the area and draws nothing outside it: the browser can't, because its spinner
 advances inside `render`. Tests call `draw_props`, which draws both layers.
 

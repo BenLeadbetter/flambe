@@ -1,6 +1,6 @@
 //! The timeline, drawn from a plain model into ratatui's `TestBackend`: the
-//! thread lanes, the flame chart and the time axis, and the cursor painted
-//! through them.
+//! thread lanes, the flame chart and the time axis, and the selected call
+//! painted through them.
 //!
 //! The capture is laid out so every column's contents are known by hand: ten
 //! columns of ~100 ms over 0–999 ms, and the polled thread states placed
@@ -9,11 +9,11 @@
 mod support;
 
 use crossterm::event::{KeyCode, KeyModifiers};
-use flambe_app::{Action, Intent, Model, Phase, Probe};
+use flambe_app::{Action, Intent, Model, Pane, Phase, Probe};
 use flambe_aquisition::testing::Scripted;
-use flambe_aquisition::{Capture, FuncId, ProbeId, RunState};
+use flambe_aquisition::{CallRef, Capture, FuncId, ProbeId, RunState, ThreadId};
 use flambe_tui::timeline::flame::{DENSE, TITLE, color_of};
-use flambe_tui::timeline::{GUTTER, Props, Timeline, TimelineAction, View};
+use flambe_tui::timeline::{FOCUS, GUTTER, Props, Timeline, TimelineAction, View};
 use flambe_tui::{Component, draw_props};
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
@@ -55,17 +55,17 @@ fn frozen() -> Model {
 /// Draw only the timeline, 27 wide: the gutter is 17 columns, so ten columns
 /// of time. Twelve rows: the lanes in 0–3 (a title, then a row per thread),
 /// the flame chart in 4–8, then the axis's ruler, info line and border.
-fn draw(model: &Model) -> (Buffer, u16) {
+fn draw(model: &Model) -> (Buffer, View) {
     draw_at(model, 27, 12)
 }
 
-fn draw_at(model: &Model, width: u16, height: u16) -> (Buffer, u16) {
+fn draw_at(model: &Model, width: u16, height: u16) -> (Buffer, View) {
     let mut view = View::default();
     let props = Timeline::props(model);
     let drawn = buffer(width, height, |f, area| {
         draw_props::<Timeline>(&props, &mut view, f, area)
     });
-    (drawn, view.columns)
+    (drawn, view)
 }
 
 /// The track's cells of row `y`, past the gutter.
@@ -79,8 +79,8 @@ const BORDER: u16 = 11;
 
 #[test]
 fn each_column_shows_how_much_was_on_a_core_and_what_dominated() {
-    let (buffer, columns) = draw(&frozen());
-    assert_eq!(columns, 10);
+    let (buffer, view) = draw(&frozen());
+    assert_eq!(view.scale.map(|s| s.columns()), Some(10));
     // Row 0 is the title border.
     assert!(row(&buffer, 0).contains("Threads"), "{}", text(&buffer));
     assert_eq!(row(&buffer, 1), "tid 259          █▓░▒     █");
@@ -116,70 +116,29 @@ fn the_flame_chart_sits_under_the_lanes_with_no_border_between() {
 }
 
 #[test]
-fn the_cursor_is_one_line_through_the_lanes_and_the_flame_chart() {
-    let step = |by| Action::MoveCursor {
-        by,
-        columns: 10,
-        extend: false,
-    };
-    // Place the cursor at column 0, then move it to 3.
-    let model = apply(frozen(), [step(1), step(3)]);
-    let (buffer, _) = draw(&model);
-    for y in 1..RULER {
-        let cells = cells(&buffer, y);
-        assert!(
-            cells[3].modifier.contains(Modifier::REVERSED),
-            "row {y}:\n{}",
-            text(&buffer)
-        );
-        assert!(!cells[2].modifier.contains(Modifier::REVERSED), "row {y}");
-    }
-    // The title is not painted, and neither is the gutter.
+fn without_a_selection_the_axis_says_how_long_a_column_is() {
+    let (buffer, _) = draw(&frozen());
+    assert_eq!(row(&buffer, RULER).trim_end(), "", "nothing marked");
     assert!(
-        !buffer[(GUTTER + 3, 0)]
-            .modifier
-            .contains(Modifier::REVERSED)
-    );
-    assert!(!buffer[(3, 1)].modifier.contains(Modifier::REVERSED));
-    // What is under the cursor still shows through.
-    assert_eq!(cells(&buffer, 1)[3].symbol(), "▒");
-
-    assert_eq!(row(&buffer, RULER), format!("{}   ^      ", " ".repeat(17)));
-    assert!(
-        row(&buffer, INFO).starts_with("cursor at 0.300s"),
+        row(&buffer, INFO).starts_with("one column is 0.100s"),
         "{}",
         text(&buffer)
     );
 }
 
 #[test]
-fn the_selection_is_shaded_through_both_and_marked_on_the_axis() {
-    let step = |by, extend| Action::MoveCursor {
-        by,
-        columns: 10,
-        extend,
-    };
-    // Place the cursor at column 0, move to 2, then drag the selection to 4.
-    let model = apply(
-        frozen(),
-        [step(1, false), step(2, false), step(1, true), step(1, true)],
-    );
-    let (buffer, _) = draw(&model);
-    assert_eq!(row(&buffer, RULER), format!("{}  <->     ", " ".repeat(17)));
-    for y in [1, 6] {
-        let cells = cells(&buffer, y);
-        assert!(
-            cells[2..=4].iter().all(|c| c.bg == Color::DarkGray),
-            "row {y}"
-        );
-        assert_eq!(cells[1].bg, Color::Reset, "row {y}");
-        assert!(cells[4].modifier.contains(Modifier::REVERSED), "the cursor");
+fn with_the_focus_the_frame_is_drawn_in_the_accent_colour() {
+    let (unfocused, _) = draw(&frozen());
+    let (focused, _) = draw(&apply(frozen(), [Action::Focus(Pane::Timeline)]));
+    for y in [0, BORDER] {
+        assert!((0..27).all(|x| focused[(x, y)].fg == FOCUS), "row {y}");
+        assert!((0..27).all(|x| unfocused[(x, y)].fg != FOCUS), "row {y}");
     }
-
-    // Wide enough for the whole info line.
-    let (buffer, _) = draw_at(&model, 80, 12);
-    let info = row(&buffer, INFO);
-    assert!(info.contains("selected 0.200s"), "{info}");
+    assert_ne!(
+        focused[(GUTTER, 1)].fg,
+        FOCUS,
+        "the lanes keep their colours"
+    );
 }
 
 #[test]
@@ -206,11 +165,12 @@ fn without_a_capture_the_lanes_say_what_to_do() {
         let drawn = buffer(40, 8, |f, area| {
             draw_props::<Timeline>(&props, &mut view, f, area)
         });
-        assert_eq!(
-            view.columns, 0,
-            "no lanes, nothing for a cursor to move over"
+        assert_eq!(view.scale, None, "no lanes, no scale");
+        assert!(
+            row(&drawn, 0).contains("Threads"),
+            "the frame is still drawn"
         );
-        row(&drawn, 0)
+        row(&drawn, 1)
     };
     assert!(says(Phase::Detached).starts_with("Not attached."));
     assert!(says(Phase::Idle).starts_with("Press space to record."));
@@ -275,49 +235,23 @@ fn props_count_only_probes_on_the_target_as_instrumented() {
 }
 
 #[test]
-fn arrows_move_by_a_column_of_the_last_draw_and_shift_selects() {
-    let view = View {
-        columns: 40,
-        ..View::default()
+fn its_actions_are_the_call_selection_intents() {
+    let call = CallRef {
+        thread: ThreadId(7),
+        depth: 2,
+        index: 3,
     };
-    let on = |code, modifiers| Timeline::on_key(&Props::default(), &view, press(code, modifiers));
-    let moved = |by, extend| {
-        Some(TimelineAction::Move {
-            by,
-            columns: 40,
-            extend,
-        })
-    };
-    assert_eq!(on(KeyCode::Left, KeyModifiers::NONE), moved(-1, false));
-    assert_eq!(on(KeyCode::Right, KeyModifiers::SHIFT), moved(1, true));
-    assert_eq!(on(KeyCode::Char('h'), KeyModifiers::NONE), moved(-1, false));
-    assert_eq!(on(KeyCode::Char('l'), KeyModifiers::NONE), moved(1, false));
-    assert_eq!(on(KeyCode::Char('H'), KeyModifiers::SHIFT), moved(-1, true));
-    assert_eq!(on(KeyCode::Char('L'), KeyModifiers::SHIFT), moved(1, true));
     assert_eq!(
-        on(KeyCode::Esc, KeyModifiers::NONE),
-        Some(TimelineAction::ClearSelection)
-    );
-    assert_eq!(on(KeyCode::Char(' '), KeyModifiers::NONE), None);
-}
-
-#[test]
-fn its_actions_are_the_cursor_intents() {
-    assert_eq!(
-        Intent::from(TimelineAction::Move {
-            by: -3,
-            columns: 80,
-            extend: true
-        }),
-        Intent::MoveCursor {
-            by: -3,
-            columns: 80,
-            extend: true
+        Intent::from(TimelineAction::Select(call)),
+        Intent::SelectCall {
+            thread: 7,
+            depth: 2,
+            index: 3
         }
     );
     assert_eq!(
         Intent::from(TimelineAction::ClearSelection),
-        Intent::ClearSelection
+        Intent::ClearCall
     );
 }
 
@@ -494,20 +428,172 @@ fn bands_and_depths_that_do_not_fit_are_counted_not_dropped() {
     assert!(row(&buffer, 4).starts_with("+1 deeper"), "{all}");
 }
 
+// ── The selected call ─────────────────────────────────────────────────────────
+
+fn call(thread: u32, depth: usize, index: usize) -> CallRef {
+    CallRef {
+        thread: ThreadId(thread),
+        depth,
+        index,
+    }
+}
+
+fn select(model: Model, call: CallRef) -> Model {
+    apply(model, [Action::SelectCall(Some(call))])
+}
+
 #[test]
-fn the_cursor_runs_through_a_call_and_its_name_shows_through() {
-    let step = |by| Action::MoveCursor {
-        by,
-        columns: 40,
-        extend: false,
-    };
-    let model = apply(called(), [step(1), step(5)]);
+fn a_selected_call_is_reversed_on_its_row_and_its_time_shaded_in_the_lanes() {
+    // 0x40 on thread 259, inside 0x20: columns 8 to 16 of row 6.
+    let model = select(called(), call(259, 1, 0));
     let (buffer, _) = draw_at(&model, WIDE, 12);
-    let cell = &buffer[(GUTTER + 5, 5)];
-    assert!(
-        cell.modifier.contains(Modifier::REVERSED),
-        "{}",
-        text(&buffer)
+    let all = text(&buffer);
+    let cell = |column: u16, y: u16| &buffer[(GUTTER + column, y)];
+    let reversed = |column, y| cell(column, y).modifier.contains(Modifier::REVERSED);
+    assert!((8..=16).all(|c| reversed(c, 6)), "{all}");
+    assert!(!reversed(7, 6) && !reversed(17, 6), "only its columns");
+    assert!((0..40).all(|c| !reversed(c, 5)), "not its caller's row");
+    // What is under it still shows through.
+    assert_eq!(cell(8, 6).symbol(), "[");
+
+    for y in [1, 2] {
+        assert!(
+            (8..=16).all(|c| cell(c, y).bg == Color::DarkGray),
+            "lane {y}"
+        );
+        assert_eq!(cell(7, y).bg, Color::Reset, "lane {y}");
+    }
+    assert_eq!(
+        cell(8, 5).bg,
+        color_of(func_named(model.capture.as_ref().unwrap(), "fake+0x20"))
     );
-    assert_eq!(cell.symbol(), "f");
+
+    let ruler = track(&buffer, RULER);
+    assert_eq!(
+        ruler.trim_end(),
+        format!("{}<{}>", " ".repeat(8), "-".repeat(7))
+    );
+    let info = row(&buffer, INFO);
+    assert!(
+        info.starts_with("fake+0x40 on tid 259: 0.200000s – 0.400000s (200.0 ms)"),
+        "{info}"
+    );
+}
+
+#[test]
+fn a_selected_call_too_short_for_a_column_reverses_the_one_it_is_in() {
+    let model = select(called(), call(515, 0, 1));
+    let (buffer, _) = draw_at(&model, WIDE, 12);
+    let reversed: Vec<u16> = (0..40)
+        .filter(|&c| {
+            buffer[(GUTTER + c, 7)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        })
+        .collect();
+    assert_eq!(reversed, [28], "{}", text(&buffer));
+    assert_eq!(
+        track(&buffer, RULER).trim_end(),
+        format!("{}|", " ".repeat(28))
+    );
+}
+
+#[test]
+fn a_half_seen_call_is_said_to_run_to_the_capture_edge() {
+    use RunState::Running;
+    // 0x40 returns at 300 ms with no entry: it began before the capture.
+    let script = vec![
+        at(259, 0, Running),
+        exit(1, 259, 300),
+        at(259, 999, Running),
+    ];
+    let model = select(
+        recorded_with(&[0x20, 0x40], script, 0, true),
+        call(259, 0, 0),
+    );
+    let (buffer, _) = draw_at(&model, WIDE, 12);
+    let info = row(&buffer, INFO);
+    assert!(
+        info.starts_with("fake+0x40 on tid 259: ≤0.000000s – 0.300000s (300.0 ms)"),
+        "{info}"
+    );
+}
+
+/// The keys over `model` with the focus on the timeline.
+fn on(model: &Model, code: KeyCode) -> Option<TimelineAction> {
+    let model = apply(model.clone(), [Action::Focus(Pane::Timeline)]);
+    Timeline::on_key(
+        &Timeline::props(&model),
+        &View::default(),
+        press(code, KeyModifiers::NONE),
+    )
+}
+
+#[test]
+fn hjkl_and_the_arrows_walk_the_calls_as_they_are_drawn() {
+    let none = called();
+    let selected = |at| Some(TimelineAction::Select(at));
+    // The first press selects the first call of the first band.
+    assert_eq!(on(&none, KeyCode::Char('l')), selected(call(259, 0, 0)));
+
+    let outer = select(called(), call(259, 0, 0));
+    assert_eq!(
+        on(&outer, KeyCode::Char('j')),
+        selected(call(259, 1, 0)),
+        "its callee"
+    );
+    assert_eq!(on(&outer, KeyCode::Down), selected(call(259, 1, 0)));
+    assert_eq!(on(&outer, KeyCode::Char('k')), None, "nothing above");
+    assert_eq!(on(&outer, KeyCode::Char('h')), None, "nothing before");
+
+    let inner = select(called(), call(259, 1, 0));
+    assert_eq!(
+        on(&inner, KeyCode::Char('k')),
+        selected(call(259, 0, 0)),
+        "its caller"
+    );
+    assert_eq!(on(&inner, KeyCode::Up), selected(call(259, 0, 0)));
+    // It calls nothing, so down is the next band, at the call nearest in time.
+    assert_eq!(on(&inner, KeyCode::Char('j')), selected(call(515, 0, 0)));
+
+    let short = select(called(), call(515, 0, 1));
+    assert_eq!(
+        on(&short, KeyCode::Char('l')),
+        selected(call(515, 0, 2)),
+        "one call a step"
+    );
+    assert_eq!(on(&short, KeyCode::Right), selected(call(515, 0, 2)));
+    assert_eq!(on(&short, KeyCode::Char('h')), selected(call(515, 0, 0)));
+    assert_eq!(on(&short, KeyCode::Left), selected(call(515, 0, 0)));
+}
+
+#[test]
+fn esc_selects_no_call_and_other_keys_are_not_taken() {
+    let selected = select(called(), call(259, 0, 0));
+    assert_eq!(
+        on(&selected, KeyCode::Esc),
+        Some(TimelineAction::ClearSelection)
+    );
+    assert_eq!(on(&called(), KeyCode::Esc), None, "nothing to clear");
+    assert_eq!(on(&selected, KeyCode::Char(' ')), None);
+    assert_eq!(on(&selected, KeyCode::Char('i')), None);
+}
+
+#[test]
+fn without_the_focus_or_a_frozen_capture_no_key_is_taken() {
+    let selected = select(called(), call(259, 0, 0));
+    let props = Timeline::props(&selected);
+    assert!(!props.focused, "the browser has the focus to begin with");
+    for code in [KeyCode::Char('l'), KeyCode::Char('j'), KeyCode::Esc] {
+        let key = press(code, KeyModifiers::NONE);
+        assert_eq!(Timeline::on_key(&props, &View::default(), key), None);
+    }
+
+    let script = vec![enter(0, 259, 100), exit(0, 259, 200)];
+    let recording = recorded_with(&[0x20], script, 0, false);
+    assert_eq!(
+        on(&recording, KeyCode::Char('l')),
+        None,
+        "not while recording"
+    );
 }

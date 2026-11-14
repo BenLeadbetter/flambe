@@ -8,8 +8,9 @@ mod support;
 
 use std::sync::Arc;
 
-use flambe_app::{Action, Command, Functions, Model, Op, Phase, Probe, Severity, reduce};
-use flambe_aquisition::{FunctionEntry, FunctionList, ProbeId, Window};
+use flambe_app::{Action, Command, Functions, Model, Op, Pane, Phase, Probe, Severity, reduce};
+use flambe_aquisition::testing::{BASE, Scripted, session_with};
+use flambe_aquisition::{CallRef, FunctionEntry, FunctionList, FunctionSpec, ProbeId, ThreadId};
 
 /// Apply actions in turn, collecting the commands they asked for.
 fn run(model: Model, actions: impl IntoIterator<Item = Action>) -> (Model, Vec<Command>) {
@@ -122,20 +123,6 @@ fn a_snapshot_of_another_capture_or_an_older_generation_is_ignored() {
 }
 
 #[test]
-fn a_new_recording_forgets_the_old_window() {
-    let (_session, snapshot) = support::recording();
-    let (model, _) = run(
-        idle(),
-        [
-            Action::SetWindow(Window::all().between(10, 20)),
-            Action::ToggleRecording,
-            Action::RecordingStarted(snapshot.id()),
-        ],
-    );
-    assert_eq!(model.window, Window::all());
-}
-
-#[test]
 fn each_failure_falls_back_to_a_phase_that_is_true() {
     let failed = |op| Action::AcquisitionFailed {
         op,
@@ -208,11 +195,25 @@ fn quitting_while_detached_is_immediate() {
     assert!(model.finished());
 }
 
-/// Idle over a frozen capture of [`support::three_states`]: span 1000..=3000.
+/// Idle over a frozen capture in which thread 259 called a function twice,
+/// the first time calling it again inside.
 fn frozen() -> Model {
-    let (mut session, snapshot) = support::recording();
-    let id = snapshot.id();
-    let capture = session.freeze().expect("freeze");
+    let mut session = session_with(
+        vec![
+            Scripted::Enter(0, 259, 1_100),
+            Scripted::Enter(0, 259, 1_200),
+            Scripted::Exit(0, 259, 1_300),
+            Scripted::Exit(0, 259, 1_400),
+            Scripted::Enter(0, 259, 1_500),
+            Scripted::Exit(0, 259, 1_600),
+        ],
+        0,
+    );
+    session
+        .instrument(&FunctionSpec::Address(BASE + 0x20))
+        .expect("instrument");
+    let id = session.start_capture().expect("start");
+    let snapshot = session.poll().expect("poll");
     let (model, _) = run(
         idle(),
         [
@@ -220,130 +221,105 @@ fn frozen() -> Model {
             Action::RecordingStarted(id),
             Action::CaptureAdvanced(snapshot),
             Action::ToggleRecording,
-            Action::CaptureFrozen(capture),
+            Action::CaptureFrozen(session.freeze().expect("freeze")),
         ],
     );
     assert_eq!(model.phase, Phase::Idle);
     model
 }
 
-fn cursor(by: i32, extend: bool) -> Action {
-    Action::MoveCursor {
-        by,
-        columns: 10,
-        extend,
+fn call(depth: usize, index: usize) -> CallRef {
+    CallRef {
+        thread: ThreadId(259),
+        depth,
+        index,
     }
 }
 
-/// The first nanosecond of each of the ten columns over 1000..=3000: 2001 ns
-/// split ten ways, rounded up. Worked by hand, not by calling `TimeScale`, so
-/// this checks the arithmetic rather than repeating it.
-const STARTS: [u64; 10] = [1000, 1201, 1401, 1601, 1801, 2001, 2201, 2401, 2601, 2801];
+fn select(call: CallRef) -> Action {
+    Action::SelectCall(Some(call))
+}
 
 #[test]
-fn the_first_move_places_the_cursor_at_the_end_it_points_away_from() {
-    let (model, commands) = run(frozen(), [cursor(1, false)]);
-    assert_eq!(model.cursor, Some(STARTS[0]));
+fn a_call_in_the_frozen_capture_can_be_selected_and_cleared() {
+    let (model, commands) = run(frozen(), [select(call(1, 0))]);
+    assert_eq!(model.selected, Some(call(1, 0)));
     assert!(commands.is_empty());
 
-    let (model, _) = run(frozen(), [cursor(-1, false)]);
-    assert_eq!(model.cursor, Some(STARTS[9]));
-    assert_eq!(model.window, Window::all(), "moving alone selects nothing");
+    let (model, _) = run(model, [Action::SelectCall(None)]);
+    assert_eq!(model.selected, None);
 }
 
 #[test]
-fn extending_selects_whole_columns_from_where_the_cursor_was() {
-    let (model, _) = run(
-        frozen(),
-        [
-            cursor(1, false),
-            cursor(3, false),
-            cursor(1, true),
-            cursor(1, true),
-        ],
-    );
-    assert_eq!(model.anchor, Some(STARTS[3]));
-    assert_eq!(model.cursor, Some(STARTS[5]));
-    // Through the *end* of column 5, not its start: the column under the
-    // cursor is in the selection.
-    assert_eq!(
-        model.window,
-        Window::all().between(STARTS[3], STARTS[6] - 1)
-    );
-
-    // Back past the anchor: the selection flips to the other side of it.
-    let (model, _) = run(model, [cursor(-4, true)]);
-    assert_eq!(model.cursor, Some(STARTS[1]));
-    assert_eq!(
-        model.window,
-        Window::all().between(STARTS[1], STARTS[4] - 1)
-    );
+fn a_call_the_capture_does_not_hold_is_not_selected() {
+    let (model, _) = run(frozen(), [select(call(0, 1))]);
+    for missing in [
+        call(0, 2),
+        call(2, 0),
+        CallRef {
+            thread: ThreadId(1),
+            ..call(0, 0)
+        },
+    ] {
+        let (after, _) = run(model.clone(), [select(missing)]);
+        assert_eq!(
+            after.selected,
+            Some(call(0, 1)),
+            "{missing:?} kept what was"
+        );
+    }
 }
 
 #[test]
-fn the_cursor_stops_at_the_ends_and_the_last_column_ends_at_the_capture() {
-    let (model, _) = run(frozen(), [cursor(1, false), cursor(100, true)]);
-    assert_eq!(model.cursor, Some(STARTS[9]));
-    assert_eq!(model.window, Window::all().between(STARTS[0], 3000));
-
-    let (model, _) = run(model, [cursor(-100, false)]);
-    assert_eq!(model.cursor, Some(STARTS[0]));
-}
-
-#[test]
-fn a_plain_move_or_escape_drops_the_selection() {
-    let selecting = run(frozen(), [cursor(1, false), cursor(2, true)]).0;
-    assert!(selecting.anchor.is_some());
-
-    let (moved, _) = run(selecting.clone(), [cursor(1, false)]);
-    assert_eq!((moved.anchor, moved.window), (None, Window::all()));
-
-    let (cleared, _) = run(selecting.clone(), [Action::ClearSelection]);
-    assert_eq!((cleared.anchor, cleared.window), (None, Window::all()));
-    assert_eq!(cleared.cursor, selecting.cursor, "escape keeps the cursor");
-}
-
-#[test]
-fn the_cursor_does_not_move_while_recording() {
-    let (_session, snapshot) = support::recording();
+fn no_call_is_selected_while_recording() {
+    let mut session = support::session();
+    let id = session.start_capture().expect("start");
     let (model, _) = run(
         idle(),
         [
             Action::ToggleRecording,
-            Action::RecordingStarted(snapshot.id()),
-            Action::CaptureAdvanced(snapshot),
-            cursor(1, true),
+            Action::RecordingStarted(id),
+            Action::CaptureAdvanced(session.poll().expect("poll")),
+            select(call(0, 0)),
         ],
     );
-    assert_eq!((model.cursor, model.anchor), (None, None));
-    assert_eq!(model.window, Window::all());
+    assert_eq!(model.selected, None);
 }
 
 #[test]
-fn a_new_recording_forgets_the_old_cursor_and_selection() {
-    let selecting = run(frozen(), [cursor(1, false), cursor(2, true)]).0;
+fn a_new_recording_forgets_the_selected_call() {
+    let selected = run(frozen(), [select(call(0, 0))]).0;
     let (model, _) = run(
-        selecting,
+        selected,
         [
             Action::ToggleRecording,
             Action::RecordingStarted(flambe_aquisition::CaptureId(999)),
         ],
     );
-    assert_eq!((model.cursor, model.anchor), (None, None));
-    assert_eq!(model.window, Window::all());
+    assert_eq!(model.selected, None);
 }
 
 #[test]
-fn zero_columns_is_ignored_rather_than_dividing_by_zero() {
+fn the_browser_has_the_focus_until_it_is_moved() {
+    assert_eq!(Model::default().focus, Pane::Browser);
+    let (model, commands) = run(idle(), [Action::Focus(Pane::Timeline)]);
+    assert_eq!(model.focus, Pane::Timeline);
+    assert!(commands.is_empty());
+}
+
+#[test]
+fn typing_a_filter_takes_the_focus_and_losing_it_stops_the_typing() {
     let (model, _) = run(
-        frozen(),
-        [Action::MoveCursor {
-            by: 1,
-            columns: 0,
-            extend: false,
-        }],
+        idle(),
+        [Action::Focus(Pane::Timeline), Action::EditFilter(true)],
     );
-    assert_eq!(model.cursor, None);
+    assert_eq!((model.focus, model.browser.editing), (Pane::Browser, true));
+
+    let (model, _) = run(model, [Action::Focus(Pane::Timeline)]);
+    assert_eq!(
+        (model.focus, model.browser.editing),
+        (Pane::Timeline, false)
+    );
 }
 
 #[test]

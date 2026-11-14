@@ -56,8 +56,7 @@ example (cargo builds it beside the binary, under `examples/`), runs
   condition holds. **Never `sleep` and then assert.** Wait for a condition with a
   deadline, and wait for an error `notice` too, so a failed attach fails fast with the
   model in the message.
-- `client.screen(w, h)` returns the TUI drawn at that size, plus `lane_columns` for
-  `Intent::MoveCursor`.
+- `client.screen(w, h)` returns the TUI drawn at that size.
 - End by sending `Intent::Quit` and asserting that the process exits 0. Wrap each child
   in a guard that kills it on drop, so a failed assert leaves nothing running.
 
@@ -100,8 +99,11 @@ through MCP.** Don't hand the user steps to follow.
      string. Passing it with its JSON quotes (`"\"ToggleRecording\""`) fails with
      "unknown variant".
    - `state` gives the numbers. `screen` gives what a user would see, at any size.
-   - `MoveCursor` takes `lane_columns` from `screen`. The first move puts the cursor at
-     one end and ignores `by`.
+   - `SelectCall` names a call by `thread`, `depth` and `index` in its row, and only
+     in a frozen capture; the model's `selected` shows what took. `Focus` with
+     `"Timeline"` or `"Browser"` moves the keys, as `T` and `B` do.
+   - A socket path must fit in 104 bytes, so put `--socket` under `/tmp`, not the
+     scratchpad.
    - Finish with `Detach`, not `Quit`. `Quit` ends the headless Flambé the MCP server
      owns, and the tools then fail until the server reconnects.
 

@@ -41,9 +41,8 @@ fn serve(store: &Store, path: &Path) -> Server {
         path,
         store.reader(),
         store.context().map(Action::from),
-        Arc::new(|model, width, _height| Screen {
-            text: format!("{:?}", model.phase),
-            lane_columns: width,
+        Arc::new(|model, width, height| Screen {
+            text: format!("{:?} at {width}x{height}", model.phase),
         }),
     )
     .expect("bind")
@@ -79,8 +78,7 @@ async fn attach_record_and_freeze_by_remote_control() {
     assert_eq!(model["capture"]["counts"]["thread_switches"], 3);
 
     let screen = client.screen(80, 24).await.unwrap();
-    assert_eq!(screen.text, "Idle");
-    assert_eq!(screen.lane_columns, 80);
+    assert_eq!(screen.text, "Idle at 80x24");
 
     client.intent(Intent::Quit).await.unwrap();
     let model = client
