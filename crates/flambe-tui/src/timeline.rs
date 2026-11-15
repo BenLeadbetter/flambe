@@ -252,7 +252,7 @@ impl Component for Timeline {
     /// selects the call in the middle of the view instead. `esc` selects none.
     ///
     /// Over any capture, `+` (or `=`) and `-` zoom about the selected call (or
-    /// the middle of the view), `z` fits the view to the selected call, `0`
+    /// the middle of the capture on screen), `z` fits the view to the selected call, `0`
     /// shows the whole capture, `H` and `L` scroll half a view, and `G` (or
     /// `end`) follows the newest time while recording. Each works out where
     /// the view goes from the last draw, and asks for that place.
@@ -432,12 +432,12 @@ fn move_view(props: &Props, resolved: Resolved, code: KeyCode) -> Option<Viewpor
                 Zoom::In
             };
             // NOTE: about the selected call's start; `zoom` falls back to the
-            // middle of the view when that is off-screen.
+            // middle of the capture on screen when that is off-screen.
             let about = props
                 .selected_call()
                 .and_then(|(_, slot)| props.offsets(slot))
                 .map_or(resolved.end(), |(start, _)| start);
-            Some(resolved.zoom(about, zoom))
+            Some(resolved.zoom(about, zoom, props.length()?))
         }
         KeyCode::Char('z') => {
             let (_, slot) = props.selected_call()?;

@@ -1218,3 +1218,41 @@ fn a_timeline_too_narrow_for_its_gutter_draws_without_time() {
     ui.draw(GUTTER_MAX + 1, 12);
     assert_eq!(ui.view(|v| v.scale.map(|s| s.columns())), Some(1));
 }
+
+#[test]
+fn zooming_out_and_back_in_with_no_call_selected_keeps_the_capture_in_view() {
+    // NOTE: thread states only, so no call to zoom about. Far out, the
+    // capture fills the left of the view; zooming back in must not keep the
+    // empty middle of the view and leave nothing of the capture on screen.
+    let model = apply(frozen(), [Action::Focus(Pane::Timeline)]);
+    let length = Timeline::props(&model).length().expect("a capture");
+    let ui = Harness::<Timeline>::new(model);
+    // How much of the capture is drawn, and how much it could fill.
+    let covered = |ui: &Harness<Timeline>| {
+        let buffer = ui.draw(WIDE, 12);
+        let r = ui.view(|v| v.resolved).expect("drawn");
+        let shown = r.end().min(length).saturating_sub(r.first().min(length));
+        let room = (r.end() - r.first()).min(length);
+        (shown, room, text(&buffer))
+    };
+    covered(&ui);
+    let mut out = 0;
+    while ui.press(KeyCode::Char('-')) {
+        ui.settle();
+        out += 1;
+        let (shown, room, all) = covered(&ui);
+        assert_eq!(shown, room, "zoomed out {out}, all of it:\n{all}");
+    }
+    assert!(out > 3, "zoomed well out, {out} steps");
+    let mut step = 0;
+    while ui.press(KeyCode::Char('+')) {
+        ui.settle();
+        step += 1;
+        let (shown, room, all) = covered(&ui);
+        assert!(
+            shown >= room / 2,
+            "zoomed back in {step}, {shown:?} of the {room:?} it could fill:\n{all}"
+        );
+    }
+    assert!(step > out, "back in past where it started");
+}

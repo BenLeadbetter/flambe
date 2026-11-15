@@ -325,7 +325,9 @@ impl Resolved {
     }
 
     /// One step finer or coarser, keeping `about` in the column it is in. An
-    /// instant outside the view zooms about the view's middle instead.
+    /// instant outside the view zooms about the middle of what the view shows
+    /// of a capture `length` long instead. Like [`scroll`](Resolved::scroll),
+    /// the view never starts after the capture's last column.
     ///
     /// An instant in the lead keeps its column too: the view comes out as far
     /// along as puts it there, and so with the gutter as wide as that makes it.
@@ -339,7 +341,7 @@ impl Resolved {
     /// let view = Resolved { start: ms(50), per_column: ms(10), columns: 50, lead: 0 }.led(18);
     /// // 25 ms is two columns into the lead, three before `start`; at 5 ms per
     /// // column that is column 5, so `start` is column 8, at 40 ms.
-    /// let zoomed = view.zoom(ms(25), Zoom::In);
+    /// let zoomed = view.zoom(ms(25), Zoom::In, ms(2_000));
     /// assert_eq!(zoomed, Viewport::At { start: ms(40), per_column: ms(5) });
     /// ```
     ///
@@ -351,20 +353,54 @@ impl Resolved {
     /// let view = Resolved { start: ms(0), per_column: ms(10), columns: 100, lead: 0 };
     /// // 405 ms is in column 40; at 5 ms per column it is column 81, so the view
     /// // starts 40 columns before that, at column 41.
-    /// let zoomed = view.zoom(ms(405), Zoom::In);
+    /// let zoomed = view.zoom(ms(405), Zoom::In, ms(2_000));
     /// assert_eq!(zoomed, Viewport::At { start: ms(205), per_column: ms(5) });
     /// let Viewport::At { start, .. } = zoomed else { unreachable!() };
     /// assert_eq!((ms(405) - start).as_millis() / 5, 40, "still column 40");
     ///
     /// // Out to 20 ms, 405 ms is column 20 of the grid: keeping it 40 columns in
     /// // would start before the capture, so the view starts with it.
-    /// assert_eq!(view.zoom(ms(405), Zoom::Out), Viewport::At { start: ms(0), per_column: ms(20) });
+    /// assert_eq!(
+    ///     view.zoom(ms(405), Zoom::Out, ms(2_000)),
+    ///     Viewport::At { start: ms(0), per_column: ms(20) }
+    /// );
     /// ```
-    pub fn zoom(&self, about: Duration, zoom: Zoom) -> Viewport {
+    ///
+    /// Zoomed far out, a short capture fills only the left of the view. With
+    /// no instant to keep, zooming in keeps the middle of the capture, not the
+    /// empty middle of the view:
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use flambe_app::viewport::{Resolved, Viewport, Zoom};
+    ///
+    /// let ms = Duration::from_millis;
+    /// // 100 columns of 100 ms, over a capture 1 s long: columns 0–9.
+    /// let view = Resolved { start: ms(0), per_column: ms(100), columns: 100, lead: 0 };
+    /// // Its middle, 500 ms, stays in column 5: at 50 ms a column it is
+    /// // column 10, so the view starts at column 5, at 250 ms.
+    /// assert_eq!(
+    ///     view.zoom(ms(10_000), Zoom::In, ms(1_000)),
+    ///     Viewport::At { start: ms(250), per_column: ms(50) }
+    /// );
+    ///
+    /// // A view that starts after the capture comes back to its last column.
+    /// let past = Resolved { start: ms(5_000), per_column: ms(100), columns: 100, lead: 0 };
+    /// assert_eq!(
+    ///     past.zoom(ms(0), Zoom::In, ms(1_000)),
+    ///     Viewport::At { start: ms(1_000), per_column: ms(50) }
+    /// );
+    /// ```
+    pub fn zoom(&self, about: Duration, zoom: Zoom, length: Duration) -> Viewport {
         let about = if about >= self.first() && about < self.end() {
             about
         } else {
-            from_nanos((nanos(self.first()) + nanos(self.end())) / 2)
+            // NOTE: the middle of the part of the view the capture covers.
+            // The middle of the view itself may be empty time past the end,
+            // and zooming in about that would show nothing.
+            let to = nanos(self.end()).min(nanos(length));
+            let from = nanos(self.first()).min(to);
+            from_nanos((from + to) / 2)
         };
         // NOTE: negative in the lead, before `start`.
         let column = (nanos(about) as i128 - nanos(self.start) as i128)
@@ -374,7 +410,8 @@ impl Resolved {
             Zoom::In => STEPS[i.saturating_sub(1)],
             Zoom::Out => STEPS[(i + 1).min(STEPS.len() - 1)],
         };
-        let first = ((nanos(about) / nanos(w)) as i128 - column).max(0) as u128;
+        let last = (nanos(length) / nanos(w)) as i128;
+        let first = ((nanos(about) / nanos(w)) as i128 - column).clamp(0, last.max(0)) as u128;
         Viewport::At {
             start: from_nanos(first * nanos(w)),
             per_column: w,
