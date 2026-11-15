@@ -108,6 +108,8 @@ static void maybe_report(void) {
 
 static void *worker(void *arg) {
   (void) arg;
+  /* NOTE: macOS names only the calling thread. The tests look for it. */
+  pthread_setname_np("flambe-worker");
   while (!stop_flag) {
     flambe_probe_a();
     flambe_never_instrumented();

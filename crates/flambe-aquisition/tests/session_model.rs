@@ -8,11 +8,13 @@
 use std::time::Duration;
 
 use flambe_aquisition::backend::{Backend, FunctionSpec, ProbeId};
-use flambe_aquisition::{EventKind, ProbeCost, Window, capture::function_stats};
+use flambe_aquisition::{
+    Capture, EventKind, ProbeCost, Session, ThreadId, Window, capture::function_stats,
+};
 
 mod support;
 
-use support::fake_backend::{BASE, FakeBackend, Scripted, UNMAPPED, session_with};
+use support::fake_backend::{BASE, FakeBackend, PID, Scripted, UNMAPPED, session_with};
 
 #[test]
 fn instrumentation_events_become_a_capture_with_real_statistics() {
@@ -194,6 +196,43 @@ fn a_new_capture_starts_clean_but_keeps_the_instrumented_set() {
         1,
         "the new capture still records what is instrumented"
     );
+}
+
+#[test]
+fn thread_names_reach_every_capture_of_the_session() {
+    let backend = FakeBackend::new(
+        vec![
+            Scripted::ThreadName {
+                thread: 259,
+                name: "main".into(),
+            },
+            Scripted::Enter(0, 259, 1_000),
+        ],
+        0,
+    );
+    let script = backend.script();
+    let mut session = Session::with_backend(PID, Box::new(backend)).expect("session");
+    session
+        .instrument(&FunctionSpec::Address(BASE + 0x1000))
+        .expect("instrument");
+    let name = |capture: &Capture, id: u32| {
+        capture
+            .thread(ThreadId(id))
+            .and_then(|t| t.name)
+            .and_then(|s| capture.string(s))
+            .map(str::to_string)
+    };
+
+    session.start_capture().expect("start");
+    let first = session.freeze().expect("freeze");
+    assert_eq!(name(&first, 259).as_deref(), Some("main"));
+
+    // NOTE: the backend reports a name once, so the second capture hears
+    // nothing more about thread 259's.
+    script.lock().unwrap().push(Scripted::Enter(0, 259, 2_000));
+    session.start_capture().expect("start again");
+    let second = session.freeze().expect("freeze");
+    assert_eq!(name(&second, 259).as_deref(), Some("main"));
 }
 
 #[test]

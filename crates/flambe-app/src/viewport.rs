@@ -17,6 +17,19 @@
 //! columns, a column's contents never change under a scroll, and nothing
 //! shimmers.
 //!
+//! # The gutter gives way
+//!
+//! The timeline labels its rows in a gutter on the left, and the gutter
+//! narrows as the view scrolls away from the start of the capture, so a
+//! wide label is whole at the start without costing columns everywhere else.
+//! The viewport is placed on the track as it is with the gutter at its
+//! widest: `start` is the time in that track's first column. Scrolled `p`
+//! columns along, the gutter gives up `min(p, ramp)` of its columns, and
+//! [`Resolved::lead`] says how many: they show the time just before `start`.
+//! So every scroll step moves everything one column, whether it narrows the
+//! gutter or moves time, and fitting, following and scrolling are the same
+//! whatever the gutter is doing.
+//!
 //! # Zoom comes in steps
 //!
 //! One column is always one of [`STEPS`]: 1, 2 or 5 of a power of ten, from
@@ -77,6 +90,9 @@ pub struct Resolved {
     pub start: Duration,
     pub per_column: Duration,
     pub columns: u16,
+    /// Columns drawn before `start`, where the gutter has given way (see
+    /// [the module docs](self)). Zero until [`Resolved::led`] says otherwise.
+    pub lead: u16,
 }
 
 fn nanos(d: Duration) -> u128 {
@@ -159,7 +175,7 @@ impl Viewport {
     /// // 1.5 s over 100 columns: 10 ms is too fine, 20 ms fits.
     /// assert_eq!(
     ///     Viewport::Fit.resolve(ms(1_500), 100),
-    ///     Resolved { start: ms(0), per_column: ms(20), columns: 100 }
+    ///     Resolved { start: ms(0), per_column: ms(20), columns: 100, lead: 0 }
     /// );
     /// // Following at 10 ms: the last instant, at 1.5 s, is in column 150, so
     /// // the view is columns 51 to 150.
@@ -194,18 +210,56 @@ impl Viewport {
             start,
             per_column,
             columns,
+            lead: 0,
         }
     }
 }
 
 impl Resolved {
+    /// The same view with the gutter given way by as many columns as it has
+    /// scrolled, up to `ramp`: one column for each column `start` is along.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use flambe_app::viewport::Resolved;
+    ///
+    /// let ms = Duration::from_millis;
+    /// let at = |start| Resolved { start, per_column: ms(10), columns: 50, lead: 0 };
+    /// assert_eq!(at(ms(0)).led(18).lead, 0, "the start: the gutter at its widest");
+    /// assert_eq!(at(ms(70)).led(18).lead, 7, "seven columns along: seven given way");
+    /// assert_eq!(at(ms(180)).led(18).lead, 18);
+    /// assert_eq!(at(ms(5_000)).led(18).lead, 18, "no further than the ramp");
+    /// ```
+    pub fn led(self, ramp: u16) -> Resolved {
+        let along = nanos(self.start) / nanos(self.per_column);
+        Resolved {
+            lead: u16::try_from(along).map_or(ramp, |along| along.min(ramp)),
+            ..self
+        }
+    }
+
+    /// The first instant drawn: `start`, less the lead.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use flambe_app::viewport::Resolved;
+    ///
+    /// let ms = Duration::from_millis;
+    /// let view = Resolved { start: ms(70), per_column: ms(10), columns: 50, lead: 0 }.led(18);
+    /// assert_eq!(view.first(), ms(0), "the capture's start, in the column the gutter gave up");
+    /// ```
+    pub fn first(&self) -> Duration {
+        from_nanos(nanos(self.start) - nanos(self.per_column) * u128::from(self.lead))
+    }
+
     /// The first instant after the view.
     pub fn end(&self) -> Duration {
         from_nanos(nanos(self.start) + nanos(self.per_column) * u128::from(self.columns))
     }
 
     /// The view as a scale on the capture clock, for a capture that starts at
-    /// `origin`. Every column of it is exactly `per_column` long.
+    /// `origin`, from its [first](Resolved::first) column drawn. Every column
+    /// of it is exactly `per_column` long.
     ///
     /// ```
     /// use std::time::Duration;
@@ -215,20 +269,27 @@ impl Resolved {
     ///     start: Duration::from_micros(30),
     ///     per_column: Duration::from_micros(10),
     ///     columns: 4,
+    ///     lead: 0,
     /// };
     /// let scale = view.scale(1_000_000).unwrap();
     /// assert_eq!(scale.range(), (1_030_000, 1_069_999));
     /// assert_eq!((scale.start_of(1), scale.end_of(1)), (1_040_000, 1_049_999));
+    ///
+    /// // Three columns along, with a ramp of two: two columns of lead, drawn
+    /// // before `start`.
+    /// let led = view.led(2);
+    /// assert_eq!(led.scale(1_000_000).unwrap().range(), (1_010_000, 1_069_999));
+    /// assert_eq!(led.scale(1_000_000).unwrap().columns(), 6);
     /// ```
     pub fn scale(&self, origin: Nanos) -> Option<TimeScale> {
-        let from = u128::from(origin) + nanos(self.start);
+        let from = u128::from(origin) + nanos(self.first());
         let to = u128::from(origin) + nanos(self.end()) - 1;
         TimeScale::new(
             (
                 u64::try_from(from).ok()?,
                 u64::try_from(to).unwrap_or(u64::MAX),
             ),
-            self.columns,
+            self.columns.saturating_add(self.lead),
         )
     }
 
@@ -243,7 +304,7 @@ impl Resolved {
     /// use flambe_app::viewport::{Resolved, Viewport};
     ///
     /// let ms = Duration::from_millis;
-    /// let view = Resolved { start: ms(100), per_column: ms(10), columns: 50 };
+    /// let view = Resolved { start: ms(100), per_column: ms(10), columns: 50, lead: 0 };
     /// assert_eq!(
     ///     view.scroll(25, ms(2_000)),
     ///     Viewport::At { start: ms(350), per_column: ms(10) }
@@ -266,12 +327,28 @@ impl Resolved {
     /// One step finer or coarser, keeping `about` in the column it is in. An
     /// instant outside the view zooms about the view's middle instead.
     ///
+    /// An instant in the lead keeps its column too: the view comes out as far
+    /// along as puts it there, and so with the gutter as wide as that makes it.
+    ///
     /// ```
     /// use std::time::Duration;
     /// use flambe_app::viewport::{Resolved, Viewport, Zoom};
     ///
     /// let ms = Duration::from_millis;
-    /// let view = Resolved { start: ms(0), per_column: ms(10), columns: 100 };
+    /// // Five columns along, so five of the gutter's columns show 0–50 ms.
+    /// let view = Resolved { start: ms(50), per_column: ms(10), columns: 50, lead: 0 }.led(18);
+    /// // 25 ms is two columns into the lead, three before `start`; at 5 ms per
+    /// // column that is column 5, so `start` is column 8, at 40 ms.
+    /// let zoomed = view.zoom(ms(25), Zoom::In);
+    /// assert_eq!(zoomed, Viewport::At { start: ms(40), per_column: ms(5) });
+    /// ```
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use flambe_app::viewport::{Resolved, Viewport, Zoom};
+    ///
+    /// let ms = Duration::from_millis;
+    /// let view = Resolved { start: ms(0), per_column: ms(10), columns: 100, lead: 0 };
     /// // 405 ms is in column 40; at 5 ms per column it is column 81, so the view
     /// // starts 40 columns before that, at column 41.
     /// let zoomed = view.zoom(ms(405), Zoom::In);
@@ -284,18 +361,20 @@ impl Resolved {
     /// assert_eq!(view.zoom(ms(405), Zoom::Out), Viewport::At { start: ms(0), per_column: ms(20) });
     /// ```
     pub fn zoom(&self, about: Duration, zoom: Zoom) -> Viewport {
-        let about = if about >= self.start && about < self.end() {
+        let about = if about >= self.first() && about < self.end() {
             about
         } else {
-            from_nanos((nanos(self.start) + nanos(self.end())) / 2)
+            from_nanos((nanos(self.first()) + nanos(self.end())) / 2)
         };
-        let column = (nanos(about) - nanos(self.start)) / nanos(self.per_column);
+        // NOTE: negative in the lead, before `start`.
+        let column = (nanos(about) as i128 - nanos(self.start) as i128)
+            .div_euclid(nanos(self.per_column) as i128);
         let i = index(self.per_column);
         let w = match zoom {
             Zoom::In => STEPS[i.saturating_sub(1)],
             Zoom::Out => STEPS[(i + 1).min(STEPS.len() - 1)],
         };
-        let first = (nanos(about) / nanos(w)).saturating_sub(column);
+        let first = ((nanos(about) / nanos(w)) as i128 - column).max(0) as u128;
         Viewport::At {
             start: from_nanos(first * nanos(w)),
             per_column: w,
@@ -310,7 +389,7 @@ impl Resolved {
     /// use flambe_app::viewport::{Resolved, Viewport};
     ///
     /// let us = Duration::from_micros;
-    /// let view = Resolved { start: us(0), per_column: us(10_000), columns: 100 };
+    /// let view = Resolved { start: us(0), per_column: us(10_000), columns: 100, lead: 0 };
     /// // 150 µs needs at least 1.9 µs a column to leave a margin: 2 µs, with
     /// // the call's 76 columns centred in 100, 12 either side.
     /// let fit = view.fit((us(1_000), us(1_150)));
@@ -336,15 +415,15 @@ impl Resolved {
     }
 
     /// Where to scroll to bring a call from `from` to `to` into view, or `None`
-    /// if some of it is already in view. It scrolls only as far as it must,
-    /// and leaves a few columns between the call and the edge.
+    /// if some of it is already in view, the lead included. It scrolls only as
+    /// far as it must, and leaves a few columns between the call and the edge.
     ///
     /// ```
     /// use std::time::Duration;
     /// use flambe_app::viewport::{Resolved, Viewport};
     ///
     /// let ms = Duration::from_millis;
-    /// let view = Resolved { start: ms(1_000), per_column: ms(10), columns: 100 };
+    /// let view = Resolved { start: ms(1_000), per_column: ms(10), columns: 100, lead: 0 };
     /// assert_eq!(view.reveal((ms(1_500), ms(1_510))), None, "in view");
     /// assert_eq!(view.reveal((ms(900), ms(1_200))), None, "partly in view");
     /// // Ahead: it lands four columns short of the right edge.
@@ -357,9 +436,12 @@ impl Resolved {
     ///     view.reveal((ms(300), ms(310))),
     ///     Some(Viewport::At { start: ms(260), per_column: ms(10) })
     /// );
+    /// // Ten columns along, a call in the lead is in view.
+    /// let along = Resolved { start: ms(100), per_column: ms(10), columns: 100, lead: 0 }.led(18);
+    /// assert_eq!(along.reveal((ms(30), ms(40))), None, "in the lead");
     /// ```
     pub fn reveal(&self, (from, to): (Duration, Duration)) -> Option<Viewport> {
-        if from < self.end() && to >= self.start {
+        if from < self.end() && to >= self.first() {
             return None;
         }
         let w = nanos(self.per_column);

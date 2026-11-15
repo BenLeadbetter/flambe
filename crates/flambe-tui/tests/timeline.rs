@@ -16,7 +16,9 @@ use flambe_app::{Action, Intent, Model, Pane, Phase, Probe};
 use flambe_aquisition::testing::Scripted;
 use flambe_aquisition::{CallRef, Capture, FuncId, ProbeId, RunState, ThreadId};
 use flambe_tui::timeline::flame::{DENSE, TITLE, color_of};
-use flambe_tui::timeline::{FOCUS, GUTTER, Props, Timeline, TimelineAction, View};
+use flambe_tui::timeline::{
+    FOCUS, GUTTER_MAX, GUTTER_MIN, Props, RAMP, Timeline, TimelineAction, View,
+};
 use flambe_tui::{Component, draw_props};
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
@@ -56,11 +58,19 @@ fn frozen() -> Model {
     recorded(script, 0, true)
 }
 
-/// Draw only the timeline, 27 wide: the gutter is 17 columns, so ten columns
-/// of time. Twelve rows: the lanes in 0–3 (a title, then a row per thread),
+/// Draw only the timeline, [`WIDTH`] wide: the gutter at its widest and ten
+/// columns of time. Twelve rows: the lanes in 0–3 (a title, then a row per thread),
 /// the flame chart in 4–8, then the axis's ruler, info line and border.
 fn draw(model: &Model) -> (Buffer, View) {
-    draw_at(model, 27, 12)
+    draw_at(model, WIDTH, 12)
+}
+
+/// The gutter at its widest and ten columns of time.
+const WIDTH: u16 = GUTTER_MAX + 10;
+
+/// A row as drawn: `label` in a gutter `GUTTER_MAX` wide, then `track`.
+fn lane(label: &str, track: &str) -> String {
+    format!("{label:<width$}{track}", width = usize::from(GUTTER_MAX))
 }
 
 fn draw_at(model: &Model, width: u16, height: u16) -> (Buffer, View) {
@@ -74,7 +84,9 @@ fn draw_at(model: &Model, width: u16, height: u16) -> (Buffer, View) {
 
 /// The track's cells of row `y`, past the gutter.
 fn cells(buffer: &Buffer, y: u16) -> Vec<&ratatui::buffer::Cell> {
-    (GUTTER..GUTTER + 10).map(|x| &buffer[(x, y)]).collect()
+    (GUTTER_MAX..GUTTER_MAX + 10)
+        .map(|x| &buffer[(x, y)])
+        .collect()
 }
 
 const RULER: u16 = 9;
@@ -87,8 +99,8 @@ fn each_column_shows_how_much_was_on_a_core_and_what_dominated() {
     assert_eq!(view.scale.map(|s| s.columns()), Some(10));
     // Row 0 is the title border.
     assert!(row(&buffer, 0).contains("Threads"), "{}", text(&buffer));
-    assert_eq!(row(&buffer, 1), "tid 259          █▓░▒     █");
-    assert_eq!(row(&buffer, 2), "tid 515               ░    ");
+    assert_eq!(row(&buffer, 1), lane("tid 259", "█▓░▒     █"));
+    assert_eq!(row(&buffer, 2), lane("tid 515", "     ░    "));
 
     let fg: Vec<Color> = cells(&buffer, 1).iter().map(|c| c.fg).collect();
     assert_eq!(
@@ -114,7 +126,7 @@ fn the_flame_chart_sits_under_the_lanes_with_no_border_between() {
     );
     assert_eq!(
         row(&buffer, BORDER),
-        format!("{}{}", "─".repeat(17), "━".repeat(10)),
+        format!("{}{}", "─".repeat(usize::from(GUTTER_MAX)), "━".repeat(10)),
         "closed against the footer, the whole capture in view on the scrollbar"
     );
 }
@@ -135,11 +147,11 @@ fn with_the_focus_the_frame_is_drawn_in_the_accent_colour() {
     let (unfocused, _) = draw(&frozen());
     let (focused, _) = draw(&apply(frozen(), [Action::Focus(Pane::Timeline)]));
     for y in [0, BORDER] {
-        assert!((0..27).all(|x| focused[(x, y)].fg == FOCUS), "row {y}");
-        assert!((0..27).all(|x| unfocused[(x, y)].fg != FOCUS), "row {y}");
+        assert!((0..WIDTH).all(|x| focused[(x, y)].fg == FOCUS), "row {y}");
+        assert!((0..WIDTH).all(|x| unfocused[(x, y)].fg != FOCUS), "row {y}");
     }
     assert_ne!(
-        focused[(GUTTER, 1)].fg,
+        focused[(GUTTER_MAX, 1)].fg,
         FOCUS,
         "the lanes keep their colours"
     );
@@ -149,7 +161,7 @@ fn with_the_focus_the_frame_is_drawn_in_the_accent_colour() {
 fn threads_that_do_not_fit_are_counted_not_dropped() {
     // Title and one lane row, which is spent saying a lane is missing rather
     // than silently showing half the threads.
-    let (buffer, _) = draw_at(&frozen(), 27, 8);
+    let (buffer, _) = draw_at(&frozen(), WIDTH, 8);
     assert_eq!(
         row(&buffer, 1).trim_end(),
         "+2 more threads",
@@ -275,7 +287,7 @@ fn its_actions_are_the_call_selection_intents() {
 
 /// 67 wide: the gutter, then 50 columns. Fitting 0–999 ms into them makes a
 /// column 20 ms.
-const WIDE: u16 = GUTTER + 50;
+const WIDE: u16 = GUTTER_MAX + 50;
 
 fn enter(probe: u32, thread: u32, ms: u64) -> Scripted {
     Scripted::Enter(probe, thread, ms * MS)
@@ -308,9 +320,15 @@ fn called() -> Model {
     recorded_with(&[0x20, 0x40], script, 0, true)
 }
 
-/// The track of row `y` as text, past the gutter.
+/// Row `y` as text from column [`GUTTER_MAX`]: the track from the view's
+/// `start`, however far the gutter has given way.
 fn track(buffer: &Buffer, y: u16) -> String {
-    (GUTTER..buffer.area.width)
+    from(buffer, GUTTER_MAX, y)
+}
+
+/// Row `y` as text from column `x`.
+fn from(buffer: &Buffer, x: u16, y: u16) -> String {
+    (x..buffer.area.width)
         .map(|x| buffer[(x, y)].symbol())
         .collect()
 }
@@ -332,7 +350,7 @@ fn a_band_per_thread_with_calls_labelled_as_its_lane() {
     assert!(TITLE.starts_with(row(&buffer, 4).trim_end()), "{all}");
     assert!(row(&buffer, 5).starts_with("tid 259 "), "{all}");
     assert!(
-        row(&buffer, 6).starts_with(&" ".repeat(usize::from(GUTTER))),
+        row(&buffer, 6).starts_with(&" ".repeat(usize::from(GUTTER_MAX))),
         "depth 1 has no label:\n{all}"
     );
     assert!(row(&buffer, 7).starts_with("tid 515 "), "{all}");
@@ -356,7 +374,7 @@ fn a_call_is_named_inside_its_columns_on_its_functions_colour() {
         func_named(capture, "fake+0x20"),
         func_named(capture, "fake+0x40"),
     );
-    let bg = |column: u16, y: u16| buffer[(GUTTER + column, y)].bg;
+    let bg = |column: u16, y: u16| buffer[(GUTTER_MAX + column, y)].bg;
     assert!((5..=30).all(|c| bg(c, 5) == color_of(a)), "the whole call");
     assert!((10..=20).all(|c| bg(c, 6) == color_of(b)));
     assert_eq!(bg(4, 5), Color::Reset, "nothing before it");
@@ -379,7 +397,9 @@ fn calls_too_short_for_a_column_still_mark_it() {
         .collect();
     assert_eq!(marked, [35], "{}", text(&buffer));
     assert!(
-        buffer[(GUTTER + 35, 7)].modifier.contains(Modifier::DIM),
+        buffer[(GUTTER_MAX + 35, 7)]
+            .modifier
+            .contains(Modifier::DIM),
         "dim, so it reads as a hint and not a call"
     );
 }
@@ -476,7 +496,7 @@ fn a_selected_call_is_reversed_on_its_row_and_its_time_shaded_in_the_lanes() {
     let model = select(called(), call(259, 1, 0));
     let (buffer, _) = draw_at(&model, WIDE, 12);
     let all = text(&buffer);
-    let cell = |column: u16, y: u16| &buffer[(GUTTER + column, y)];
+    let cell = |column: u16, y: u16| &buffer[(GUTTER_MAX + column, y)];
     let reversed = |column, y| cell(column, y).modifier.contains(Modifier::REVERSED);
     assert!((10..=20).all(|c| reversed(c, 6)), "{all}");
     assert!(!reversed(9, 6) && !reversed(21, 6), "only its columns");
@@ -501,11 +521,10 @@ fn a_selected_call_is_reversed_on_its_row_and_its_time_shaded_in_the_lanes() {
         ruler.trim_end(),
         format!("{}<{}>", " ".repeat(10), "-".repeat(9))
     );
+    // NOTE: what the call is and when it ran is the inspector's to say.
     let info = row(&buffer, INFO);
-    assert!(
-        info.starts_with("fake+0x40 on tid 259: 0.200000s – 0.400000s (200.0 ms)"),
-        "{info}"
-    );
+    assert!(info.starts_with("one column is 20.0 ms"), "{info}");
+    assert!(!info.contains("fake+0x40"), "{info}");
 }
 
 #[test]
@@ -514,7 +533,7 @@ fn a_selected_call_too_short_for_a_column_reverses_the_one_it_is_in() {
     let (buffer, _) = draw_at(&model, WIDE, 12);
     let reversed: Vec<u16> = (0..50)
         .filter(|&c| {
-            buffer[(GUTTER + c, 7)]
+            buffer[(GUTTER_MAX + c, 7)]
                 .modifier
                 .contains(Modifier::REVERSED)
         })
@@ -523,27 +542,6 @@ fn a_selected_call_too_short_for_a_column_reverses_the_one_it_is_in() {
     assert_eq!(
         track(&buffer, RULER).trim_end(),
         format!("{}|", " ".repeat(35))
-    );
-}
-
-#[test]
-fn a_half_seen_call_is_said_to_run_to_the_capture_edge() {
-    use RunState::Running;
-    // 0x40 returns at 300 ms with no entry: it began before the capture.
-    let script = vec![
-        at(259, 0, Running),
-        exit(1, 259, 300),
-        at(259, 999, Running),
-    ];
-    let model = select(
-        recorded_with(&[0x20, 0x40], script, 0, true),
-        call(259, 0, 0),
-    );
-    let (buffer, _) = draw_at(&model, WIDE, 12);
-    let info = row(&buffer, INFO);
-    assert!(
-        info.starts_with("fake+0x40 on tid 259: ≤0.000000s – 0.300000s (300.0 ms)"),
-        "{info}"
     );
 }
 
@@ -675,15 +673,17 @@ fn plus_zooms_in_about_the_selected_call_and_names_what_was_too_short() {
         track(&buffer, 6)[10..].starts_with("[fake+0x40"),
         "still at column 10, twice as wide:\n{all}"
     );
+    // NOTE: ten columns along, so the gutter has given ten columns to the
+    // time before 100 ms.
     assert!(
-        row(&buffer, 0).contains("0.10s–0.60s of 1.00s"),
-        "the title gives the range:\n{all}"
+        row(&buffer, 0).contains("0.00s–0.60s of 1.00s"),
+        "the title gives the range drawn:\n{all}"
     );
-    // The scrollbar: the whole second in 50 columns of 19.98 ms, with
-    // 100–599 ms heavy, columns 5 to 30. (`find` counts bytes: `─` is three.)
-    let bar = track(&buffer, BORDER);
-    assert_eq!(bar.find('━'), Some(5 * 3), "{bar}");
-    assert_eq!(bar.chars().filter(|&c| c == '━').count(), 26, "{bar}");
+    // The scrollbar: the whole second across the 60 columns of the track,
+    // with the 0–599 ms drawn heavy, columns 0 to 36.
+    let bar = from(&buffer, GUTTER_MAX - 10, BORDER);
+    assert!(bar.starts_with('━'), "{bar}");
+    assert_eq!(bar.chars().filter(|&c| c == '━').count(), 37, "{bar}");
 
     assert!(ui.press(KeyCode::Char('-')));
     assert_eq!(ui.sent(), [Action::SetViewport(at_ms(0, 20))]);
@@ -708,8 +708,9 @@ fn z_fits_the_view_to_a_call_too_short_to_see() {
         calls.starts_with("[fake+0x40"),
         "named where it was a ┇:\n{all}"
     );
+    // NOTE: far along, so the gutter has given way its whole ramp.
     assert!(
-        row(&buffer, 0).contains("0.701300s–0.703800s"),
+        row(&buffer, 0).contains("0.700400s–0.703800s"),
         "to the microsecond at this zoom:\n{all}"
     );
 }
@@ -776,10 +777,11 @@ fn recording_to(last: u64) -> Model {
 fn while_recording_the_view_follows_the_newest_time_as_it_arrives() {
     let ui = Harness::<Timeline>::new(recording_to(999));
     let buffer = ui.draw(WIDE, 12);
-    // 10 ms a column, the last instant in column 99, so columns 50 to 99.
+    // 10 ms a column, the last instant in column 99, so columns 50 to 99,
+    // and the 18 before them where the gutter has given way.
     assert_eq!(ui.view(|v| v.resolved.map(|r| r.start)), Some(ms(500)));
     assert!(
-        row(&buffer, 0).contains("0.50s–1.00s of 1.00s"),
+        row(&buffer, 0).contains("0.32s–1.00s of 1.00s"),
         "{}",
         text(&buffer)
     );
@@ -790,7 +792,7 @@ fn while_recording_the_view_follows_the_newest_time_as_it_arrives() {
     let buffer = ui.draw(WIDE, 12);
     assert_eq!(ui.view(|v| v.resolved.map(|r| r.start)), Some(ms(1_500)));
     assert!(
-        row(&buffer, 0).contains("1.50s–2.00s of 2.00s"),
+        row(&buffer, 0).contains("1.32s–2.00s of 2.00s"),
         "{}",
         text(&buffer)
     );
@@ -813,15 +815,18 @@ fn while_recording_the_view_follows_the_newest_time_as_it_arrives() {
 
 #[test]
 fn a_view_cut_through_a_call_runs_its_name_to_the_edge() {
-    // From 300 ms at 10 ms a column: 0x20 (100–600 ms) began before the view
-    // and 0x40 (200–400 ms) too, so neither has an opening bracket.
-    let ui = Harness::<Timeline>::new(apply(called(), [Action::SetViewport(at_ms(300, 10))]));
+    // From 400 ms at 10 ms a column, drawn from 220 ms with the gutter given
+    // way: 0x20 (100–600 ms) began before the view and 0x40 (200–400 ms) too,
+    // so neither has an opening bracket.
+    let ui = Harness::<Timeline>::new(apply(called(), [Action::SetViewport(at_ms(400, 10))]));
     let buffer = ui.draw(WIDE, 12);
-    let outer = track(&buffer, 5);
+    let left = ui.view(|v| v.track.x);
+    assert_eq!(left, GUTTER_MAX - RAMP);
+    let outer = from(&buffer, left, 5);
     assert!(outer.starts_with("fake+0x20"), "{}", text(&buffer));
-    assert_eq!(outer.chars().nth(30), Some(']'), "closed where it returned");
+    assert_eq!(outer.chars().nth(38), Some(']'), "closed where it returned");
     assert!(
-        track(&buffer, 6).starts_with("fake+0x40"),
+        from(&buffer, left, 6).starts_with("fake+0x40"),
         "{}",
         text(&buffer)
     );
@@ -862,7 +867,8 @@ fn the_first_key_selects_in_the_middle_of_the_view_not_at_the_start() {
     // middle is nearer the call from 500 ms than the one ending at 499 ms.
     assert_eq!(selects(&ui, KeyCode::Char('l')), call(259, 0, 250));
 
-    // Scrolled to 800–849 ms at 1 ms a column, with that call out of view.
+    // Scrolled to 800–849 ms at 1 ms a column, drawn from 782 ms with the
+    // gutter given way, with that call out of view.
     ui.apply([
         Action::SelectCall {
             call: Some(call(259, 0, 249)),
@@ -875,10 +881,10 @@ fn the_first_key_selects_in_the_middle_of_the_view_not_at_the_start() {
     assert_eq!(
         ui.sent(),
         [Action::SelectCall {
-            call: Some(call(259, 0, 412)),
+            call: Some(call(259, 0, 408)),
             viewport: None,
         }],
-        "the call at 824 ms, in view, so no scroll"
+        "the call at 816 ms, the middle of 782–849 ms, in view, so no scroll"
     );
 }
 
@@ -904,4 +910,311 @@ fn h_and_l_step_a_column_at_a_time_and_one_call_once_each_has_its_own() {
     ui.draw(WIDE, 12);
     assert_eq!(selects(&ui, KeyCode::Char('l')), call(259, 0, 251));
     assert_eq!(selects(&ui, KeyCode::Char('h')), call(259, 0, 249));
+}
+
+// ── The gutter gives way as the view scrolls ────────────────────────────────
+
+/// A thread name too long for the gutter at its narrowest, whole at its widest.
+const NAME: &str = "tokio-runtime-worker";
+
+/// Frozen and focused over two seconds. Thread 259 is named [`NAME`], polled
+/// every 10 ms in a pattern that differs from one column to the next, and
+/// calls 0x20 from 100 to 600 ms, which calls 0x40 from 200 to 400 ms. Thread
+/// 515 is unnamed and calls 0x40 at 700 ms.
+fn ramped() -> Model {
+    use RunState::{Running, Uninterruptible, Waiting};
+    let mut script = vec![Scripted::ThreadName {
+        thread: 259,
+        name: NAME.into(),
+    }];
+    for i in 0..200 {
+        let state = [Running, Waiting, Running, Uninterruptible, Waiting][i % 5];
+        script.push(at(259, i as u64 * 10, state));
+    }
+    script.extend([
+        at(515, 0, Running),
+        enter(0, 259, 100),
+        enter(1, 259, 200),
+        exit(1, 259, 400),
+        exit(0, 259, 600),
+        enter(1, 515, 700),
+        exit(1, 515, 705),
+        at(515, 1_999, Running),
+    ]);
+    apply(
+        recorded_with(&[0x20, 0x40], script, 0, true),
+        [Action::Focus(Pane::Timeline)],
+    )
+}
+
+/// `p` columns along at 10 ms a column.
+fn along(p: u64) -> Viewport {
+    at_ms(p * 10, 10)
+}
+
+/// [`ramped`] with the view `p` columns along, mounted and drawn at [`WIDE`].
+fn ramped_along(p: u64) -> (Harness<Timeline>, Buffer) {
+    let ui = Harness::<Timeline>::new(apply(ramped(), [Action::SetViewport(along(p))]));
+    let buffer = ui.draw(WIDE, 12);
+    (ui, buffer)
+}
+
+/// The gutter's width as drawn: where the track begins.
+fn gutter_of(ui: &Harness<Timeline>) -> u16 {
+    ui.view(|v| v.track.x)
+}
+
+/// Every position from the start to well past the end of the ramp.
+fn positions() -> impl Iterator<Item = u64> {
+    0..u64::from(RAMP) + 6
+}
+
+#[test]
+fn the_gutter_gives_up_a_column_for_each_column_scrolled_down_to_its_narrowest() {
+    for p in positions() {
+        let (ui, buffer) = ramped_along(p);
+        let given = p.min(u64::from(RAMP)) as u16;
+        assert_eq!(gutter_of(&ui), GUTTER_MAX - given, "{p} along");
+        // Time starts at the capture's start until the gutter is at its
+        // narrowest, and only then moves.
+        let first = ui.view(|v| v.resolved.map(|r| r.first()));
+        assert_eq!(
+            first,
+            Some(ms(p.saturating_sub(u64::from(RAMP)) * 10)),
+            "{p}"
+        );
+        assert_eq!(
+            ui.view(|v| v.resolved.map(|r| r.per_column)),
+            Some(ms(10)),
+            "a column is as long at every gutter width"
+        );
+        // Every label fits the gutter, with a space before the track: the
+        // lanes' rows, and the first row of each band.
+        for y in [1, 2, 5, 7] {
+            assert_eq!(
+                buffer[(gutter_of(&ui) - 1, y)].symbol(),
+                " ",
+                "{p} along, row {y}:\n{}",
+                text(&buffer)
+            );
+        }
+    }
+    assert_eq!(gutter_of(&ramped_along(1_000).0), GUTTER_MIN, "far along");
+}
+
+#[test]
+fn each_scroll_step_moves_everything_one_column_left() {
+    // The lane of thread 259 has a different state in each column, so a step
+    // that moved it by anything but one column would show.
+    let cell = |buffer: &Buffer, x: u16| {
+        let c = &buffer[(x, 1)];
+        (c.symbol().to_string(), c.fg)
+    };
+    for p in positions() {
+        let (before_ui, before) = ramped_along(p);
+        let (after_ui, after) = ramped_along(p + 1);
+        let from = gutter_of(&before_ui).max(gutter_of(&after_ui) + 1);
+        for x in from..WIDE {
+            assert_eq!(
+                cell(&after, x - 1),
+                cell(&before, x),
+                "{p} → {}: column {x} should be one to the left",
+                p + 1
+            );
+        }
+    }
+}
+
+#[test]
+fn the_tracks_right_edge_never_moves() {
+    for p in positions() {
+        let (ui, _) = ramped_along(p);
+        assert_eq!(ui.view(|v| v.track.right()), WIDE, "{p} along");
+        assert_eq!(
+            ui.view(|v| v.scale.map(|s| s.columns())),
+            Some(WIDE - gutter_of(&ui)),
+            "{p}: as many columns of time as the track is wide"
+        );
+    }
+}
+
+#[test]
+fn scrolling_there_and_back_gives_back_the_same_screen() {
+    // On the ramp, at its end, and past it.
+    for p in [0, 5, u64::from(RAMP), u64::from(RAMP) + 3, 40] {
+        let (ui, before) = ramped_along(p);
+        assert!(ui.press(KeyCode::Char('L')), "{p}");
+        ui.settle();
+        ui.draw(WIDE, 12);
+        assert!(ui.press(KeyCode::Char('H')), "{p}");
+        assert_eq!(ui.settle(), [Action::SetViewport(along(p))], "{p}");
+        assert_eq!(ui.draw(WIDE, 12), before, "{p} along");
+    }
+}
+
+#[test]
+fn half_a_view_across_the_end_of_the_ramp_lands_where_single_steps_would() {
+    // Five along, `L` is 25 columns: 13 more of the ramp, then 12 of time.
+    let (ui, _) = ramped_along(5);
+    assert!(ui.press(KeyCode::Char('L')));
+    assert_eq!(ui.settle(), [Action::SetViewport(along(30))]);
+    let scrolled = ui.draw(WIDE, 12);
+    let (stepped_ui, stepped) = ramped_along(30);
+    // NOTE: below the title, which names a capture of its own.
+    for y in 1..12 {
+        assert_eq!(row(&scrolled, y), row(&stepped, y), "row {y}");
+    }
+    assert_eq!(gutter_of(&stepped_ui), GUTTER_MIN);
+    assert_eq!(
+        stepped_ui.view(|v| v.resolved.map(|r| r.first())),
+        Some(ms(120)),
+        "12 columns of time along"
+    );
+}
+
+#[test]
+fn scrolling_stops_at_either_end() {
+    let (ui, _) = ramped_along(0);
+    assert!(!ui.press(KeyCode::Char('H')), "nothing before the start");
+    assert!(ui.sent().is_empty());
+
+    // The last column of two seconds at 10 ms is column 199.
+    let (ui, _) = ramped_along(199);
+    assert!(!ui.press(KeyCode::Char('L')), "nothing after the end");
+    assert!(ui.sent().is_empty());
+}
+
+#[test]
+fn a_label_is_cut_to_the_gutter_with_its_id_whole() {
+    let label = |p: u64, y: u16| {
+        let (ui, buffer) = ramped_along(p);
+        (0..gutter_of(&ui))
+            .map(|x| buffer[(x, y)].symbol())
+            .collect::<String>()
+            .trim_end()
+            .to_string()
+    };
+    // Row 1 is thread 259's lane, row 2 thread 515's.
+    assert_eq!(label(0, 1), format!("259 {NAME}"), "whole at its widest");
+    assert_eq!(label(0, 2), "tid 515");
+    // Nine along, the gutter is 20 wide: 19 of label.
+    assert_eq!(label(9, 1), "259 tokio-runtime-…");
+    assert_eq!(label(100, 1), "259 tokio…", "at its narrowest");
+    assert_eq!(label(100, 2), "tid 515", "short enough to stay whole");
+}
+
+#[test]
+fn every_part_of_the_timeline_draws_on_the_one_track_part_way_down_the_ramp() {
+    // Nine along: the gutter is 20 wide and the track begins at the capture's
+    // start, so 0x20, from 100 ms, begins ten columns into it.
+    let ui = Harness::<Timeline>::new(apply(
+        select(ramped(), call(259, 0, 0)),
+        [Action::SetViewport(along(9))],
+    ));
+    let buffer = ui.draw(WIDE, 12);
+    let all = text(&buffer);
+    let x = GUTTER_MAX - 9 + 10;
+    assert_eq!(gutter_of(&ui), GUTTER_MAX - 9);
+
+    // The lanes, from the first column of the track.
+    assert_ne!(buffer[(gutter_of(&ui), 1)].symbol(), " ", "{all}");
+    // The flame chart: 0x20 on thread 259's band, the first.
+    assert_eq!(buffer[(x, 5)].symbol(), "[", "{all}");
+    assert_eq!(buffer[(x - 1, 5)].symbol(), " ", "{all}");
+    // The ruler under it.
+    assert_eq!(buffer[(x, RULER)].symbol(), "<", "{all}");
+    // Its time shaded in the lanes, and reversed on its row.
+    assert_eq!(buffer[(x, 1)].bg, Color::DarkGray);
+    assert_eq!(buffer[(x - 1, 1)].bg, Color::Reset);
+    assert!(buffer[(x, 5)].modifier.contains(Modifier::REVERSED));
+    // The scrollbar, from the capture's start at the track's first column.
+    assert_eq!(buffer[(gutter_of(&ui), BORDER)].symbol(), "━", "{all}");
+    assert_eq!(buffer[(gutter_of(&ui) - 1, BORDER)].symbol(), "─", "{all}");
+}
+
+/// Where the ruler marks the selected call's start.
+fn ruler_at(buffer: &Buffer) -> Option<u16> {
+    (0..WIDE).find(|&x| buffer[(x, RULER)].symbol() == "<")
+}
+
+#[test]
+fn zooming_on_the_ramp_keeps_the_selected_call_in_its_screen_column() {
+    // Five along, 0x40 at 200 ms is in column 44. Zoomed to 5 ms it is
+    // column 40 of the grid, and the view 25 along puts it in column 44.
+    let ui = Harness::<Timeline>::new(apply(
+        select(ramped(), call(259, 1, 0)),
+        [Action::SetViewport(along(5))],
+    ));
+    let before = ui.draw(WIDE, 12);
+    assert_eq!(ruler_at(&before), Some(44));
+    assert!(ui.press(KeyCode::Char('+')));
+    assert_eq!(ui.settle(), [Action::SetViewport(at_ms(125, 5))]);
+    let after = ui.draw(WIDE, 12);
+    assert_eq!(ruler_at(&after), Some(44), "{}", text(&after));
+    assert_eq!(gutter_of(&ui), GUTTER_MIN, "the zoom took it past the ramp");
+}
+
+#[test]
+fn zooming_about_a_call_where_the_gutter_gave_way_keeps_it_there() {
+    // Fifteen along, the gutter has given way 15 columns, and 0x20 at 100 ms
+    // is in the lead, before `start`: column 24.
+    let ui = Harness::<Timeline>::new(apply(
+        select(ramped(), call(259, 0, 0)),
+        [Action::SetViewport(along(15))],
+    ));
+    let before = ui.draw(WIDE, 12);
+    assert!(ruler_at(&before).is_some_and(|x| x < GUTTER_MAX));
+    assert_eq!(ruler_at(&before), Some(24));
+    assert!(ui.press(KeyCode::Char('+')));
+    assert_eq!(ui.settle(), [Action::SetViewport(at_ms(125, 5))]);
+    let after = ui.draw(WIDE, 12);
+    assert_eq!(ruler_at(&after), Some(24), "{}", text(&after));
+}
+
+#[test]
+fn zero_shows_the_whole_capture_with_the_gutter_at_its_widest() {
+    let (ui, _) = ramped_along(100);
+    assert_eq!(gutter_of(&ui), GUTTER_MIN);
+    assert!(ui.press(KeyCode::Char('0')));
+    ui.settle();
+    ui.draw(WIDE, 12);
+    assert_eq!(gutter_of(&ui), GUTTER_MAX);
+}
+
+#[test]
+fn while_following_the_gutter_gives_way_before_time_starts_to_scroll() {
+    // At 10 ms a column, fifty columns of time fit beside the widest gutter.
+    // Each column the capture grows past that takes one from the gutter, and
+    // only once it is at its narrowest does time move.
+    let ui = Harness::<Timeline>::new(recording_to(400));
+    for last in (400..=800).step_by(10) {
+        ui.set(recording_to(last));
+        ui.draw(WIDE, 12);
+        let past = (last / 10 + 1).saturating_sub(50);
+        let given = past.min(u64::from(RAMP)) as u16;
+        assert_eq!(gutter_of(&ui), GUTTER_MAX - given, "at {last} ms");
+        assert_eq!(
+            ui.view(|v| v.resolved.map(|r| r.first())),
+            Some(ms(past.saturating_sub(u64::from(RAMP)) * 10)),
+            "at {last} ms"
+        );
+        assert_eq!(ui.view(|v| v.track.right()), WIDE);
+    }
+}
+
+#[test]
+fn a_timeline_too_narrow_for_its_gutter_draws_without_time() {
+    for width in [0, 1, GUTTER_MIN - 1, GUTTER_MIN, GUTTER_MAX - 1, GUTTER_MAX] {
+        for p in [0, 100] {
+            let (ui, _) = {
+                let ui = Harness::<Timeline>::new(apply(ramped(), [Action::SetViewport(along(p))]));
+                let buffer = ui.draw(width, 12);
+                (ui, buffer)
+            };
+            assert_eq!(ui.view(|v| v.resolved), None, "{width} wide, {p} along");
+        }
+    }
+    let ui = Harness::<Timeline>::new(ramped());
+    ui.draw(GUTTER_MAX + 1, 12);
+    assert_eq!(ui.view(|v| v.scale.map(|s| s.columns())), Some(1));
 }

@@ -37,9 +37,16 @@ pub fn draw(
     } else {
         lanes.len()
     };
+    // NOTE: a column is kept between a label and the track.
+    let room = track.x.saturating_sub(rows.x).saturating_sub(1);
     for (row, lane) in lanes.lanes().take(shown).enumerate() {
         let y = rows.y + row as u16;
-        buffer.set_string(rows.x, y, label(capture, lane.thread), Style::default());
+        buffer.set_string(
+            rows.x,
+            y,
+            label(capture, lane.thread, room),
+            Style::default(),
+        );
         for (column, bucket) in lane.buckets.iter().enumerate() {
             buffer[(track.x + column as u16, y)]
                 .set_symbol(glyph(bucket))

@@ -234,6 +234,7 @@ pub(crate) struct DrainBatch {
     events: Vec<(u32, u32, u32, Nanos)>,
     states: Vec<StateRecord>,
     names: Vec<String>,
+    thread_names: Vec<(ThreadId, String)>,
     events_dropped: u64,
     states_dropped: u64,
     pending: u64,
@@ -252,6 +253,7 @@ impl DrainBatch {
         self.events.clear();
         self.states.clear();
         self.names.clear();
+        self.thread_names.clear();
         self.events_dropped = 0;
         self.states_dropped = 0;
         self.pending = 0;
@@ -343,6 +345,8 @@ pub struct FridaBackend {
     /// Set once a call has timed out. The agent thread is then parked in that
     /// call for good, so nothing is sent to it again and it is never joined.
     wedged: Cell<bool>,
+    /// Thread names the agent has reported and the sink has not been given.
+    names: Vec<(ThreadId, String)>,
 }
 
 impl FridaBackend {
@@ -458,6 +462,7 @@ impl FridaBackend {
             started: false,
             polling_requested: true,
             wedged: Cell::new(false),
+            names: Vec::new(),
         })
     }
 
@@ -642,6 +647,7 @@ impl Backend for FridaBackend {
         if self.polling_requested {
             let micros = self.poll_interval.as_micros().min(u128::from(u32::MAX)) as u32;
             let reply = self.send_value(Command::StartPolling(micros))?;
+            thread_names(&reply, &mut self.names);
             let denied = reply.get("denied").and_then(Value::as_u64).unwrap_or(0);
             info!(
                 pid = self.pid,
@@ -666,6 +672,10 @@ impl Backend for FridaBackend {
         if self.polling_requested {
             self.send_value(Command::StopPolling)?;
         }
+        // NOTE: one last look at the threads, so that a name given since the
+        // last refresh is in the capture. The drain that follows hands it on.
+        let reply = self.send_value(Command::RefreshDeny)?;
+        thread_names(&reply, &mut self.names);
         self.started = false;
         info!(pid = self.pid, "recording stopped");
         Ok(())
@@ -715,11 +725,15 @@ impl Backend for FridaBackend {
             // NOTE: nothing below asks the target anything, so this is what
             // notices that it has gone.
             let refresh = rings.deny_refreshed.elapsed() >= DENY_REFRESH;
-            self.send(if refresh {
+            let reply = self.send(if refresh {
                 Command::RefreshDeny
             } else {
                 Command::Alive
             })?;
+            if let Reply::Value(value) = &reply {
+                thread_names(value, &mut self.names);
+            }
+            give_names(&mut self.names, sink);
             let rings = self.rings.as_mut().expect("checked above");
             if refresh {
                 rings.deny_refreshed = Instant::now();
@@ -744,6 +758,8 @@ impl Backend for FridaBackend {
             }
         };
 
+        self.names.append(&mut batch.thread_names);
+        give_names(&mut self.names, sink);
         let mut report = DrainReport {
             events: 0,
             dropped: batch.events_dropped + batch.states_dropped,
@@ -785,6 +801,7 @@ impl Backend for FridaBackend {
     /// A last read of the shared rings. A record the target never finished
     /// writing will not be finished now, so it counts as dropped.
     fn final_events(&mut self, sink: &mut dyn EventSink) -> DrainReport {
+        give_names(&mut self.names, sink);
         match &mut self.rings {
             Some(rings) => FridaBackend::read_shared(rings, sink, Uncommitted::Drop),
             None => DrainReport::default(),
@@ -1292,6 +1309,29 @@ fn parse_modules(value: &Value) -> Result<Vec<Module>> {
 /// record would multiply the cost of every drain by the number of records.
 /// Timestamps arrive as deltas from the agent's epoch, which is what keeps them
 /// inside a double's exact-integer range regardless of the machine's uptime.
+/// The thread names in an agent reply, `{"threadNames": {"<port>": "<name>"}}`,
+/// added to `into`. A reply without any adds nothing.
+fn thread_names(value: &Value, into: &mut Vec<(ThreadId, String)>) {
+    let Some(names) = value.get("threadNames").and_then(Value::as_object) else {
+        return;
+    };
+    for (thread, name) in names {
+        if let (Ok(thread), Some(name)) = (thread.parse::<u32>(), name.as_str()) {
+            into.push((ThreadId(thread), name.to_string()));
+        }
+    }
+}
+
+/// Hand the sink every name waiting for it.
+fn give_names(names: &mut Vec<(ThreadId, String)>, sink: &mut dyn EventSink) {
+    for (thread, name) in names.drain(..) {
+        sink.accept(RawEvent::ThreadName {
+            thread,
+            name: &name,
+        });
+    }
+}
+
 fn parse_drain(value: &Value, epoch: Nanos, batch: &mut DrainBatch) -> Result<()> {
     let protocol = |message: &str| AcquisitionError::Protocol {
         call: "drain".into(),
@@ -1304,6 +1344,7 @@ fn parse_drain(value: &Value, epoch: Nanos, batch: &mut DrainBatch) -> Result<()
             .map(|n| n.as_str().unwrap_or_default().to_string())
             .collect();
     }
+    thread_names(value, &mut batch.thread_names);
     batch.events_dropped = value
         .get("eventsDropped")
         .and_then(Value::as_u64)
@@ -1466,6 +1507,37 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn thread_names_are_read_from_any_reply_that_has_them() {
+        let mut names = Vec::new();
+        thread_names(
+            &json!({ "denied": 3, "threadNames": { "259": "main", "7171": "worker" } }),
+            &mut names,
+        );
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                (ThreadId(259), "main".to_string()),
+                (ThreadId(7171), "worker".to_string())
+            ]
+        );
+
+        // NOTE: `names` in a drain reply are the probes' labels, not threads'.
+        let mut batch = DrainBatch::default();
+        let value = json!({
+            "names": ["probe"], "quads": [], "states": [],
+            "threadNames": { "259": "main" },
+        });
+        parse_drain(&value, 0, &mut batch).unwrap();
+        assert_eq!(batch.thread_names, [(ThreadId(259), "main".to_string())]);
+
+        let mut none = Vec::new();
+        thread_names(&json!({ "denied": 0 }), &mut none);
+        thread_names(&json!({ "threadNames": { "not a port": "x" } }), &mut none);
+        assert!(none.is_empty());
     }
 
     #[test]

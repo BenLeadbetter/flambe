@@ -20,7 +20,7 @@ use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use rpds::VectorSync;
 
-use super::{MAX_LABEL, Placed, Props, label, split};
+use super::{Placed, Props, label};
 
 pub const TITLE: &str = "Flame chart (instrumented) · blank under a call = not instrumented";
 
@@ -38,9 +38,16 @@ pub fn color_of(func: FuncId) -> Color {
     Color::Indexed(PALETTE[index])
 }
 
-/// Draw the flame chart into `area`, its track on `scale`. Returns where its
+/// Draw the flame chart into `area`, its calls across `track`'s columns on
+/// `scale` and its labels in the gutter to the left of them. Returns where its
 /// bands went, top to bottom.
-pub fn draw(frame: &mut Frame, area: Rect, props: &Props, scale: Option<TimeScale>) -> Vec<Placed> {
+pub fn draw(
+    frame: &mut Frame,
+    area: Rect,
+    track: Rect,
+    props: &Props,
+    scale: Option<TimeScale>,
+) -> Vec<Placed> {
     let chart = match (&props.capture, scale) {
         (Some(capture), Some(scale)) if props.attached() && !capture.calls().is_empty() => {
             Some((capture, FlameChart::build(capture, &Window::all(), scale)))
@@ -60,7 +67,12 @@ pub fn draw(frame: &mut Frame, area: Rect, props: &Props, scale: Option<TimeScal
         height: area.height - 1,
         ..area
     };
-    bands(frame.buffer_mut(), rows, capture, &chart)
+    let track = Rect {
+        y: rows.y,
+        height: rows.height,
+        ..track
+    };
+    bands(frame.buffer_mut(), rows, track, capture, &chart)
 }
 
 /// What the slot says when there is no chart to draw.
@@ -96,8 +108,15 @@ fn empty(props: &Props) -> Vec<Line<'static>> {
 /// the next, and the last row says how many threads did not fit. A band cut
 /// short says in its gutter how many depths are hidden: `+k deeper` on its
 /// last row, or `+k` after its label when it has only the one.
-fn bands(buffer: &mut Buffer, area: Rect, capture: &Capture, chart: &FlameChart) -> Vec<Placed> {
-    let (gutter, track) = split(area);
+fn bands(
+    buffer: &mut Buffer,
+    area: Rect,
+    track: Rect,
+    capture: &Capture,
+    chart: &FlameChart,
+) -> Vec<Placed> {
+    // NOTE: a column is kept between a label and the track.
+    let width = track.x.saturating_sub(area.x).saturating_sub(1);
     let total = chart.len();
     let mut y = area.y;
     let mut placed = Vec::new();
@@ -109,7 +128,7 @@ fn bands(buffer: &mut Buffer, area: Rect, capture: &Capture, chart: &FlameChart)
         }
         if remaining == 1 && more {
             buffer.set_string(
-                gutter.x,
+                area.x,
                 y,
                 format!("+{} more threads", total - index),
                 Style::default().dim(),
@@ -126,14 +145,13 @@ fn bands(buffer: &mut Buffer, area: Rect, capture: &Capture, chart: &FlameChart)
             let last = d as u16 + 1 == shown;
             let cut = hidden > 0 && last;
             let text = match (d, cut) {
-                (0, false) => label(capture, band.thread),
+                (0, false) => label(capture, band.thread, width),
                 // NOTE: a band cut to a single row shares it with its label,
                 // so the note is short enough to leave a `tid N` whole.
                 (0, true) => {
                     let note = format!(" +{hidden}");
-                    let room = usize::from(MAX_LABEL).saturating_sub(note.len());
-                    let name: String = label(capture, band.thread).chars().take(room).collect();
-                    format!("{name}{note}")
+                    let left = width.saturating_sub(note.len() as u16);
+                    format!("{}{note}", label(capture, band.thread, left))
                 }
                 (_, true) => format!("+{hidden} deeper"),
                 (_, false) => String::new(),
@@ -143,7 +161,7 @@ fn bands(buffer: &mut Buffer, area: Rect, capture: &Capture, chart: &FlameChart)
             } else {
                 Style::default().dim()
             };
-            buffer.set_string(gutter.x, at, text, style);
+            buffer.set_string(area.x, at, text, style);
             spans(buffer, track, at, capture, &row.spans);
         }
         placed.push(Placed {

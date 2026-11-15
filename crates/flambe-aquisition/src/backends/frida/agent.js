@@ -54,6 +54,13 @@ const SEQ_OFFSET = 12;
 // Threads the poller must not report: its own, and Frida's. See denyList().
 const MAX_DENY = 64;
 
+// <mach/thread_info.h>: THREAD_EXTENDED_INFO, whose struct ends in the name a
+// thread gave itself with pthread_setname_np. 112 bytes, so 28 natural_t.
+const THREAD_EXTENDED_INFO = 5;
+const THREAD_EXTENDED_INFO_COUNT = 28;
+const PTH_NAME_OFFSET = 48;
+const MAX_THREAD_NAME = 64;
+
 const probes = new Map();     // name/address key -> {listener, index}
 const probeNames = [];        // index -> label, for the host's records
 
@@ -76,6 +83,11 @@ let denyCount = null;
 let pollerStop = null;
 let pollerRunning = null;
 let intervalUs = null;
+
+// Thread names as last reported to the host, so each is sent once and again
+// only if it changes. See threadNames().
+const reportedNames = new Map();  // Mach thread port -> name
+let unreportedNames = {};
 
 let t0 = null;
 let natives = {};
@@ -401,6 +413,9 @@ function refreshDenyList() {
 
   const visible = new Set(Process.enumerateThreads().map(function (t) { return t.id; }));
   const denied = all.filter(function (id) { return !visible.has(id); });
+  for (const id of all) {
+    if (visible.has(id)) noteName(id);
+  }
 
   // Release the send rights task_threads just handed us, and the array itself.
   for (const id of all) natives.mach_port_deallocate(task, id);
@@ -410,6 +425,43 @@ function refreshDenyList() {
   for (let i = 0; i < n; i++) denyList.add(i * 4).writeU32(denied[i]);
   denyCount.writeS32(n);
   return n;
+}
+
+/*
+ * Read one thread's name, and keep it for the host if it is new or changed.
+ *
+ * NOTE: thread_info reads the kernel's copy of the name from the port; it does
+ * not stop or touch the thread. This runs at the deny-list's rate, about once
+ * a second, not the poller's, so the C poller does no extra work.
+ */
+function noteName(thread) {
+  const info = Memory.alloc(THREAD_EXTENDED_INFO_COUNT * 4);
+  const count = Memory.alloc(4);
+  count.writeU32(THREAD_EXTENDED_INFO_COUNT);
+  if (natives.thread_info(thread, THREAD_EXTENDED_INFO, info, count) !== 0) return;
+  const at = info.add(PTH_NAME_OFFSET);
+  let length = 0;
+  while (length < MAX_THREAD_NAME && at.add(length).readU8() !== 0) length++;
+  if (length === 0) return;
+  let name;
+  try {
+    name = at.readUtf8String(length);
+  } catch (e) {
+    return;  // not UTF-8: a name we cannot show is no name
+  }
+  if (name === null || reportedNames.get(thread) === name) return;
+  reportedNames.set(thread, name);
+  unreportedNames[thread] = name;
+}
+
+/*
+ * The names noted since the last call, as {thread: name}, for a reply to the
+ * host.
+ */
+function threadNames() {
+  const names = unreportedNames;
+  unreportedNames = {};
+  return names;
 }
 
 /*
@@ -596,6 +648,7 @@ function setup(layout) {
   natives = {
     mach_task_self: new NativeFunction(symbols.mach_task_self, 'uint', []),
     task_threads: new NativeFunction(symbols.task_threads, 'int', ['uint', 'pointer', 'pointer']),
+    thread_info: new NativeFunction(symbols.thread_info, 'int', ['uint', 'int', 'pointer', 'pointer']),
     mach_port_deallocate: new NativeFunction(symbols.mach_port_deallocate, 'int', ['uint', 'uint']),
     vm_deallocate: new NativeFunction(symbols.vm_deallocate, 'int', ['uint', 'pointer', 'ulong']),
     clock: new NativeFunction(symbols.clock_gettime_nsec_np, 'uint64', ['int']),
@@ -755,7 +808,8 @@ rpc.exports = {
     intervalUs.writeS32(Math.max(50, intervalMicros | 0));
     refreshDenyList();
     new NativeFunction(cm.flambe_start_poller, 'void', [])();
-    return { ok: true, intervalUs: intervalUs.readS32(), denied: denyCount.readS32() };
+    return { ok: true, intervalUs: intervalUs.readS32(), denied: denyCount.readS32(),
+             threadNames: threadNames() };
   },
 
   stopPolling: function () {
@@ -776,7 +830,8 @@ rpc.exports = {
    * now and then instead.
    */
   refreshDeny: function () {
-    return { denied: refreshDenyList() };
+    const denied = refreshDenyList();
+    return { denied: denied, threadNames: threadNames() };
   },
 
   /*
@@ -798,6 +853,7 @@ rpc.exports = {
       states: states.flat,
       statesDropped: states.dropped,
       statesPending: states.pending,
+      threadNames: threadNames(),
     };
   },
 

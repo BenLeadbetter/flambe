@@ -8,7 +8,74 @@ M3 is built in slices, newest first below:
 4. the flame chart of instrumented calls;
 5. time zoom and scroll: 5a a call index and a chart built at the view's size, 5b-1 key
    focus and one selected call, 5b-2 the viewport, zoom, scroll and follow mode, 5b-3
-   getting to a call from the view.
+   getting to a call from the view;
+6. thread names, a gutter that gives way, and the inspector.
+
+# Slice 6 — thread names, a gutter that gives way, and the inspector
+
+Status: **done** (2026-11-15).
+
+## Why
+
+Lanes and bands were labelled `tid 5379`, although most threads name themselves
+(`pthread_setname_np`, Rust's `thread::Builder::name`). A name needs room, and room in
+the gutter costs columns of time on every row. So the gutter is wide at the start of the
+capture and gives way as the view scrolls along. The inspector, above the symbol
+browser, has room for the whole of a name and says what the selected call is.
+
+## What exists (6)
+
+| Piece                                  | What it does                                                                                                       | Tested by                                            |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------- |
+| agent `noteName`, `threadNames`        | reads each thread's name at the deny-list's refresh, about once a second, and reports new or changed ones          | `tests/acquisition.rs`, live, both transports        |
+| `RawEvent::ThreadName`                 | a name, as a control event; the Frida backend hands them on at the next drain, and refreshes once more on `stop`   | `backends/frida` unit test, `tests/session_model.rs` |
+| `Recorder::name_thread`                | names a thread seen or not yet seen, without stretching the capture                                                | `capture.rs` unit tests                              |
+| `Session`                              | keeps every name the session heard and gives them to each new capture                                              | `tests/session_model.rs`                             |
+| `Capture`'s summary                    | `thread_names` by id, for remote control                                                                           | its doctest, `crates/flambe/tests/remote.rs`         |
+| `flambe_app::viewport::Resolved::lead` | the columns drawn before `start`, where the gutter gave way; `led`, `first`; `zoom` and `reveal` count the lead    | its doctests                                         |
+| `flambe-tui::timeline`                 | a gutter from `GUTTER_MAX` (29) to `GUTTER_MIN` (11) over `RAMP` (18) columns; labels `N name` or `tid N`, cut `…` | `tests/timeline.rs`, pure and mounted                |
+| `flambe-tui::inspector`                | the selected call (function, start – end, length) and its thread (name, `tid N`)                                   | `tests/inspector.rs`, `tests/shell.rs`               |
+| `flambe-tui::timeline::axis`           | the info line is the column's length and the legend; the call moved to the inspector                               | `tests/timeline.rs`                                  |
+
+- **The name is the kernel's.** `thread_info(THREAD_EXTENDED_INFO)` on the thread's
+  Mach port gives `pth_name`, with no suspend and nothing run on the thread. No
+  permission beyond the attach is needed: the agent already holds the ports from
+  `task_threads`. It is read in JavaScript at the deny-list's rate, not in the C poller,
+  so the 1 kHz poll does no more work.
+- **Names are control, not events.** They travel in RPC replies (`refreshDeny`,
+  `startPolling`, `drain`'s `threadNames`), never the rings. Each is sent once, so the
+  session keeps them for later captures.
+- **The gutter gives way by the scroll position alone.** `Viewport::At`'s `start` is
+  placed on the track as it is with the gutter at its widest. Scrolled `p` columns along,
+  the gutter gives up `min(p, RAMP)` columns, which show the time before `start` (the
+  lead). So every scroll step moves everything one column, the track's right edge never
+  moves, a column is as long at every gutter width, and `Fit`, `Follow`, `scroll` and
+  their clamps are unchanged. While following, the gutter gives up a column for each
+  column the capture grows past the widest view, and time scrolls only once it is at its
+  narrowest. The model gained no field.
+- **Zoom keeps its anchor's screen column**, in the lead too: `zoom` counts the column
+  as negative there. `fit` and `reveal` place a call on the widest gutter's track, so the
+  result does not depend on how far the gutter had given way.
+- **The inspector takes the golden section** of the right-hand column, `INSPECTOR`
+  (382/1000), on top. It takes no keys and is never focused.
+- **A timeline no wider than `GUTTER_MAX`** draws no time, as one no wider than the old
+  17-column gutter did.
+
+## The live run (6)
+
+On 2026-11-15, debug build. `crates/flambe/tests/remote.rs` against `demo-target
+--sleeper`: the lanes read `259 main`, `2819 worker` and `7683 sleeper`, and the
+model's `thread_names` held them. `tests/acquisition.rs` saw the C target's
+`flambe-worker` by shared memory and by RPC.
+
+## Not done, on purpose (6)
+
+- Configurable gutter widths and inspector ratio (open question 21). They are named
+  constants with a `TODO:`.
+- A ramp shallower than a column a column. It would need state to say which steps
+  narrow the gutter, for no clear gain.
+- **Not checked live:** the gutter giving way in a real terminal. `tests/timeline.rs`
+  checks it column by column.
 
 # Slice 5b-3 — getting to a call from the view
 
@@ -915,8 +982,7 @@ samples and got 6.
   (`docs/m1-acquisition.md`). Thread lanes will be coloured by the sampled `RunState`
   instead.
 - **Other subcommands.** `record`, `inspect`, `export` and `instrument` come later.
-- **Process and thread names** are still `pid`/`tid` numbers. Acquisition does not record
-  them; see `.ben/m2-bugs.md`, B3.
+- **Process names** are still `pid` numbers. Thread names arrived in slice 6.
 - **Exit when the terminal is gone.** If stdin closes, the binary exits without detaching.
   The session is then torn down by process exit, not by `Detach`.
 - **Exit when a detach hangs.** If the actor hangs in a detach, `q` cannot get out. One

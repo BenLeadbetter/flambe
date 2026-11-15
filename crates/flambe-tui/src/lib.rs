@@ -9,12 +9,13 @@
 //! crate's README.
 //!
 //! The [`Shell`] lays out the [`timeline`] (thread lanes over the flame graph
-//! over the time axis), with the symbol [`browser`] down the right and a
-//! footer of the [`notice`]
+//! over the time axis), with the [`inspector`] over the symbol [`browser`]
+//! down the right and a footer of the [`notice`]
 //! line, the [`status`] line and the [`keybar`], and routes keys to them.
 
 pub mod browser;
 pub mod component;
+pub mod inspector;
 pub mod keybar;
 pub mod notice;
 pub mod shell;

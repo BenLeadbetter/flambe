@@ -74,6 +74,9 @@ pub struct Session {
     trampoline: Option<FuncId>,
     stats: IngestStats,
     recording: bool,
+    /// Every thread name the backend has reported this session. The backend
+    /// reports a name once, so each new capture is given them all.
+    thread_names: HashMap<ThreadId, String>,
 }
 
 impl Session {
@@ -117,6 +120,7 @@ impl Session {
             trampoline: None,
             stats: IngestStats::default(),
             recording: false,
+            thread_names: HashMap::new(),
         })
     }
 
@@ -278,6 +282,9 @@ impl Session {
             instrumented: VectorSync::new_sync(),
         };
         self.recorder = Recorder::new(meta);
+        for (&thread, name) in &self.thread_names {
+            self.recorder.name_thread(thread, name);
+        }
         // The interning tables start empty with the recorder, so the caches that
         // point into them have to go too.
         self.frames.clear();
@@ -334,6 +341,7 @@ impl Session {
             unmapped: &mut self.unmapped,
             trampoline: &mut self.trampoline,
             stats: &mut self.stats,
+            thread_names: &mut self.thread_names,
             previous_frame_instrumented: false,
         };
         let report = read(self.backend.as_mut(), &mut ingest)?;
@@ -485,6 +493,7 @@ impl Session {
             unmapped: &mut self.unmapped,
             trampoline: &mut self.trampoline,
             stats: &mut self.stats,
+            thread_names: &mut self.thread_names,
             previous_frame_instrumented: false,
         };
         ingest.function_for(address)
@@ -506,6 +515,7 @@ struct Ingest<'a> {
     unmapped: &'a mut Option<FuncId>,
     trampoline: &'a mut Option<FuncId>,
     stats: &'a mut IngestStats,
+    thread_names: &'a mut HashMap<ThreadId, String>,
     /// Whether the previous (leaf-ward) frame of the stack being ingested was
     /// inside an instrumented function, or was itself a probe trampoline. See
     /// [`Ingest::frame_for`].
@@ -711,6 +721,10 @@ impl EventSink for Ingest<'_> {
                     cpu: None,
                     kind: EventKind::ThreadSwitch { state },
                 });
+            }
+            RawEvent::ThreadName { thread, name } => {
+                self.recorder.name_thread(thread, name);
+                self.thread_names.insert(thread, name.to_string());
             }
         }
     }

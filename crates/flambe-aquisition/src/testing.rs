@@ -63,6 +63,11 @@ pub enum Scripted {
         timestamp: u64,
         state: RunState,
     },
+    /// The name a thread has given itself.
+    ThreadName {
+        thread: u32,
+        name: String,
+    },
     /// The target exits here. The drain that reaches this delivers what came
     /// before it and then fails, as does every call after, with
     /// [`AcquisitionError::TargetExited`].
@@ -109,6 +114,12 @@ impl FakeBackend {
 }
 
 impl FakeBackend {
+    /// The script, to add to after the backend has gone into a session: the
+    /// next drain delivers whatever is in it.
+    pub fn script(&self) -> Arc<Mutex<Vec<Scripted>>> {
+        Arc::clone(&self.script)
+    }
+
     fn alive(&self) -> Result<()> {
         if self.exited {
             return Err(AcquisitionError::TargetExited { pid: PID });
@@ -228,6 +239,10 @@ impl Backend for FakeBackend {
                     thread: ThreadId(*thread),
                     timestamp: *timestamp,
                     state: *state,
+                }),
+                Scripted::ThreadName { thread, name } => sink.accept(RawEvent::ThreadName {
+                    thread: ThreadId(*thread),
+                    name,
                 }),
                 Scripted::TargetExits => {
                     self.exited = true;

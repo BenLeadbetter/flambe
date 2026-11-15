@@ -1,12 +1,13 @@
 //! The time axis, under the flame graph: a row that spans the selected
-//! call's columns, then what it is and when (or how much time a column is),
-//! and the lanes' legend. Its bottom border closes the timeline against the
-//! footer, and is the timeline's scrollbar.
+//! call's columns, then how much time a column is and the lanes' legend. What
+//! the selected call is and when it ran is the inspector's to say. Its bottom
+//! border closes the timeline against the footer, and is the timeline's
+//! scrollbar.
 
 use std::time::Duration;
 
 use flambe_app::viewport::Resolved;
-use flambe_aquisition::{Nanos, RunState, TimeScale};
+use flambe_aquisition::{RunState, TimeScale};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -15,7 +16,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
 use super::lanes::state_color;
-use super::{Props, columns_of, label};
+use super::{Props, columns_of};
 
 /// Rows the axis takes: the ruler, the info line and the bottom border.
 pub const HEIGHT: u16 = 3;
@@ -33,7 +34,7 @@ pub fn draw(
     let block = Block::default().borders(Borders::BOTTOM);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let (Some(scale), Some(resolved), Some((origin, _))) = (scale, resolved, props.span()) else {
+    let (Some(scale), Some(resolved)) = (scale, resolved) else {
         return;
     };
     let [row, info] = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(inner);
@@ -47,10 +48,7 @@ pub fn draw(
         props,
         scale,
     );
-    frame.render_widget(
-        Paragraph::new(info_line(props, origin, resolved.per_column)),
-        info,
-    );
+    frame.render_widget(Paragraph::new(info_line(props, resolved.per_column)), info);
 }
 
 /// `<---->` under the selected call's columns, or `|` when it fits in one.
@@ -75,39 +73,14 @@ fn ruler(buffer: &mut Buffer, area: Rect, props: &Props, scale: TimeScale) {
     }
 }
 
-/// The selected call: its function, its thread, and when it ran in seconds
-/// from `origin`, the start of the capture. Or, with none, how much time a
-/// column is, and `[follow]` while the view follows the newest time. Then the
-/// lanes' legend.
-pub fn info_line(props: &Props, origin: Nanos, per_column: Duration) -> Line<'static> {
-    // NOTE: calls are often microseconds long, so their times are said to the
-    // microsecond and their length in whatever unit keeps it readable.
-    let precise = |t: Nanos| format!("{:.6}s", t.saturating_sub(origin) as f64 / 1e9);
-    let place = match props.selected_call() {
-        Some((capture, slot)) => {
-            // NOTE: a half-seen call's open end is the clock's extreme; it is
-            // said as the capture's edge, which is as far as it was seen.
-            let (first, last) = capture.span().unwrap_or((origin, origin));
-            let (start, end) = (slot.start.max(first), slot.end.min(last));
-            let thread = props
-                .selected
-                .map_or_else(String::new, |call| label(capture, call.thread));
-            format!(
-                "{} on {thread}: {}{} – {}{} ({})",
-                capture.function_name(slot.func),
-                if slot.open.left { "≤" } else { "" },
-                precise(start),
-                if slot.open.right { "≥" } else { "" },
-                precise(end),
-                duration(end.saturating_sub(start)),
-            )
-        }
-        None => format!(
-            "one column is {}{}",
-            duration(per_column.as_nanos() as u64),
-            if props.following() { "  [follow]" } else { "" }
-        ),
-    };
+/// How much time a column is, and `[follow]` while the view follows the
+/// newest time. Then the lanes' legend.
+pub fn info_line(props: &Props, per_column: Duration) -> Line<'static> {
+    let place = format!(
+        "one column is {}{}",
+        duration(per_column.as_nanos() as u64),
+        if props.following() { "  [follow]" } else { "" }
+    );
     // NOTE: a long description pushes the legend along rather than running
     // into it.
     let mut spans = vec![Span::raw(format!("{place:<42}  "))];

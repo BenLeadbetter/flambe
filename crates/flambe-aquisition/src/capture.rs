@@ -172,6 +172,7 @@ impl Eq for Capture {}
 /// assert_eq!(json["id"], id.0);
 /// assert_eq!(json["counts"]["samples"], 50_000);
 /// assert_eq!(json["threads"], 1);
+/// assert_eq!(json["thread_names"], serde_json::json!({}), "it named itself nothing");
 /// assert_eq!(json["frozen"], false);
 /// assert!(json.to_string().len() < 1024, "{json}");
 /// # Ok::<_, Box<dyn std::error::Error>>(())
@@ -188,6 +189,8 @@ impl serde::Serialize for Capture {
             duration_ns: DurationNanos,
             span: Option<(Nanos, Nanos)>,
             threads: usize,
+            /// The user's threads that have names, by id.
+            thread_names: BTreeMap<u32, &'a str>,
             counts: EventCounts,
             dropped: u64,
         }
@@ -201,6 +204,11 @@ impl serde::Serialize for Capture {
             span: self.span,
             // NOTE: the user's threads, as the header counts them.
             threads: self.threads().filter(|t| !t.is_agent).count(),
+            thread_names: self
+                .threads()
+                .filter(|t| !t.is_agent)
+                .filter_map(|t| Some((t.id.0, self.string(t.name?)?)))
+                .collect(),
             counts: self.counts,
             dropped: self.dropped,
         }
@@ -328,6 +336,8 @@ pub struct Recorder {
     dropped: u64,
     matcher: CallMatcher,
     states: StateFiler,
+    /// Names given to threads no event has come from yet, for when one does.
+    unseen_names: BTreeMap<ThreadId, Symbol>,
 }
 
 impl Recorder {
@@ -343,6 +353,7 @@ impl Recorder {
             dropped: 0,
             matcher: CallMatcher::default(),
             states: StateFiler::default(),
+            unseen_names: BTreeMap::new(),
         }
     }
 
@@ -395,6 +406,7 @@ impl Recorder {
             existing.is_agent |= is_agent;
             return;
         }
+        let name = name.or_else(|| self.unseen_names.remove(&id));
         self.threads.insert_mut(
             id,
             ThreadInfo {
@@ -405,6 +417,21 @@ impl Recorder {
                 last_seen: at,
             },
         );
+    }
+
+    /// Name a thread, whether or not anything has been seen of it yet.
+    ///
+    /// Unlike [`see_thread`](Recorder::see_thread), it says nothing about when
+    /// the thread was seen, so naming one cannot stretch the capture. A thread
+    /// named before its first event takes the name when that event arrives.
+    pub fn name_thread(&mut self, id: ThreadId, name: &str) {
+        let name = self.tables_mut().strings.intern(name);
+        match self.threads.get_mut(&id) {
+            Some(existing) => existing.name = Some(name),
+            None => {
+                self.unseen_names.insert(id, name);
+            }
+        }
     }
 
     fn observe_thread(&mut self, id: ThreadId, at: Nanos) {
@@ -421,11 +448,12 @@ impl Recorder {
             existing.last_seen = existing.last_seen.max(at);
             return;
         }
+        let name = self.unseen_names.remove(&id);
         self.threads.insert_mut(
             id,
             ThreadInfo {
                 id,
-                name: None,
+                name,
                 is_agent: false,
                 first_seen: at,
                 last_seen: at,
@@ -688,6 +716,33 @@ mod tests {
         assert_eq!(main.first_seen, 2_000);
         assert_eq!(main.last_seen, 3_000);
         assert!(!main.is_agent);
+    }
+
+    #[test]
+    fn a_thread_can_be_named_before_or_after_it_is_seen() {
+        let (mut r, f) = recorder_with_fn("B");
+        r.name_thread(ThreadId(7171), "worker");
+        r.push(event(2_000, 259, EventKind::FunctionEnter(f)));
+        r.push(event(3_000, 259, EventKind::FunctionExit(f)));
+        r.name_thread(ThreadId(259), "main");
+        r.push(event(2_500, 7171, EventKind::FunctionEnter(f)));
+        let c = r.snapshot();
+
+        let name = |id| {
+            c.thread(ThreadId(id))
+                .and_then(|t| t.name)
+                .and_then(|s| c.string(s))
+        };
+        assert_eq!(name(259), Some("main"));
+        assert_eq!(name(7171), Some("worker"));
+        assert_eq!(c.span(), Some((2_000, 3_000)), "naming stretches nothing");
+    }
+
+    #[test]
+    fn naming_an_unseen_thread_does_not_add_it() {
+        let (mut r, _) = recorder_with_fn("B");
+        r.name_thread(ThreadId(7171), "worker");
+        assert_eq!(r.snapshot().threads().count(), 0);
     }
 
     #[test]

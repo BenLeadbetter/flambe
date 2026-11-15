@@ -35,9 +35,15 @@
 //! cost little, and are the overlay. So selecting a call, or a change
 //! elsewhere on screen, rebuilds nothing.
 //!
-//! Every row keeps a fixed [`GUTTER`] of labels on the left and lays time
-//! across the rest, the [track](split). The gutter is a fixed width, not the
-//! width of the longest label, so a thread with a long name appearing
+//! Every row keeps a gutter of labels on the left and lays time across the
+//! rest, the [track](split). At the start of the capture the gutter is
+//! [`GUTTER_MAX`] wide, room for a thread's id and most of its name. As the
+//! view scrolls along it gives way, a column for each column scrolled, down to
+//! [`GUTTER_MIN`] after [`RAMP`] columns, and widens again on the way back (see
+//! [`flambe_app::viewport`]). So each scroll step moves everything one column
+//! left, whether it narrows the gutter or moves time, and the track's right
+//! edge never moves. The gutter's width depends on where the view is and
+//! nothing else, never on the labels, so a thread with a long name appearing
 //! mid-recording cannot move the time axis.
 
 pub mod axis;
@@ -59,11 +65,19 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 
 use crate::component::Component;
 
-/// Labels are cut to this many characters.
-pub const MAX_LABEL: u16 = 16;
+/// The gutter at its widest, at the start of the capture: a label of a
+/// thread's id and up to about twenty characters of its name, and a space.
+// TODO: a setting, once Flambé has a configuration (PLAN.md, open question 21).
+pub const GUTTER_MAX: u16 = 29;
 
-/// Columns of label to the left of the track: a label and a space.
-pub const GUTTER: u16 = MAX_LABEL + 1;
+/// The gutter at its narrowest, scrolled along: the id and the first few
+/// characters of the name, and a space.
+// TODO: a setting, as `GUTTER_MAX`.
+pub const GUTTER_MIN: u16 = 11;
+
+/// How many columns of scrolling take the gutter from its widest to its
+/// narrowest: one for each column it gives up.
+pub const RAMP: u16 = GUTTER_MAX - GUTTER_MIN;
 
 pub struct Timeline;
 
@@ -275,7 +289,7 @@ impl Component for Timeline {
             (Some(resolved), Some((origin, _))) => {
                 let nanos = |d: Duration| origin + d.as_nanos() as Nanos;
                 let shown = (
-                    nanos(resolved.start),
+                    nanos(resolved.first()),
                     nanos(resolved.end()).saturating_sub(1),
                 );
                 let in_view = props
@@ -318,13 +332,15 @@ impl Component for Timeline {
             Constraint::Length(axis::HEIGHT),
         ])
         .areas(area);
-        let (_, track) = split(area);
         // NOTE: one scale for the lanes and the flame chart, so they agree
-        // column for column.
+        // column for column. It is placed on the track as it is with the
+        // gutter at its widest; the lead is what the gutter has given way.
+        let columns = area.width.saturating_sub(GUTTER_MAX);
         let resolved = props
             .length()
-            .filter(|_| props.phase != Phase::Detached)
-            .map(|length| props.viewport.resolve(length, track.width));
+            .filter(|_| props.phase != Phase::Detached && columns > 0)
+            .map(|length| props.viewport.resolve(length, columns).led(RAMP));
+        let (_, track) = split(area, gutter(resolved));
         let scale = resolved
             .zip(props.span())
             .and_then(|(resolved, (origin, _))| resolved.scale(origin));
@@ -347,7 +363,7 @@ impl Component for Timeline {
                 None
             }
         };
-        let bands = flame::draw(frame, flame_area, props, scale);
+        let bands = flame::draw(frame, flame_area, track, props, scale);
 
         let scale = drawn.and(scale);
         *view = View {
@@ -445,7 +461,7 @@ fn scrollbar(buffer: &mut Buffer, area: Rect, track: Rect, resolved: Resolved, l
         return;
     };
     let (start, end) = (
-        resolved.start.as_nanos() as u64,
+        resolved.first().as_nanos() as u64,
         resolved.end().as_nanos() as u64,
     );
     if start > length {
@@ -474,7 +490,7 @@ fn title(props: &Props, resolved: Option<Resolved>) -> String {
         (Some(r), Some(length)) => {
             format!(
                 " · {}–{} of {}",
-                at(r.start),
+                at(r.first()),
                 at(r.end().min(length)),
                 at(length)
             )
@@ -505,22 +521,54 @@ fn empty_lanes(props: &Props) -> String {
     }
 }
 
-/// A thread's label in the gutter: its name if the capture has one, otherwise
-/// its id, cut to [`MAX_LABEL`].
-pub fn label(capture: &Capture, id: ThreadId) -> String {
-    let name = capture
+/// A thread's label in the gutter, in at most `room` characters: its id and
+/// its name if the capture has one, otherwise `tid` and its id. A label too
+/// long for the room loses characters from its end, and ends in `…`.
+///
+/// ```
+/// use flambe_aquisition::{CaptureMeta, ProbeCost, Recorder, ThreadId};
+/// use flambe_tui::timeline::label;
+///
+/// # let mut recorder = Recorder::new(CaptureMeta {
+/// #     pid: 1, backend: std::sync::Arc::from("test"), started_at: 0, frozen_at: None,
+/// #     wall_clock_unix_nanos: None, probe_cost: ProbeCost::UNKNOWN,
+/// #     instrumented: rpds::VectorSync::new_sync(),
+/// # });
+/// recorder.see_thread(ThreadId(5379), 0, Some("tokio-runtime-worker"), false);
+/// recorder.see_thread(ThreadId(7171), 0, None, false);
+/// let capture = recorder.snapshot();
+///
+/// assert_eq!(label(&capture, ThreadId(5379), 28), "5379 tokio-runtime-worker");
+/// assert_eq!(label(&capture, ThreadId(5379), 10), "5379 toki…");
+/// assert_eq!(label(&capture, ThreadId(7171), 10), "tid 7171");
+/// ```
+pub fn label(capture: &Capture, id: ThreadId, room: u16) -> String {
+    let text = capture
         .thread(id)
         .and_then(|t| t.name)
         .and_then(|sym| capture.string(sym))
-        .map_or_else(|| format!("tid {id}"), str::to_string);
-    name.chars().take(usize::from(MAX_LABEL)).collect()
+        .map_or_else(|| format!("tid {id}"), |name| format!("{id} {name}"));
+    let room = usize::from(room);
+    if text.chars().count() <= room {
+        return text;
+    }
+    let mut cut: String = text.chars().take(room.saturating_sub(1)).collect();
+    if room > 0 {
+        cut.push('…');
+    }
+    cut
 }
 
-/// Split an area into its gutter and its track.
+/// The gutter's width for a view: [`GUTTER_MAX`], less what it has given way.
+pub fn gutter(resolved: Option<Resolved>) -> u16 {
+    GUTTER_MAX - resolved.map_or(0, |r| r.lead.min(RAMP))
+}
+
+/// Split an area into a gutter `gutter` wide and the track.
 ///
 /// The track is empty when the area is no wider than the gutter.
-pub fn split(area: Rect) -> (Rect, Rect) {
-    let gutter = GUTTER.min(area.width);
+pub fn split(area: Rect, gutter: u16) -> (Rect, Rect) {
+    let gutter = gutter.min(area.width);
     (
         Rect {
             width: gutter,

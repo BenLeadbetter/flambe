@@ -13,17 +13,20 @@ use uniflow::{Context, Deps, Reader};
 
 use crate::browser::{self, SymbolBrowser};
 use crate::component::{Mounted, render_model};
+use crate::inspector::Inspector;
 use crate::keybar::KeyBar;
 use crate::notice::NoticeLine;
 use crate::status::StatusLine;
 use crate::timeline::Timeline;
 
-/// The timeline, the symbol browser down the right, then a footer: the notice line, the status line and the key bar.
+/// The timeline, the inspector over the symbol browser down the right, then a
+/// footer: the notice line, the status line and the key bar.
 ///
 /// Its whole contract is a reader of the model and a context to dispatch into;
 /// each component zooms the one and maps the other.
 pub struct Shell<D: Deps = ()> {
     timeline: Mounted<Timeline, D>,
+    inspector: Mounted<Inspector, D>,
     browser: Mounted<SymbolBrowser, D>,
     notice: Mounted<NoticeLine, D>,
     status: Mounted<StatusLine, D>,
@@ -34,6 +37,7 @@ impl<D: Deps> Shell<D> {
     pub fn new(model: Reader<Model>, context: Context<Action, D>) -> Self {
         Shell {
             timeline: Mounted::new(&model, &context),
+            inspector: Mounted::new(&model, &context),
             browser: Mounted::new(&model, &context),
             notice: Mounted::new(&model, &context),
             status: Mounted::new(&model, &context),
@@ -57,6 +61,7 @@ impl<D: Deps> Shell<D> {
     pub fn draw(&self, frame: &mut Frame) {
         let areas = areas(frame.area());
         self.timeline.draw(frame, areas.timeline);
+        self.inspector.draw(frame, areas.inspector);
         self.browser.draw(frame, areas.browser);
         self.notice.draw(frame, areas.notice);
         self.status.draw(frame, areas.status);
@@ -72,14 +77,20 @@ impl<D: Deps> Shell<D> {
 
 struct Areas {
     timeline: Rect,
+    inspector: Rect,
     browser: Rect,
     notice: Rect,
     status: Rect,
     keys: Rect,
 }
 
-/// The timeline beside the symbol browser, then a footer of the notice line,
-/// the status line and the key bar.
+/// How much of the right-hand column the inspector takes, over the browser:
+/// the golden section, the smaller part on top.
+// TODO: a setting, once Flambé has a configuration (PLAN.md, open question 21).
+pub const INSPECTOR: (u32, u32) = (382, 1_000);
+
+/// The timeline beside the inspector over the symbol browser, then a footer
+/// of the notice line, the status line and the key bar.
 fn areas(area: Rect) -> Areas {
     let [body, notice, status, keys] = Layout::vertical([
         Constraint::Min(1),
@@ -88,10 +99,17 @@ fn areas(area: Rect) -> Areas {
         Constraint::Length(1),
     ])
     .areas(area);
-    let [timeline, browser] =
+    let [timeline, side] =
         Layout::horizontal([Constraint::Fill(1), Constraint::Percentage(35)]).areas(body);
+    // NOTE: computed rather than a `Ratio` beside a `Fill`, which the layout
+    // solver does not hold to exactly.
+    let (part, whole) = INSPECTOR;
+    let inspector_height = (u32::from(side.height) * part / whole) as u16;
+    let [inspector, browser] =
+        Layout::vertical([Constraint::Length(inspector_height), Constraint::Fill(1)]).areas(side);
     Areas {
         timeline,
+        inspector,
         browser,
         notice,
         status,
@@ -103,6 +121,7 @@ fn areas(area: Rect) -> Areas {
 pub fn draw(frame: &mut Frame, model: &Model) {
     let areas = areas(frame.area());
     render_model::<Timeline>(model, frame, areas.timeline);
+    render_model::<Inspector>(model, frame, areas.inspector);
     render_model::<SymbolBrowser>(model, frame, areas.browser);
     render_model::<NoticeLine>(model, frame, areas.notice);
     render_model::<StatusLine>(model, frame, areas.status);

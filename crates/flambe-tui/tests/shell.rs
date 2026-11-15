@@ -66,6 +66,19 @@ fn the_timeline_runs_beside_the_browser_and_both_close_on_one_row() {
 }
 
 #[test]
+fn the_inspector_sits_over_the_browser_at_the_golden_section() {
+    // 17 rows over the footer: the inspector takes 38.2% of them, 6, and the
+    // browser the other 11.
+    let text = flambe_tui::screen_text(&recording(), 100, 20);
+    let lines: Vec<&str> = text.lines().collect();
+    let right = |y: usize| lines[y].chars().skip(65).collect::<String>();
+    assert!(right(0).starts_with("┌ Inspector "), "{text}");
+    assert!(right(1).contains("No call selected."), "{text}");
+    assert!(right(5).starts_with('└'), "{text}");
+    assert!(right(6).starts_with('┌'), "the browser below it:\n{text}");
+}
+
+#[test]
 fn remote_controls_screen_is_the_shells_drawing() {
     let model = recording();
     let text = flambe_tui::screen_text(&model, 100, 10);

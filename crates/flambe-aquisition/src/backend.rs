@@ -147,6 +147,9 @@ pub enum RawEvent<'a> {
         timestamp: Nanos,
         state: RunState,
     },
+    /// The name a thread has given itself, reported when it is first seen and
+    /// whenever it changes. Rare: a control event, not per-sample data.
+    ThreadName { thread: ThreadId, name: &'a str },
 }
 
 /// Where drained events go. Implemented by the recorder side; the backend only

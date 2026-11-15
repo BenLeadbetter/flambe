@@ -73,8 +73,8 @@ echo '{"op":"screen","width":120,"height":40}'         | socat - UNIX-CONNECT:/t
 `Model` derives `Serialize`. A new key binding is a new `Intent` variant, and a new
 model field shows up in `state`. Neither change touches `flambe-ipc`. The one written
 choice is `Capture`'s `Serialize`. It sends a summary (id, generation, frozen, duration,
-span, thread count, event counts, dropped) and never the events. Its doctest holds a
-50,000-sample capture under 1 KB.
+span, thread count, the threads' names by id, event counts, dropped) and never the
+events. Its doctest holds a 50,000-sample capture under 1 KB.
 
 **This is not a stable API.** The format changes whenever the model changes. It is meant
 for tests and agents that work from this repository.

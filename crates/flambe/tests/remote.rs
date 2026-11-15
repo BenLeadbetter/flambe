@@ -113,7 +113,7 @@ async fn serve_records_and_freezes_a_live_process_by_remote_control() {
     let screen = client.screen(120, 30).await.unwrap();
     assert!(screen.text.contains("Recording: OFF"), "{}", screen.text);
     assert!(
-        screen.text.contains("tid "),
+        screen.text.lines().any(is_lane),
         "no thread lanes:\n{}",
         screen.text
     );
@@ -201,10 +201,22 @@ async fn the_lanes_show_a_sleeping_thread() {
     assert_eq!(model["capture"]["threads"], 3, "{model}");
 
     let screen = client.screen(120, 30).await.unwrap();
+    // NOTE: the demo target names its threads, and the capture says so.
+    let names = &model["capture"]["thread_names"];
+    let named: Vec<&str> = names
+        .as_object()
+        .map(|n| n.values().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    assert!(
+        named.contains(&"worker") && named.contains(&"sleeper"),
+        "{model}"
+    );
+
     let lanes: Vec<&str> = screen
         .text
         .lines()
-        .filter(|l| l.starts_with("tid "))
+        .take_while(|l| !l.starts_with("Flame chart"))
+        .filter(|&l| is_lane(l))
         .collect();
     assert_eq!(lanes.len(), 3, "{}", screen.text);
     // NOTE: a share, not an exact count: a column straddling a transition is
@@ -303,13 +315,7 @@ async fn a_function_chosen_in_the_browser_is_traced_until_it_is_taken_out() {
         .text
         .lines()
         .skip_while(|l| !l.starts_with("Flame chart"))
-        .find_map(|l| {
-            l.strip_prefix("tid ")?
-                .split_whitespace()
-                .next()?
-                .parse()
-                .ok()
-        })
+        .find_map(lane_thread)
         .unwrap_or_else(|| panic!("no band:\n{}", screen.text));
     let select = |index| Intent::SelectCall {
         thread,
@@ -538,4 +544,16 @@ async fn a_stopped_target_ends_the_session_after_the_call_timeout() {
         true,
     )
     .await;
+}
+
+/// The thread a timeline row is labelled with: `tid N` for an unnamed thread,
+/// or `N name` for a named one.
+fn lane_thread(line: &str) -> Option<u32> {
+    let label = line.strip_prefix("tid ").unwrap_or(line);
+    label.split_whitespace().next()?.parse().ok()
+}
+
+/// Whether a timeline row is a thread's.
+fn is_lane(line: &str) -> bool {
+    lane_thread(line).is_some()
 }

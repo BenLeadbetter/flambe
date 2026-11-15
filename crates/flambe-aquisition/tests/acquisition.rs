@@ -427,6 +427,27 @@ fn without_shared_memory_events_still_arrive_over_rpc() {
     );
 }
 
+/// A thread's own name (`pthread_setname_np`) reaches the capture, by either
+/// transport, while an unnamed one stays unnamed.
+#[test]
+fn a_thread_that_names_itself_is_named_in_the_capture() {
+    let _guard = serialised();
+    let target = skip_if_unbuildable!(Target::launch());
+    for transport in [Transport::SharedMemory, Transport::Rpc] {
+        let mut session = attach_and_instrument_all(&target, transport);
+        let capture = record(&mut session, Duration::from_millis(400));
+        let names: BTreeSet<&str> = capture
+            .threads()
+            .filter(|t| !t.is_agent)
+            .filter_map(|t| t.name.and_then(|s| capture.string(s)))
+            .collect();
+        assert!(
+            names.contains("flambe-worker"),
+            "{transport:?}: thread names {names:?}"
+        );
+    }
+}
+
 /// The host's mapping outlives the target, so a capture whose target died
 /// keeps what was still in the rings, not only what was drained before.
 #[test]
