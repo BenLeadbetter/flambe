@@ -9,6 +9,7 @@ mod support;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use flambe_app::reducer::FIRST_MATCHES;
 use flambe_app::{
     Acquisition, Action, Deps, Functions, Model, Phase, Probe, Severity, Store, store,
 };
@@ -230,6 +231,68 @@ async fn attaching_reads_the_functions_and_i_instruments_one_on_the_session() {
         m.instrumented.is_empty()
     })
     .await;
+
+    store.dispatch(Action::Quit);
+    wait_until(&store, "the quit", Model::finished).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_filter_is_scanned_off_the_store_and_its_answer_arrives_in_two_parts() {
+    start_executor();
+    let acquisition = Acquisition::spawn(Arc::new(|_pid| {
+        Ok(session_with(support::three_states(), 0))
+    }))
+    .expect("acquisition thread");
+    let mut deps = Deps::new(acquisition);
+    // Enough functions that a scan reports its first matches before the rest:
+    // `f00000` to `f19999`.
+    deps.functions = Arc::new(|module| {
+        let entries = (0..20_000u64).map(|i| FunctionEntry {
+            name: format!("f{i:05}").into(),
+            address: BASE + i,
+        });
+        Ok(FunctionList::new(module.name.clone(), entries.collect()))
+    });
+    let store = store(deps);
+
+    let partials = Arc::new(Mutex::new(Vec::new()));
+    let seen = partials.clone();
+    store.watch(move |model: &Model| {
+        if model.browser.partial {
+            let rows = model.browser.shown.len(20_000);
+            seen.lock()
+                .unwrap()
+                .push((model.browser.shown_for.to_string(), rows));
+        }
+    });
+
+    store.dispatch(Action::Attach(4242));
+    wait_until(&store, "the functions", |m| {
+        matches!(m.functions, Functions::Loaded(_))
+    })
+    .await;
+
+    store.dispatch(Action::SetFilter("f".into()));
+    // NOTE: the dispatch is asynchronous, so wait for the filter itself too.
+    let settled = |m: &Model, filter: &str| &*m.browser.filter == filter && !m.browser.pending();
+    let model = wait_until(&store, "the scan", |m| settled(m, "f")).await;
+    assert_eq!(&*model.browser.shown_for, "f");
+    assert_eq!(model.browser.shown.len(20_000), 20_000);
+    let partials = std::mem::take(&mut *partials.lock().unwrap());
+    assert!(!partials.is_empty(), "the first matches came ahead");
+    for (filter, rows) in partials {
+        assert_eq!(filter, "f");
+        assert!((FIRST_MATCHES..20_000).contains(&rows), "{rows}");
+    }
+
+    // Typed faster than a scan answers: only the last filter's answer stays.
+    for filter in ["f1", "f12", "f123"] {
+        store.dispatch(Action::SetFilter(filter.into()));
+    }
+    let model = wait_until(&store, "the last scan", |m| settled(m, "f123")).await;
+    assert_eq!(&*model.browser.filter, "f123");
+    assert_eq!(model.browser.shown.len(20_000), 100, "f12300 to f12399");
+    assert_eq!(model.browser.selected, Some(BASE + 12_300));
 
     store.dispatch(Action::Quit);
     wait_until(&store, "the quit", Model::finished).await;

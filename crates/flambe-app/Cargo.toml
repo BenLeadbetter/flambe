@@ -19,6 +19,7 @@ futures = { workspace = true }
 tracing = { workspace = true }
 serde = { workspace = true }
 schemars = { workspace = true }
+memchr = { workspace = true }
 
 [dev-dependencies]
 flambe-aquisition = { workspace = true, features = ["testing"] }

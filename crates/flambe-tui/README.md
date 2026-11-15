@@ -26,6 +26,11 @@ points, both uniflow types:
   `Arc`, or `rpds` (`VectorSync`, `HashTrieMapSync`), never `Vec` or `String`. That keeps
   them cheap to clone and cheap to compare. A list of rows is an `rpds::VectorSync`, so
   it scales to tens of thousands of rows.
+- **A list too long for that is an index, not rows.** A large target has hundreds of
+  thousands of functions, and building a row for each on a change takes seconds. The
+  symbol browser's props hold `Rows`: the function list, which of it a filter shows,
+  and the instrumented set, all shared values. `render` builds only the rows that fit
+  on screen, and finding the selected row is a binary search.
 - **Actions go up as the component's own enum.** Each component declares an `Action`
   enum of what it can ask for, and `impl From<ItsAction> for Intent`. `Mounted` maps a
   component action through `Intent` onto the store's `Action` with uniflow's
@@ -57,7 +62,8 @@ replays the base's cells while the key and the area are unchanged, and draws the
 overlay every time. So what changes often and costs little, such as the timeline's
 selected call, goes in the overlay. Opt in only when `render` is a pure function of the key
 and the area and draws nothing outside it: the browser can't, because its spinner
-advances inside `render`. Tests call `draw_props`, which draws both layers.
+advances inside `render`, and has no need to, because its draw is only the rows on
+screen. Tests call `draw_props`, which draws both layers.
 
 **The `Shell` only composes.** It lays out the components and offers each key to them
 in turn. It has no behaviour of its own. Remote control's `screen` draws through the

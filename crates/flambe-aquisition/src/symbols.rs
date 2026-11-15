@@ -22,6 +22,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rpds::VectorSync;
 
@@ -118,66 +119,24 @@ struct ModuleSymbols {
 
 impl ModuleSymbols {
     fn load(path: &Path) -> Result<ModuleSymbols, SymbolError> {
-        let file = std::fs::File::open(path).map_err(|e| SymbolError::Io {
-            path: path.to_path_buf(),
-            source: e,
-        })?;
-        // SAFETY: the mapping is read-only and lives only for this call. A
-        // binary being rewritten underneath us would be a torn read, which the
-        // parse below rejects rather than trusting.
-        let data = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| SymbolError::Io {
-            path: path.to_path_buf(),
-            source: e,
-        })?;
-        let slice = select_arch_slice(&data)?;
-        let obj = object::File::parse(slice).map_err(|e| SymbolError::Parse {
-            path: path.to_path_buf(),
-            message: e.to_string(),
-        })?;
-
-        // The module's preferred base is `__TEXT`'s vmaddr: that is where the
-        // Mach-O header sits, and the runtime slide is exactly
-        // `runtime base - __TEXT vmaddr`.
-        //
-        // Read from the segment rather than from `Object::relative_address_base`,
-        // which returns a hard-coded 0 for Mach-O. Taking that at face value made
-        // every host-resolved address wrong by 0x1_0000_0000 for a PIE
-        // executable — and, because the agent's own symbol lookup silently
-        // covered for it, the integration test still passed. Hence the test
-        // below, which pins the value against a real binary.
-        let preferred_base = obj
-            .segments()
-            .find(|segment| matches!(segment.name(), Ok(Some("__TEXT"))))
-            .map(|segment| segment.address())
-            .unwrap_or_else(|| obj.relative_address_base());
-
-        let mut names = Vec::new();
-        let mut addresses = Vec::new();
-        let mut by_name = HashMap::new();
-        for symbol in obj.symbols() {
-            // Undefined symbols have no address here; absolute ones are not code.
-            if symbol.address() == 0 || !symbol.is_definition() {
-                continue;
+        with_object(path, |obj| {
+            let mut names = Vec::new();
+            let mut addresses = Vec::new();
+            let mut by_name = HashMap::new();
+            for (address, raw) in text_symbols(obj) {
+                let index = names.len() as u32;
+                addresses.push((address, index));
+                by_name.entry(raw.to_string()).or_insert(address);
+                names.push(raw.to_string());
             }
-            if !matches!(symbol.kind(), SymbolKind::Text | SymbolKind::Unknown) {
-                continue;
-            }
-            let Ok(raw) = symbol.name() else { continue };
-            if raw.is_empty() {
-                continue;
-            }
-            let index = names.len() as u32;
-            addresses.push((symbol.address(), index));
-            by_name.entry(raw.to_string()).or_insert(symbol.address());
-            names.push(raw.to_string());
-        }
-        addresses.sort_by_key(|(a, _)| *a);
+            addresses.sort_by_key(|(a, _)| *a);
 
-        Ok(ModuleSymbols {
-            addresses,
-            names,
-            by_name,
-            preferred_base,
+            ModuleSymbols {
+                addresses,
+                names,
+                by_name,
+                preferred_base: preferred_base(obj),
+            }
         })
     }
 
@@ -193,6 +152,63 @@ impl ModuleSymbols {
             file_address - start,
         ))
     }
+}
+
+/// Map the file at `path`, parse the slice for this architecture, and hand it
+/// to `read`. The mapping lives only for the call.
+fn with_object<T>(
+    path: &Path,
+    read: impl FnOnce(&object::File<'_>) -> T,
+) -> Result<T, SymbolError> {
+    let file = std::fs::File::open(path).map_err(|e| SymbolError::Io {
+        path: path.to_path_buf(),
+        source: e,
+    })?;
+    // SAFETY: the mapping is read-only and lives only for this call. A
+    // binary being rewritten underneath us would be a torn read, which the
+    // parse below rejects rather than trusting.
+    let data = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| SymbolError::Io {
+        path: path.to_path_buf(),
+        source: e,
+    })?;
+    let slice = select_arch_slice(&data)?;
+    let obj = object::File::parse(slice).map_err(|e| SymbolError::Parse {
+        path: path.to_path_buf(),
+        message: e.to_string(),
+    })?;
+    Ok(read(&obj))
+}
+
+/// The module's preferred base: `__TEXT`'s vmaddr. That is where the Mach-O
+/// header sits, and the runtime slide is exactly `runtime base - __TEXT vmaddr`.
+///
+/// Read from the segment rather than from `Object::relative_address_base`,
+/// which returns a hard-coded 0 for Mach-O. Taking that at face value made
+/// every host-resolved address wrong by 0x1_0000_0000 for a PIE executable —
+/// and, because the agent's own symbol lookup silently covered for it, the
+/// integration test still passed. Hence the test below, which pins the value
+/// against a real binary.
+fn preferred_base(obj: &object::File<'_>) -> u64 {
+    obj.segments()
+        .find(|segment| matches!(segment.name(), Ok(Some("__TEXT"))))
+        .map(|segment| segment.address())
+        .unwrap_or_else(|| obj.relative_address_base())
+}
+
+/// Every named code symbol defined in `obj`, as `(file address, raw name)`, in
+/// symbol-table order. The names borrow from the mapped file.
+fn text_symbols<'d>(obj: &object::File<'d>) -> impl Iterator<Item = (u64, &'d str)> {
+    obj.symbols().filter_map(|symbol| {
+        // Undefined symbols have no address here; absolute ones are not code.
+        if symbol.address() == 0 || !symbol.is_definition() {
+            return None;
+        }
+        if !matches!(symbol.kind(), SymbolKind::Text | SymbolKind::Unknown) {
+            return None;
+        }
+        let raw = symbol.name().ok()?;
+        (!raw.is_empty()).then_some((symbol.address(), raw))
+    })
 }
 
 /// Pick the arm64 slice out of a universal ("fat") binary, or return the whole
@@ -475,10 +491,14 @@ pub struct FunctionEntry {
 /// );
 /// # Ok::<_, serde_json::Error>(())
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct FunctionList {
     module: Arc<str>,
     entries: Arc<[FunctionEntry]>,
+    /// Indices into `entries`, sorted by address: what [`position`] searches.
+    ///
+    /// [`position`]: FunctionList::position
+    by_address: Arc<[u32]>,
 }
 
 impl FunctionList {
@@ -488,10 +508,32 @@ impl FunctionList {
         let mut seen = std::collections::HashSet::new();
         entries.retain(|e| seen.insert(e.address));
         entries.sort_by(|a, b| a.name.cmp(&b.name).then(a.address.cmp(&b.address)));
+        let mut by_address: Vec<u32> = (0..entries.len() as u32).collect();
+        by_address.sort_unstable_by_key(|&i| entries[i as usize].address);
         FunctionList {
             module,
             entries: entries.into(),
+            by_address: by_address.into(),
         }
+    }
+
+    /// Where the function at `address` is in [`entries`](FunctionList::entries),
+    /// by binary search: a list can be hundreds of thousands long, and this is
+    /// asked on every keypress in the symbol browser.
+    ///
+    /// ```
+    /// use flambe_aquisition::{FunctionEntry, FunctionList};
+    ///
+    /// let entry = |name: &str, address| FunctionEntry { name: name.into(), address };
+    /// let list = FunctionList::new("demo".into(), vec![entry("b", 0x10), entry("a", 0x20)]);
+    /// assert_eq!(list.position(0x20), Some(0), "`a` sorts first");
+    /// assert_eq!(list.position(0x10), Some(1));
+    /// assert_eq!(list.position(0x18), None, "only a function's own address");
+    /// ```
+    pub fn position(&self, address: u64) -> Option<usize> {
+        let at = |i: &u32| self.entries[*i as usize].address;
+        let found = self.by_address.binary_search_by_key(&address, at).ok()?;
+        Some(self.by_address[found] as usize)
     }
 
     pub fn module(&self) -> &Arc<str> {
@@ -511,11 +553,24 @@ impl FunctionList {
     }
 }
 
+impl std::fmt::Debug for FunctionList {
+    /// A summary, as it serialises: a model in a failed assertion or a log
+    /// line should not print every function in the target.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FunctionList")
+            .field("module", &self.module)
+            .field("count", &self.entries.len())
+            .finish()
+    }
+}
+
 impl PartialEq for FunctionList {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.entries, &other.entries)
     }
 }
+
+impl Eq for FunctionList {}
 
 impl serde::Serialize for FunctionList {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -531,31 +586,79 @@ impl serde::Serialize for FunctionList {
 /// runtime addresses.
 ///
 /// Reads the whole symbol table, local symbols included, the way `nm` does,
-/// and demangles every name. For a large Rust binary that is tens of
-/// thousands of names: call it off any thread that has to stay responsive.
-/// A module with no file (the dyld shared cache) is an error, and a stripped
-/// binary is an empty list rather than an error.
+/// and demangles every name, on every core. For a large C++ binary that is
+/// hundreds of thousands of names and still takes a moment: call it off any
+/// thread that has to stay responsive. A module with no file (the dyld shared
+/// cache) is an error, and a stripped binary is an empty list rather than an
+/// error.
 pub fn read_functions(module: &Module) -> Result<FunctionList, SymbolError> {
     let path = module.path.as_ref().ok_or_else(|| SymbolError::NoFile {
         module: module.name.to_string(),
     })?;
-    let table = ModuleSymbols::load(path)?;
-    let slide = module.base.wrapping_sub(table.preferred_base);
-    let entries = table
-        .addresses
-        .iter()
-        .map(|(file_address, index)| (file_address, &table.names[*index as usize]))
-        // NOTE: `ltmp` symbols are the assembler's section-start labels, not
-        // functions.
-        .filter(|(_, raw)| !strip_underscore(raw).starts_with("ltmp"))
-        .map(|(file_address, raw)| FunctionEntry {
-            name: demangle(raw)
-                .map(Arc::from)
-                .unwrap_or_else(|| Arc::from(strip_underscore(raw))),
-            address: file_address.wrapping_add(slide),
-        })
-        .collect();
+    let entries = with_object(path, |obj| {
+        let slide = module.base.wrapping_sub(preferred_base(obj));
+        let mut symbols: Vec<(u64, &str)> = text_symbols(obj)
+            // NOTE: `ltmp` symbols are the assembler's section-start labels, not
+            // functions.
+            .filter(|(_, raw)| !strip_underscore(raw).starts_with("ltmp"))
+            .collect();
+        // NOTE: one name per address, the first in the symbol table, chosen
+        // before demangling: demangling is the costly part, and an alias's
+        // name would only be thrown away.
+        symbols.sort_by_key(|(address, _)| *address);
+        symbols.dedup_by_key(|(address, _)| *address);
+        demangle_all(&symbols, slide)
+    })?;
     Ok(FunctionList::new(Arc::clone(&module.name), entries))
+}
+
+/// How many symbols a demangling thread takes at a time. Small enough that a
+/// run of heavy template names does not leave one thread with all the work.
+const DEMANGLE_CHUNK: usize = 2_048;
+
+/// One `(file address, raw name)` pair as an entry at its runtime address.
+fn demangled(&(file_address, raw): &(u64, &str), slide: u64) -> FunctionEntry {
+    FunctionEntry {
+        name: demangle(raw)
+            .map(Arc::from)
+            .unwrap_or_else(|| Arc::from(strip_underscore(raw))),
+        address: file_address.wrapping_add(slide),
+    }
+}
+
+/// Demangle `(file address, raw name)` pairs into entries at runtime
+/// addresses, on every core. In no particular order.
+fn demangle_all(symbols: &[(u64, &str)], slide: u64) -> Vec<FunctionEntry> {
+    let entry = |symbol: &(u64, &str)| demangled(symbol, slide);
+    let chunks: Vec<&[(u64, &str)]> = symbols.chunks(DEMANGLE_CHUNK).collect();
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(chunks.len());
+    if threads <= 1 {
+        return symbols.iter().map(entry).collect();
+    }
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut entries = Vec::new();
+                    while let Some(chunk) = chunks.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        entries.extend(chunk.iter().map(entry));
+                    }
+                    entries
+                })
+            })
+            .collect();
+        let mut entries = Vec::with_capacity(symbols.len());
+        for worker in workers {
+            match worker.join() {
+                Ok(part) => entries.extend(part),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        entries
+    })
 }
 
 /// Mach-O prefixes every C symbol with an underscore; nothing user-facing wants
@@ -667,6 +770,28 @@ mod tests {
     /// Reads the symbol table of a real Mach-O — the test binary itself — and
     /// checks that a *local* Rust symbol is found. M0's finding was that export
     /// tables are not enough; this is the regression test for it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn demangling_on_every_core_gives_what_one_thread_gives() {
+        let exe = std::env::current_exe().expect("test binary path");
+        let (mut parallel, mut serial) = with_object(&exe, |obj| {
+            let symbols: Vec<(u64, &str)> = text_symbols(obj).collect();
+            assert!(
+                symbols.len() > DEMANGLE_CHUNK,
+                "only {} symbols: not enough to share out",
+                symbols.len()
+            );
+            let serial: Vec<_> = symbols.iter().map(|s| demangled(s, 0x1000)).collect();
+            (demangle_all(&symbols, 0x1000), serial)
+        })
+        .expect("read own symbol table");
+        // NOTE: `demangle_all` promises no order.
+        let key = |e: &FunctionEntry| (e.address, Arc::clone(&e.name));
+        parallel.sort_by_key(key);
+        serial.sort_by_key(key);
+        assert_eq!(parallel, serial);
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn local_rust_symbols_are_found_in_a_real_binary() {

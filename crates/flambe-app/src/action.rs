@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use flambe_aquisition::{CallRef, Capture, CaptureId, FunctionList, ProbeId};
 
+use crate::browser::Shown;
 use crate::model::{Pane, Target};
 use crate::viewport::Viewport;
 
@@ -46,7 +47,8 @@ pub enum Action {
     },
     /// What the timeline shows. See [`Viewport`].
     SetViewport(Viewport),
-    /// The symbol browser's filter. See [`crate::browser::visible`].
+    /// The symbol browser's filter. See [`crate::browser::visible`]. The
+    /// functions it shows arrive later, as [`Action::Filtered`].
     SetFilter(Arc<str>),
     EditFilter(bool),
     /// Select a function in the symbol browser, by address.
@@ -69,6 +71,14 @@ pub enum Action {
     },
     /// The main executable's functions were read, or could not be.
     FunctionsLoaded(Result<FunctionList, Arc<str>>),
+    /// Scan `scan` found the functions `filter` shows: all of them, or with
+    /// `complete` false the first of them, with the rest to follow.
+    Filtered {
+        scan: u64,
+        filter: Arc<str>,
+        shown: Shown,
+        complete: bool,
+    },
     Instrumented {
         address: u64,
         probe: ProbeId,

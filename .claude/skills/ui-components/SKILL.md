@@ -33,6 +33,11 @@ is a marker type with four associated pieces:
 - **Expensive props zoom in two stages.** Override `Component::zoom`: first a cheap
   select of the inputs, then the costly build. Otherwise uniflow rebuilds the props on
   every model change, about 30 times a second while recording.
+- **A long list is an index in the props, and rows only at the draw.** Never build a
+  row per item of a list that grows with the target (functions, calls). Hold shared
+  values that index it, as the browser's `Rows` does, and build the rows on screen in
+  `render`. Anything that walks the whole list (a filter's scan) is an effect, not a
+  selector or the reducer.
 - **A costly draw is cached under a cheap overlay.** Set `Component::CACHED` and a
   `key` (the props the base reads); `Mounted` replays `render`'s cells until the key or
   area changes, and draws `overlay` every time. Put the selection and other cheap,

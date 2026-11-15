@@ -27,6 +27,7 @@ thiserror = "2"
 tracing = "0.1"
 object = { version = "0.36", default-features = false, features = ["read_core", "macho", "std"] }
 memmap2 = "0.9"
+memchr = "2"
 rustc-demangle = "0.1"
 cpp_demangle = "0.4"
 flambe-aquisition = { path = "crates/flambe-aquisition" }
@@ -46,3 +47,12 @@ tracing-oslog = "0.3"
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
+
+# NOTE: dependencies and the acquisition crate are optimised even in a debug
+# build. `just run` is a debug build, and unoptimised demangling makes a large
+# target's symbol list take most of a minute to read (2 s optimised).
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev.package.flambe-aquisition]
+opt-level = 3

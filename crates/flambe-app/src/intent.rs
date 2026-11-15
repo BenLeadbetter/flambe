@@ -100,7 +100,9 @@ pub enum Intent {
     SetViewport { viewport: Viewport },
     /// Show only the functions whose name contains `text`, ignoring case, in
     /// the symbol browser. The selection moves to the first one shown if the
-    /// selected function is filtered out.
+    /// selected function is filtered out. The list is filtered in the
+    /// background: it has settled when the model's `browser.shown_for` is
+    /// `text` and `browser.partial` is false.
     SetFilter { text: String },
     /// Start (`on: true`) or stop typing into the symbol browser's filter.
     EditFilter { on: bool },

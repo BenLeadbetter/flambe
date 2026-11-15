@@ -6,10 +6,12 @@
 
 mod support;
 
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use std::time::Duration;
 
+use flambe_app::browser::{Shown, scan};
 use flambe_app::viewport::{self, Viewport};
 use flambe_app::{Action, Command, Functions, Model, Op, Pane, Phase, Probe, Severity, reduce};
 use flambe_aquisition::testing::{BASE, Scripted, session_with};
@@ -519,23 +521,192 @@ fn a_read_landing_after_a_detach_is_ignored() {
     assert_eq!(model.functions, Functions::NotLoaded);
 }
 
+/// The answer a scan would give to `command`, which must be a filter's.
+fn answer(command: &Command, complete: bool) -> Action {
+    let Command::Filter {
+        scan: ticket,
+        functions,
+        filter,
+        within,
+    } = command
+    else {
+        panic!("not a filter: {command:?}");
+    };
+    let on = |_: &[u32]| ControlFlow::Continue(());
+    Action::Filtered {
+        scan: *ticket,
+        filter: Arc::clone(filter),
+        shown: scan(functions, filter, within, on).expect("nothing stops the scan"),
+        complete,
+    }
+}
+
+/// Set the filter and let its scan answer, as the store would.
+fn filtered(model: Model, filter: &str) -> Model {
+    let (model, commands) = run(model, [Action::SetFilter(filter.into())]);
+    let answers: Vec<Action> = commands.iter().map(|c| answer(c, true)).collect();
+    run(model, answers).0
+}
+
+/// The names listed, in order.
+fn listed(model: &Model) -> Vec<&str> {
+    let functions = model.functions.loaded().expect("functions");
+    let shown = &model.browser.shown;
+    (0..shown.len(functions.len()))
+        .filter_map(|row| shown.entry(row, functions.len()))
+        .map(|entry| &*functions.entries()[entry].name)
+        .collect()
+}
+
+#[test]
+fn a_filter_asks_for_a_scan_and_lists_the_old_rows_until_it_answers() {
+    let model = browsing();
+    assert_eq!(model.browser.shown, Shown::All);
+    assert!(!model.browser.pending());
+
+    let (model, commands) = run(model, [Action::SetFilter("update".into())]);
+    let expected = Command::Filter {
+        scan: model.browser.scan,
+        functions: model.functions.loaded().unwrap().clone(),
+        filter: "update".into(),
+        within: Shown::All,
+    };
+    assert_eq!(commands, [expected]);
+    assert_eq!(&*model.browser.filter, "update", "the text is in at once");
+    assert!(model.browser.pending());
+    assert_eq!(listed(&model).len(), 3, "still everything");
+
+    let (model, commands) = run(model, [answer(&commands[0], true)]);
+    assert!(commands.is_empty());
+    assert!(!model.browser.pending());
+    assert_eq!(listed(&model), ["update_nodes", "update_scene"]);
+}
+
+#[test]
+fn a_longer_filter_searches_only_what_the_last_one_showed() {
+    let model = filtered(browsing(), "update");
+    let shown = model.browser.shown.clone();
+
+    let (narrowed, commands) = run(model.clone(), [Action::SetFilter("update_n".into())]);
+    let [Command::Filter { within, .. }] = &commands[..] else {
+        panic!("one scan: {commands:?}");
+    };
+    assert_eq!(within, &shown, "the last answer, by identity");
+    let (narrowed, _) = run(narrowed, [answer(&commands[0], true)]);
+    assert_eq!(listed(&narrowed), ["update_nodes"]);
+
+    // A shorter or different filter can show what the last one hid.
+    for wider in ["upd", "render"] {
+        let (_, commands) = run(model.clone(), [Action::SetFilter(wider.into())]);
+        let [Command::Filter { within, .. }] = &commands[..] else {
+            panic!("one scan: {commands:?}");
+        };
+        assert_eq!(within, &Shown::All, "{wider}");
+    }
+}
+
+#[test]
+fn clearing_the_filter_lists_everything_without_a_scan() {
+    let model = filtered(browsing(), "update");
+    let (model, commands) = run(model, [Action::SetFilter("".into())]);
+    assert!(commands.is_empty());
+    assert_eq!(model.browser.shown, Shown::All);
+    assert!(!model.browser.pending());
+}
+
+#[test]
+fn the_first_matches_are_listed_and_the_filter_stays_pending_for_the_rest() {
+    let (model, commands) = run(browsing(), [Action::SetFilter("update".into())]);
+    let (model, _) = run(model, [answer(&commands[0], false)]);
+    assert_eq!(listed(&model).len(), 2);
+    assert!(model.browser.partial);
+    assert!(model.browser.pending());
+
+    // NOTE: first matches are not everything the filter shows, so the next
+    // filter cannot be searched for among them.
+    let (_, next) = run(model.clone(), [Action::SetFilter("update_n".into())]);
+    let [Command::Filter { within, .. }] = &next[..] else {
+        panic!("one scan: {next:?}");
+    };
+    assert_eq!(within, &Shown::All);
+
+    let (model, _) = run(model, [answer(&commands[0], true)]);
+    assert!(!model.browser.pending());
+    assert!(!model.browser.partial);
+}
+
+#[test]
+fn an_answer_nobody_is_waiting_for_is_dropped() {
+    // Overtaken by another keypress.
+    let (model, first) = run(browsing(), [Action::SetFilter("r".into())]);
+    let (model, _) = run(model, [Action::SetFilter("update".into())]);
+    let (model, _) = run(model, [answer(&first[0], true)]);
+    assert!(model.browser.pending(), "still waiting for `update`");
+    assert_eq!(listed(&model).len(), 3);
+
+    // Overtaken by a filter that needs no scan: one cleared, or one gone
+    // back to what the list already shows.
+    let shown = filtered(browsing(), "update");
+    for back in ["", "update"] {
+        let (model, commands) = run(shown.clone(), [Action::SetFilter("update_n".into())]);
+        let (model, none) = run(model, [Action::SetFilter(back.into())]);
+        assert!(none.is_empty(), "{back:?}");
+        let (model, _) = run(model, [answer(&commands[0], true)]);
+        assert!(!model.browser.pending(), "{back:?}");
+        assert_eq!(&*model.browser.shown_for, back);
+    }
+
+    // About a list we no longer have.
+    let (model, commands) = run(browsing(), [Action::SetFilter("update".into())]);
+    let (model, _) = run(
+        model,
+        [Action::Detach, Action::Detached, answer(&commands[0], true)],
+    );
+    assert_eq!(model.browser.shown, Shown::All);
+    assert_eq!(model.functions, Functions::NotLoaded);
+}
+
+#[test]
+fn a_filter_kept_from_before_is_scanned_for_when_the_functions_arrive() {
+    let (model, commands) = run(idle(), [Action::SetFilter("update".into())]);
+    assert!(commands.is_empty(), "nothing to scan yet");
+    assert!(!model.browser.pending());
+
+    let (model, commands) = run(model, [Action::FunctionsLoaded(Ok(functions()))]);
+    assert!(model.browser.pending());
+    let (model, _) = run(model, [answer(&commands[0], true)]);
+    assert_eq!(listed(&model), ["update_nodes", "update_scene"]);
+    assert_eq!(model.browser.selected, Some(0x30), "the first one listed");
+}
+
 #[test]
 fn the_filter_keeps_a_visible_selection_and_moves_a_hidden_one() {
-    let (model, _) = run(
-        browsing(),
-        [
-            Action::SelectFunction(0x20),
-            Action::SetFilter("update".into()),
-        ],
-    );
+    let (model, _) = run(browsing(), [Action::SelectFunction(0x20)]);
+    let model = filtered(model, "update");
     assert_eq!(model.browser.selected, Some(0x20), "still shown, so kept");
 
-    let (model, _) = run(model, [Action::SetFilter("NODES".into())]);
+    let model = filtered(model, "NODES");
     assert_eq!(model.browser.selected, Some(0x30), "case is ignored");
 
-    let (model, _) = run(model, [Action::SetFilter("nothing".into())]);
+    let model = filtered(model, "nothing");
     assert_eq!(model.browser.selected, None);
     assert_eq!(&*model.browser.filter, "nothing");
+}
+
+#[test]
+fn first_matches_do_not_move_a_selection_the_filter_shows() {
+    let (model, _) = run(browsing(), [Action::SelectFunction(0x20)]);
+    let (model, commands) = run(model, [Action::SetFilter("update".into())]);
+    assert_eq!(commands.len(), 1);
+    // Only update_nodes so far; update_scene, the selection, is to come.
+    let first = Action::Filtered {
+        scan: model.browser.scan,
+        filter: "update".into(),
+        shown: Shown::from(vec![1]),
+        complete: false,
+    };
+    let (model, _) = run(model, [first]);
+    assert_eq!(model.browser.selected, Some(0x20));
 }
 
 #[test]
@@ -668,4 +839,6 @@ fn losing_the_target_forgets_its_functions_and_probes_but_not_the_filter() {
     assert!(model.instrumented.is_empty());
     assert_eq!(model.browser.selected, None);
     assert_eq!(&*model.browser.filter, "update");
+    assert_eq!(model.browser.shown, Shown::All);
+    assert!(!model.browser.pending(), "nothing is being scanned");
 }

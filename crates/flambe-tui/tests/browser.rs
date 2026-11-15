@@ -1,22 +1,22 @@
 //! The symbol browser, from its props alone: every key, every status, and
-//! the two-stage zoom.
+//! rows that are an index rather than a row each.
 
 mod support;
 
 use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyModifiers};
-use flambe_app::{Action, Browser, Functions, Intent, Model, Probe};
+use flambe_app::browser::Shown;
+use flambe_app::{Action, Functions, Intent, Model, Probe};
 use flambe_aquisition::{FunctionEntry, FunctionList, ProbeId};
 use flambe_tui::Component;
-use flambe_tui::browser::{
-    BrowserAction, Inputs, Mark, Props, Row, Status, SymbolBrowser, View, build,
-};
+use flambe_tui::browser::{BrowserAction, Mark, Props, Row, Rows, Status, SymbolBrowser, View};
 use ratatui::buffer::Buffer;
 use ratatui::style::Modifier;
-use rpds::{HashTrieMapSync, VectorSync};
+use rpds::HashTrieMapSync;
 use uniflow::{Read, Write};
 
+use support::harness::Harness;
 use support::{buffer, press, row, text};
 
 fn functions() -> FunctionList {
@@ -34,17 +34,25 @@ fn functions() -> FunctionList {
     )
 }
 
-fn inputs(filter: &str, selected: Option<u64>) -> Inputs {
-    Inputs {
-        functions: Functions::Loaded(functions()),
-        browser: Browser {
-            filter: filter.into(),
-            selected,
-            editing: false,
-        },
-        instrumented: HashTrieMapSync::new_sync(),
-        focused: true,
+/// A model with [`functions`] loaded, filtered and marked, as the reducer
+/// leaves it once the filter's scan has answered.
+fn model(filter: &str, selected: Option<u64>, probes: &[(u64, Probe)]) -> Model {
+    let loading = Model {
+        functions: Functions::Loading,
+        ..Model::default()
+    };
+    let mut model = support::apply(
+        loading,
+        [
+            Action::FunctionsLoaded(Ok(functions())),
+            Action::SetFilter(filter.into()),
+        ],
+    );
+    model.browser.selected = selected;
+    for &(address, probe) in probes {
+        model.instrumented.insert_mut(address, probe);
     }
+    model
 }
 
 fn row_of(name: &str, address: u64, mark: Mark) -> Row {
@@ -55,21 +63,35 @@ fn row_of(name: &str, address: u64, mark: Mark) -> Row {
     }
 }
 
-/// Hand-made props: `names` at addresses 1, 2, 3…, all off.
-fn listing(names: &[&str], selected: Option<u64>) -> Props {
-    let mut rows = VectorSync::new_sync();
-    for (i, name) in names.iter().enumerate() {
-        rows.push_back_mut(row_of(name, i as u64 + 1, Mark::Off));
+/// Hand-made props: `names`, which must be sorted, at addresses 1, 2, 3…,
+/// with these probes on them.
+fn marked(names: &[&str], selected: Option<u64>, probes: &[(u64, Probe)]) -> Props {
+    let entries = names.iter().enumerate().map(|(i, name)| FunctionEntry {
+        name: (*name).into(),
+        address: i as u64 + 1,
+    });
+    let mut instrumented = HashTrieMapSync::new_sync();
+    for &(address, probe) in probes {
+        instrumented.insert_mut(address, probe);
     }
     Props {
         status: Status::Loaded,
         module: Some("demo".into()),
         total: names.len(),
-        rows,
+        rows: Rows::new(
+            FunctionList::new("demo".into(), entries.collect()),
+            Shown::All,
+            instrumented,
+        ),
         selected,
         focused: true,
         ..Props::default()
     }
+}
+
+/// [`marked`], all off.
+fn listing(names: &[&str], selected: Option<u64>) -> Props {
+    marked(names, selected, &[])
 }
 
 fn key(props: &Props, code: KeyCode) -> Option<BrowserAction> {
@@ -88,13 +110,12 @@ fn draw(props: &Props, width: u16, height: u16) -> (Buffer, View) {
 
 #[test]
 fn rows_are_the_filtered_functions_marked_by_the_instrumented_set() {
-    let mut inputs = inputs("update", Some(0x20));
-    inputs.instrumented.insert_mut(0x20, Probe::On(ProbeId(0)));
-    inputs.instrumented.insert_mut(0x30, Probe::Adding);
-    let props = build(&inputs);
+    let probes = [(0x20, Probe::On(ProbeId(0))), (0x30, Probe::Adding)];
+    let props = SymbolBrowser::props(&model("update", Some(0x20), &probes));
     assert_eq!(props.status, Status::Loaded);
     assert_eq!(props.total, 3);
-    let rows: Vec<Row> = props.rows.iter().cloned().collect();
+    assert!(!props.pending);
+    let rows: Vec<Row> = props.rows.window(0, 10).collect();
     assert_eq!(
         rows,
         [
@@ -102,16 +123,37 @@ fn rows_are_the_filtered_functions_marked_by_the_instrumented_set() {
             row_of("update_scene", 0x20, Mark::On),
         ]
     );
+    assert_eq!(props.rows.len(), 2);
     assert_eq!(props.selected_index(), Some(1));
     assert_eq!(props.module.as_deref(), Some("demo"));
 }
 
 #[test]
+fn rows_are_built_only_as_asked_for() {
+    let props = SymbolBrowser::props(&model("", None, &[]));
+    assert_eq!(props.rows.len(), 3);
+    assert_eq!(
+        props.rows.get(1),
+        Some(row_of("update_nodes", 0x30, Mark::Off))
+    );
+    assert_eq!(props.rows.get(3), None);
+    assert_eq!(props.rows.position(0x20), Some(2));
+    assert_eq!(props.rows.position(0x21), None, "not a function's address");
+    let window: Vec<Row> = props.rows.window(2, 5).collect();
+    assert_eq!(window, [row_of("update_scene", 0x20, Mark::Off)]);
+    assert_eq!(props.rows.window(7, 5).count(), 0, "past the end");
+
+    let filtered = SymbolBrowser::props(&model("update", None, &[]));
+    assert_eq!(filtered.rows.position(0x10), None, "filtered out");
+    assert_eq!(filtered.rows.position(0x20), Some(1));
+}
+
+#[test]
 fn the_status_follows_the_functions() {
     let status = |functions| {
-        build(&Inputs {
+        SymbolBrowser::props(&Model {
             functions,
-            ..inputs("", None)
+            ..Model::default()
         })
         .status
     };
@@ -124,12 +166,14 @@ fn the_status_follows_the_functions() {
 }
 
 #[test]
-fn props_from_a_model_are_the_build_of_its_inputs() {
-    let model = Model {
-        functions: Functions::Loaded(functions()),
-        ..Model::default()
-    };
-    assert_eq!(SymbolBrowser::props(&model), build(&Inputs::of(&model)));
+fn a_filter_whose_scan_has_not_answered_is_pending_over_the_old_rows() {
+    let settled = model("update", Some(0x20), &[]);
+    // NOTE: the reducer alone, so the scan it asks for never answers.
+    let (waiting, _) = flambe_app::reduce(settled.clone(), Action::SetFilter("update_n".into()));
+    let props = SymbolBrowser::props(&waiting);
+    assert!(props.pending);
+    assert_eq!(&*props.filter, "update_n");
+    assert_eq!(props.rows, SymbolBrowser::props(&settled).rows);
 }
 
 // ── on_key ───────────────────────────────────────────────────────────────────
@@ -214,18 +258,18 @@ fn page_keys_move_by_the_rows_last_drawn() {
 
 #[test]
 fn i_instruments_or_uninstruments_the_selected_function_by_address() {
-    let mut props = listing(&["a", "b"], Some(2));
+    let props = listing(&["a", "b"], Some(2));
     assert_eq!(
         key(&props, KeyCode::Char('i')),
         Some(BrowserAction::Instrument(2))
     );
-    props.rows.set_mut(1, row_of("b", 2, Mark::On));
+    let on = marked(&["a", "b"], Some(2), &[(2, Probe::On(ProbeId(0)))]);
     assert_eq!(
-        key(&props, KeyCode::Char('i')),
+        key(&on, KeyCode::Char('i')),
         Some(BrowserAction::Uninstrument(2))
     );
-    for pending in [Mark::Adding, Mark::Removing] {
-        props.rows.set_mut(1, row_of("b", 2, pending));
+    for pending in [Probe::Adding, Probe::Removing(ProbeId(0))] {
+        let props = marked(&["a", "b"], Some(2), &[(2, pending)]);
         assert_eq!(key(&props, KeyCode::Char('i')), None, "{pending:?}");
     }
     assert_eq!(key(&listing(&["a"], None), KeyCode::Char('i')), None);
@@ -324,10 +368,9 @@ fn its_actions_are_intents_that_name_their_function() {
 
 #[test]
 fn rows_show_an_x_for_each_instrumented_function_and_the_selection_reversed() {
-    let mut inputs = inputs("", Some(0x20));
-    inputs.instrumented.insert_mut(0x20, Probe::On(ProbeId(0)));
-    inputs.instrumented.insert_mut(0x30, Probe::Adding);
-    let (drawn, view) = draw(&build(&inputs), 40, 8);
+    let probes = [(0x20, Probe::On(ProbeId(0))), (0x30, Probe::Adding)];
+    let props = SymbolBrowser::props(&model("", Some(0x20), &probes));
+    let (drawn, view) = draw(&props, 40, 8);
     let text = text(&drawn);
     assert!(row(&drawn, 0).contains("Symbols · demo"), "{text}");
     assert!(row(&drawn, 1).contains("3 of 3"), "{text}");
@@ -387,38 +430,89 @@ fn each_status_says_what_is_going_on() {
         .contains("Could not read the symbols: no file")
     );
     assert!(says(listing(&[], None)).contains("Is the binary stripped?"));
-    let filtered_out = Props {
-        rows: VectorSync::new_sync(),
-        filter: "zzz".into(),
-        ..listing(&["a"], None)
+    let filtered_out = SymbolBrowser::props(&model("zzz", None, &[]));
+    assert!(says(filtered_out.clone()).contains("No function matches \"zzz\""));
+    let searching = Props {
+        pending: true,
+        ..filtered_out
     };
-    assert!(says(filtered_out).contains("No function matches \"zzz\""));
+    assert!(says(searching).contains("searching…"));
 }
 
-// ── the zoom ─────────────────────────────────────────────────────────────────
+#[test]
+fn a_pending_filter_marks_its_count_as_unsettled() {
+    let settled = SymbolBrowser::props(&model("update", None, &[]));
+    let (drawn, _) = draw(&settled, 40, 8);
+    assert!(row(&drawn, 1).contains("2 of 3"), "{}", text(&drawn));
+    let pending = Props {
+        pending: true,
+        ..settled
+    };
+    let (drawn, _) = draw(&pending, 40, 8);
+    assert!(row(&drawn, 1).contains("2… of 3"), "{}", text(&drawn));
+}
+
+// ── mounted ──────────────────────────────────────────────────────────────────
 
 #[test]
-fn a_model_change_it_does_not_show_does_not_rebuild_the_rows() {
-    let state = uniflow::State::new(Model {
-        functions: Functions::Loaded(functions()),
-        ..Model::default()
-    });
+fn only_a_filter_changes_which_functions_the_rows_hold() {
+    let state = uniflow::State::new(model("", Some(0x10), &[]));
     let props = SymbolBrowser::zoom(&state.reader());
-    let builds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counted = builds.clone();
+    let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = changes.clone();
     props.watch(move |_| {
         counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     });
+    let changed = || changes.load(std::sync::atomic::Ordering::Relaxed);
 
     // A poll's worth of change: a notice. Nothing the browser shows.
     let mut model = state.get();
     model.notice = Some(flambe_app::Notice::warning("elsewhere"));
     state.set(model.clone());
-    assert_eq!(builds.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert_eq!(changed(), 0);
 
-    // The filter is an input, so the rows are rebuilt.
+    // Moving the selection and instrumenting change the props, but the rows
+    // go on sharing one function list and one scan's answer.
+    let before = model.browser.shown.clone();
+    model.phase = flambe_app::Phase::Idle;
+    let model = support::apply(
+        model,
+        [Action::SelectFunction(0x20), Action::Instrument(0x20)],
+    );
+    state.set(model.clone());
+    assert!(changed() > 0);
+    assert_eq!(model.browser.shown, before, "the same scan, by identity");
+    let mark = props.get().rows.get(2).map(|row| row.mark);
+    assert_eq!(mark, Some(Mark::Adding));
+
     let model = support::apply(model, [Action::SetFilter("update".into())]);
     state.set(model);
-    assert_eq!(builds.load(std::sync::atomic::Ordering::Relaxed), 1);
     assert_eq!(props.get().rows.len(), 2);
+}
+
+#[test]
+fn mounted_a_page_key_reads_the_last_draw_and_typing_filters_the_list() {
+    let ui = Harness::<SymbolBrowser>::new(model("", Some(0x10), &[]));
+    // Box, filter line and column header leave two rows of list.
+    ui.draw(40, 6);
+    assert!(ui.press(KeyCode::PageDown));
+    assert_eq!(ui.settle(), [Action::SelectFunction(0x20)]);
+    assert_eq!(ui.props().selected_index(), Some(2));
+
+    assert!(ui.press(KeyCode::Char('/')));
+    ui.settle();
+    assert!(ui.press(KeyCode::Char('n')));
+    assert_eq!(ui.settle(), [Action::SetFilter("n".into())]);
+    // The scan has answered: three names hold an `n`, and the selection
+    // stayed where it was.
+    let props = ui.props();
+    assert!(!props.pending);
+    assert_eq!(props.rows.len(), 3);
+    assert!(text(&ui.draw(40, 6)).contains("/ n"));
+
+    assert!(ui.press(KeyCode::Char('o')));
+    ui.settle();
+    let props = ui.props();
+    assert_eq!(props.rows.len(), 1, "only update_nodes holds `no`");
+    assert_eq!(props.selected, Some(0x30), "the selection moved to it");
 }

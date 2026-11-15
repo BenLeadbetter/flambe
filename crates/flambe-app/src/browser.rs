@@ -1,6 +1,13 @@
-//! The symbol browser's state and the one rule both the reducer and the view
-//! need: which functions a filter shows.
+//! The symbol browser's state, the rule for which functions a filter shows,
+//! and the scan that applies it.
+//!
+//! A target can have hundreds of thousands of functions, so nothing here is
+//! done per keypress on the store's thread. The functions a filter shows are a
+//! stored value, [`Shown`], which an effect computes with [`scan`] off the
+//! store's thread and reports back. Until it does, the browser goes on showing
+//! what the last filter showed: see [`Browser::pending`].
 
+use std::ops::{ControlFlow, Range};
 use std::sync::Arc;
 
 use flambe_aquisition::{FunctionEntry, FunctionList};
@@ -16,6 +23,242 @@ pub struct Browser {
     pub selected: Option<u64>,
     /// Keys are going into the filter.
     pub editing: bool,
+    /// The functions listed. Serialises as a count, or `"all"`.
+    pub shown: Shown,
+    /// The filter [`shown`](Browser::shown) answers. It trails
+    /// [`filter`](Browser::filter) while a scan is running.
+    pub shown_for: Arc<str>,
+    /// `shown` is only the first matches for `shown_for`, from a scan that is
+    /// still running.
+    pub partial: bool,
+    /// The scan whose answer the list takes: a count of the times what the
+    /// filter shows has been asked. An answer to an earlier one is dropped.
+    pub scan: u64,
+}
+
+impl Browser {
+    /// A scan for the filter is still running, so what is listed is not yet
+    /// what the filter shows.
+    ///
+    /// ```
+    /// use flambe_app::Browser;
+    ///
+    /// let mut browser = Browser::default();
+    /// assert!(!browser.pending());
+    /// browser.filter = "upd".into();
+    /// assert!(browser.pending(), "the list still answers the old filter");
+    /// browser.shown_for = "upd".into();
+    /// browser.partial = true;
+    /// assert!(browser.pending(), "only the first matches have arrived");
+    /// ```
+    pub fn pending(&self) -> bool {
+        self.partial || self.shown_for != self.filter
+    }
+}
+
+/// Which of a [`FunctionList`]'s functions are listed, in list order.
+///
+/// A stored value. With no filter it is [`Shown::All`] and holds nothing;
+/// otherwise it is the matching entries' indices, ascending. Like the list it
+/// indexes it compares by identity, so `==` is a pointer comparison.
+///
+/// ```
+/// use flambe_app::browser::Shown;
+///
+/// let all = Shown::All;
+/// assert_eq!(all.len(5), 5);
+/// assert_eq!(all.entry(3, 5), Some(3));
+/// assert_eq!(all.entry(5, 5), None);
+///
+/// // Entries 1 and 4 of the five match.
+/// let some = Shown::from(vec![1, 4]);
+/// assert_eq!(some.len(5), 2);
+/// assert_eq!(some.entry(1, 5), Some(4), "the second row is entry 4");
+/// assert_eq!(some.row(4), Some(1), "and entry 4 is the second row");
+/// assert_eq!(some.row(2), None, "entry 2 is not listed");
+///
+/// assert_eq!(some, some.clone(), "a clone is the same scan");
+/// assert_ne!(some, Shown::from(vec![1, 4]));
+/// assert_eq!(serde_json::to_value(&some)?, serde_json::json!(2));
+/// assert_eq!(serde_json::to_value(&all)?, serde_json::json!("all"));
+/// # Ok::<_, serde_json::Error>(())
+/// ```
+#[derive(Debug, Clone, Default)]
+pub enum Shown {
+    #[default]
+    All,
+    Some(Arc<[u32]>),
+}
+
+impl Shown {
+    /// How many rows, of a list of `total` functions.
+    pub fn len(&self, total: usize) -> usize {
+        match self {
+            Shown::All => total,
+            Shown::Some(entries) => entries.len(),
+        }
+    }
+
+    pub fn is_empty(&self, total: usize) -> bool {
+        self.len(total) == 0
+    }
+
+    /// The index in the function list of the entry at `row`.
+    pub fn entry(&self, row: usize, total: usize) -> Option<usize> {
+        match self {
+            Shown::All => (row < total).then_some(row),
+            Shown::Some(entries) => entries.get(row).map(|&entry| entry as usize),
+        }
+    }
+
+    /// The row the function-list entry `entry` is at, by binary search.
+    pub fn row(&self, entry: usize) -> Option<usize> {
+        match self {
+            Shown::All => Some(entry),
+            Shown::Some(entries) => entries.binary_search(&(entry as u32)).ok(),
+        }
+    }
+}
+
+impl From<Vec<u32>> for Shown {
+    /// From entry indices, which must be ascending.
+    fn from(entries: Vec<u32>) -> Shown {
+        Shown::Some(entries.into())
+    }
+}
+
+impl PartialEq for Shown {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Shown::All, Shown::All) => true,
+            (Shown::Some(a), Shown::Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Shown {}
+
+impl Serialize for Shown {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Shown::All => serializer.serialize_str("all"),
+            Shown::Some(entries) => serializer.serialize_u64(entries.len() as u64),
+        }
+    }
+}
+
+/// How many candidates [`scan`] tests between calls to its `progress`.
+pub const SCAN_STEP: usize = 4_096;
+
+/// Find the functions `filter` shows, among those `within` lists.
+///
+/// `within` is [`Shown::All`], or what a filter that `filter` extends showed:
+/// a name containing `upd` contains `up`, so typing a letter need only search
+/// the last scan's matches ([`narrows`] says when).
+///
+/// `progress` is called every [`SCAN_STEP`] candidates with the matches so
+/// far. It can report them early, and it stops the scan by breaking: a scan of
+/// a large binary is long enough to be overtaken by the next keypress.
+///
+/// Returns `None` if `progress` stopped it.
+///
+/// ```
+/// use std::ops::ControlFlow;
+/// use flambe_app::browser::{Shown, scan};
+/// use flambe_aquisition::{FunctionEntry, FunctionList};
+///
+/// let entry = |name: &str, address| FunctionEntry { name: name.into(), address };
+/// let list = FunctionList::new(
+///     "demo".into(),
+///     vec![entry("renderFrame", 1), entry("updateScene", 2), entry("update_nodes", 3)],
+/// );
+/// let on = |_: &[u32]| ControlFlow::Continue(());
+///
+/// let update = scan(&list, "UPDATE", &Shown::All, on).unwrap();
+/// assert_eq!(update.len(list.len()), 2);
+/// assert_eq!(update.entry(0, list.len()), Some(1), "updateScene");
+///
+/// // Narrowing searches only what `update` showed, and finds the same.
+/// let nodes = scan(&list, "update_n", &update, on).unwrap();
+/// assert_eq!(nodes.entry(0, list.len()), Some(2), "update_nodes");
+/// assert_eq!(nodes.len(list.len()), 1);
+///
+/// assert_eq!(scan(&list, "", &Shown::All, on), Some(Shown::All));
+/// ```
+pub fn scan(
+    functions: &FunctionList,
+    filter: &str,
+    within: &Shown,
+    progress: impl FnMut(&[u32]) -> ControlFlow<()>,
+) -> Option<Shown> {
+    if filter.is_empty() {
+        return Some(Shown::All);
+    }
+    let rows = 0..within.len(functions.len());
+    scan_rows(functions, filter, within, rows, progress).map(Shown::from)
+}
+
+/// [`scan`], over only these rows of `within`: the piece of a scan one thread
+/// does. Returns the matching entries' indices, ascending, so the pieces of a
+/// scan joined in row order are the whole of it.
+///
+/// ```
+/// use std::ops::ControlFlow;
+/// use flambe_app::browser::{Shown, scan_rows};
+/// use flambe_aquisition::{FunctionEntry, FunctionList};
+///
+/// let entry = |name: &str, address| FunctionEntry { name: name.into(), address };
+/// let list = FunctionList::new(
+///     "demo".into(),
+///     vec![entry("renderFrame", 1), entry("updateScene", 2), entry("update_nodes", 3)],
+/// );
+/// let on = |_: &[u32]| ControlFlow::Continue(());
+/// assert_eq!(scan_rows(&list, "e", &Shown::All, 0..2, on), Some(vec![0, 1]));
+/// assert_eq!(scan_rows(&list, "e", &Shown::All, 2..3, on), Some(vec![2]));
+/// ```
+pub fn scan_rows(
+    functions: &FunctionList,
+    filter: &str,
+    within: &Shown,
+    rows: Range<usize>,
+    mut progress: impl FnMut(&[u32]) -> ControlFlow<()>,
+) -> Option<Vec<u32>> {
+    let entries = functions.entries();
+    let total = entries.len();
+    let mut matches = Vec::new();
+    for (tested, row) in rows.enumerate() {
+        if tested % SCAN_STEP == 0 && tested > 0 && progress(&matches).is_break() {
+            return None;
+        }
+        let Some(entry) = within.entry(row, total) else {
+            break;
+        };
+        if shows(&entries[entry], filter) {
+            matches.push(entry as u32);
+        }
+    }
+    Some(matches)
+}
+
+/// Whether what `old` showed holds everything `new` shows, so a scan for `new`
+/// need only search it: when `new` contains `old`.
+///
+/// ```
+/// use flambe_app::browser::narrows;
+///
+/// assert!(narrows("upd", "up"), "typing a letter");
+/// assert!(narrows("xUP", "up"), "at either end, in either case");
+/// assert!(!narrows("u", "up"), "deleting one widens");
+/// assert!(!narrows("ux", "up"));
+/// ```
+pub fn narrows(new: &str, old: &str) -> bool {
+    contains_ignore_ascii_case(new, old)
+}
+
+/// Whether `filter` shows this function.
+pub fn shows(entry: &FunctionEntry, filter: &str) -> bool {
+    contains_ignore_ascii_case(&entry.name, filter)
 }
 
 /// The functions `filter` shows, in list order.
@@ -38,18 +281,54 @@ pub fn visible<'a>(
     functions: &'a FunctionList,
     filter: &'a str,
 ) -> impl Iterator<Item = &'a FunctionEntry> + 'a {
-    functions
-        .entries()
-        .iter()
-        .filter(move |e| contains_ignore_ascii_case(&e.name, filter))
+    functions.entries().iter().filter(move |e| shows(e, filter))
 }
 
-/// Substring search ignoring ASCII case, without allocating: a filter runs
-/// over tens of thousands of names per keystroke.
+/// Substring search ignoring ASCII case, without allocating: a scan runs it
+/// over every name in the target, which for a large C++ binary is over a
+/// hundred megabytes of them.
+///
+/// So the names are not walked a byte at a time. `memchr` finds each place the
+/// needle's first byte is, in either case, and only those are compared.
 fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
     let (haystack, needle) = (haystack.as_bytes(), needle.as_bytes());
-    needle.is_empty()
-        || haystack
-            .windows(needle.len())
-            .any(|window| window.eq_ignore_ascii_case(needle))
+    let Some(&first) = needle.first() else {
+        return true;
+    };
+    if needle.len() > haystack.len() {
+        return false;
+    }
+    // NOTE: a match cannot start where the rest of the needle would not fit.
+    let starts = &haystack[..=haystack.len() - needle.len()];
+    memchr::memchr2_iter(
+        first.to_ascii_lowercase(),
+        first.to_ascii_uppercase(),
+        starts,
+    )
+    .any(|at| haystack[at..at + needle.len()].eq_ignore_ascii_case(needle))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::contains_ignore_ascii_case as contains;
+
+    #[test]
+    fn a_needle_is_found_anywhere_in_either_case() {
+        assert!(contains("updateScene", "UPDATE"));
+        assert!(contains("updateScene", "scene"), "at the end");
+        assert!(contains("updateScene", "teS"));
+        assert!(contains("aab", "ab"), "after a false start");
+        assert!(contains("x", "X"));
+        assert!(contains("anything", ""));
+        assert!(contains("", ""));
+    }
+
+    #[test]
+    fn a_needle_that_is_not_there_is_not_found() {
+        assert!(!contains("updateScene", "scenes"), "runs off the end");
+        assert!(!contains("update", "updateScene"), "longer than the name");
+        assert!(!contains("", "a"));
+        assert!(!contains("a_b", "ab"));
+        assert!(!contains("QString::operator[]", "{"), "`[` is not `{{`");
+    }
 }

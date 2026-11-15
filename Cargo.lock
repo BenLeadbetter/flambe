@@ -762,6 +762,7 @@ version = "0.1.0"
 dependencies = [
  "flambe-aquisition",
  "futures",
+ "memchr",
  "rpds",
  "schemars",
  "serde",

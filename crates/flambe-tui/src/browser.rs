@@ -1,23 +1,25 @@
 //! The symbol browser: every function in the target's executable, filtered as
 //! you type, with an `X` beside the ones in the instrumented set.
 //!
-//! The first of the two ways to choose what to instrument (PLAN.md §5). Its
-//! rows are the one expensive prop in the UI, so it zooms in two stages: see
-//! [`SymbolBrowser::zoom`].
+//! The first of the two ways to choose what to instrument (PLAN.md §5).
+//!
+//! A target can have hundreds of thousands of functions, so the props never
+//! hold a row each. They hold [`Rows`], an index into the function list, and
+//! a draw builds only the rows that fit on screen.
 
 use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use flambe_app::browser::visible;
-use flambe_app::{Browser, Functions, Intent, Model, Pane, Probe};
+use flambe_app::browser::Shown;
+use flambe_app::{Functions, Intent, Model, Pane, Probe};
+use flambe_aquisition::FunctionList;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
-use rpds::{HashTrieMapSync, VectorSync};
+use rpds::HashTrieMapSync;
 use throbber_widgets_tui::{Throbber, ThrobberState};
-use uniflow::Reader;
 
 use crate::component::Component;
 use crate::timeline::FOCUS;
@@ -61,8 +63,11 @@ pub struct Props {
     pub editing: bool,
     /// The keys come here.
     pub focused: bool,
-    /// The functions the filter shows, in list order.
-    pub rows: VectorSync<Row>,
+    /// The functions listed, in list order.
+    pub rows: Rows,
+    /// A scan for the filter is still running: the rows are what the last
+    /// filter showed, or the first of what this one does.
+    pub pending: bool,
     pub selected: Option<u64>,
     /// How many functions there are before filtering.
     pub total: usize,
@@ -71,8 +76,71 @@ pub struct Props {
 impl Props {
     /// The selected row's index in [`Props::rows`].
     pub fn selected_index(&self) -> Option<usize> {
-        let selected = self.selected?;
-        self.rows.iter().position(|row| row.address == selected)
+        self.rows.position(self.selected?)
+    }
+}
+
+/// The browser's rows, as an index rather than a row each: the function list,
+/// which of it is listed, and the instrumented set to mark it with.
+///
+/// Three shared values, so it is cheap to build, clone and compare whatever
+/// the size of the target. A [`Row`] is built when it is asked for, which a
+/// draw does only for the rows on screen.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Rows {
+    functions: Option<FunctionList>,
+    shown: Shown,
+    instrumented: HashTrieMapSync<u64, Probe>,
+}
+
+impl Rows {
+    pub fn new(
+        functions: FunctionList,
+        shown: Shown,
+        instrumented: HashTrieMapSync<u64, Probe>,
+    ) -> Rows {
+        Rows {
+            functions: Some(functions),
+            shown,
+            instrumented,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.functions
+            .as_ref()
+            .map_or(0, |functions| self.shown.len(functions.len()))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The row at `index`.
+    pub fn get(&self, index: usize) -> Option<Row> {
+        let functions = self.functions.as_ref()?;
+        let entry = &functions.entries()[self.shown.entry(index, functions.len())?];
+        let mark = match self.instrumented.get(&entry.address) {
+            None => Mark::Off,
+            Some(Probe::Adding) => Mark::Adding,
+            Some(Probe::On(_)) => Mark::On,
+            Some(Probe::Removing(_)) => Mark::Removing,
+        };
+        Some(Row {
+            name: Arc::clone(&entry.name),
+            address: entry.address,
+            mark,
+        })
+    }
+
+    /// The index of the row for the function at `address`, by binary search.
+    pub fn position(&self, address: u64) -> Option<usize> {
+        self.shown.row(self.functions.as_ref()?.position(address)?)
+    }
+
+    /// Up to `count` rows from `top` down: what a draw shows.
+    pub fn window(&self, top: usize, count: usize) -> impl Iterator<Item = Row> + '_ {
+        (top..top.saturating_add(count)).map_while(|index| self.get(index))
     }
 }
 
@@ -109,92 +177,47 @@ impl From<BrowserAction> for Intent {
     }
 }
 
-/// What the rows are built from. Each part compares cheaply: the function list
-/// by identity, the instrumented set as a small map.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Inputs {
-    pub functions: Functions,
-    pub browser: Browser,
-    pub instrumented: HashTrieMapSync<u64, Probe>,
-    // NOTE: a change of focus rebuilds the rows too. It comes from a
-    // keypress, as a filter change does, never from a recording's polls.
-    pub focused: bool,
-}
-
-impl Inputs {
-    pub fn of(model: &Model) -> Inputs {
-        Inputs {
-            functions: model.functions.clone(),
-            browser: model.browser.clone(),
-            instrumented: model.instrumented.clone(),
-            focused: model.focus == Pane::Browser,
-        }
-    }
-}
-
-/// Build the props: filter the list and mark each row. Linear in the number of
-/// functions, which is why [`SymbolBrowser::zoom`] runs it only when its inputs
-/// change.
-pub fn build(inputs: &Inputs) -> Props {
-    let mark = |address| match inputs.instrumented.get(&address) {
-        None => Mark::Off,
-        Some(Probe::Adding) => Mark::Adding,
-        Some(Probe::On(_)) => Mark::On,
-        Some(Probe::Removing(_)) => Mark::Removing,
-    };
-    let browser = &inputs.browser;
-    let base = Props {
-        filter: Arc::clone(&browser.filter),
-        editing: browser.editing,
-        focused: inputs.focused,
-        selected: browser.selected,
-        ..Props::default()
-    };
-    match &inputs.functions {
-        Functions::NotLoaded => base,
-        Functions::Loading => Props {
-            status: Status::Loading,
-            ..base
-        },
-        Functions::Failed(message) => Props {
-            status: Status::Failed(Arc::clone(message)),
-            ..base
-        },
-        Functions::Loaded(list) => {
-            let mut rows = VectorSync::new_sync();
-            for entry in visible(list, &browser.filter) {
-                rows.push_back_mut(Row {
-                    name: Arc::clone(&entry.name),
-                    address: entry.address,
-                    mark: mark(entry.address),
-                });
-            }
-            Props {
-                status: Status::Loaded,
-                module: Some(Arc::clone(list.module())),
-                rows,
-                total: list.len(),
-                ..base
-            }
-        }
-    }
-}
-
 impl Component for SymbolBrowser {
     type Props = Props;
     type Action = BrowserAction;
     type View = View;
     type Key = ();
 
+    /// Cheap whatever the size of the target: the rows are an index, built
+    /// from three shared values. So a recording's ~30 Hz polls, which rerun
+    /// this, cost nothing to speak of.
     fn props(model: &Model) -> Props {
-        build(&Inputs::of(model))
-    }
-
-    /// Two stages: a cheap select of the inputs, deduplicated by uniflow, then
-    /// the row build. A recording's ~30 Hz polls change the model but not these
-    /// inputs, so they never rebuild tens of thousands of rows.
-    fn zoom(model: &Reader<Model>) -> Reader<Props> {
-        model.map(|m| Inputs::of(&m)).map(|inputs| build(&inputs))
+        let browser = &model.browser;
+        let base = Props {
+            filter: Arc::clone(&browser.filter),
+            editing: browser.editing,
+            focused: model.focus == Pane::Browser,
+            selected: browser.selected,
+            ..Props::default()
+        };
+        match &model.functions {
+            Functions::NotLoaded => base,
+            Functions::Loading => Props {
+                status: Status::Loading,
+                ..base
+            },
+            Functions::Failed(message) => Props {
+                status: Status::Failed(Arc::clone(message)),
+                ..base
+            },
+            Functions::Loaded(list) => Props {
+                status: Status::Loaded,
+                module: Some(Arc::clone(list.module())),
+                rows: Rows::new(
+                    list.clone(),
+                    browser.shown.clone(),
+                    model.instrumented.clone(),
+                ),
+                pending: browser.pending(),
+                total: list.len(),
+                ..base
+            },
+        }
     }
 
     fn key(_: &Self::Props) {}
@@ -251,6 +274,9 @@ impl Component for SymbolBrowser {
             Status::Failed(why) => Some(format!("Could not read the symbols: {why}")),
             Status::Loaded if props.total == 0 => {
                 Some("No function symbols. Is the binary stripped?".to_string())
+            }
+            Status::Loaded if props.rows.is_empty() && props.pending => {
+                Some("searching…".to_string())
             }
             Status::Loaded if props.rows.is_empty() => {
                 Some(format!("No function matches \"{}\".", props.filter))
@@ -327,7 +353,10 @@ fn filter_line(props: &Props) -> Line<'static> {
         spans.push(Span::raw(" ").reversed());
     }
     if props.status == Status::Loaded {
-        spans.push(Span::raw(format!("   {} of {}", props.rows.len(), props.total)).dim());
+        // NOTE: the ellipsis says the count is not settled: a scan for the
+        // filter is still running.
+        let more = if props.pending { "…" } else { "" };
+        spans.push(Span::raw(format!("   {}{more} of {}", props.rows.len(), props.total)).dim());
     }
     Line::from(spans)
 }
@@ -351,9 +380,7 @@ fn draw_rows(props: &Props, view: &mut View, frame: &mut Frame, area: Rect) {
     let selected = props.selected;
     let lines: Vec<Line> = props
         .rows
-        .iter()
-        .skip(view.top)
-        .take(height)
+        .window(view.top, height)
         .map(|row| {
             let mark = match row.mark {
                 Mark::Off => " ",

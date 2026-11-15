@@ -6,15 +6,41 @@
 pub mod harness;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use flambe_app::{Action, Model, Target, reduce};
+use std::ops::ControlFlow;
+
+use flambe_app::browser::scan;
+use flambe_app::{Action, Command, Model, Target, reduce};
 use flambe_aquisition::FunctionSpec;
 use flambe_aquisition::testing::{BASE, Scripted, session_with};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::{Frame, Terminal, backend::TestBackend};
 
+/// Run `actions` through the real reducer. A filter's scan, which the store
+/// runs as an effect, is run here on the spot, so the model comes back with
+/// its answer in.
 pub fn apply(model: Model, actions: impl IntoIterator<Item = Action>) -> Model {
-    actions.into_iter().fold(model, |m, a| reduce(m, a).0)
+    actions.into_iter().fold(model, |model, action| {
+        let (model, command) = reduce(model, action);
+        let Some(Command::Filter {
+            scan: ticket,
+            functions,
+            filter,
+            within,
+        }) = command
+        else {
+            return model;
+        };
+        let on = |_: &[u32]| ControlFlow::Continue(());
+        let shown = scan(&functions, &filter, &within, on).expect("nothing stops the scan");
+        let filtered = Action::Filtered {
+            scan: ticket,
+            filter,
+            shown,
+            complete: true,
+        };
+        reduce(model, filtered).0
+    })
 }
 
 /// Run `script` through a recording, as the store would, and return the model

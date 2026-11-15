@@ -8,6 +8,7 @@
 //! [`reducer`] is the one uniflow runs. It calls [`reduce`] and turns the command
 //! into an effect with [`effect`]. Everything impure lives in that second step.
 
+use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
 use std::sync::Arc;
@@ -17,7 +18,7 @@ use uniflow::{Context, Effect};
 
 use crate::acquisition::Failure;
 use crate::action::{Action, Op};
-use crate::browser::visible;
+use crate::browser::{self, Shown};
 use crate::deps::Deps;
 use crate::model::{Functions, Model, Notice, Pane, Phase, Probe};
 use crate::viewport::{self, Viewport};
@@ -32,7 +33,7 @@ use flambe_aquisition::{CallRef, FunctionList, ProbeId};
 pub const POLL_INTERVAL: Duration = Duration::from_millis(33);
 
 /// What the reducer asks acquisition to do. Plain data, so it can be asserted on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Attach(u32),
     Start,
@@ -42,6 +43,14 @@ pub enum Command {
     Detach,
     /// Read the main executable's functions, for the symbol browser.
     LoadFunctions,
+    /// Find the functions `filter` shows, searching those `within` lists.
+    /// `scan` is the answer's ticket: see [`crate::Browser::scan`].
+    Filter {
+        scan: u64,
+        functions: FunctionList,
+        filter: Arc<str>,
+        within: Shown,
+    },
     Instrument(u64),
     Uninstrument {
         address: u64,
@@ -197,13 +206,29 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
                     Ok(list) => Functions::Loaded(list),
                     Err(message) => Functions::Failed(message),
                 };
-                reselect(&mut model);
+                // NOTE: a filter typed before the attach, or kept from the
+                // last one, has shown nothing of this list yet.
+                show(&mut model, Shown::All, "".into(), false);
+                filter(&mut model)
+            } else {
+                None
             }
-            None
         }
-        Action::SetFilter(filter) => {
-            model.browser.filter = filter;
-            reselect(&mut model);
+        Action::SetFilter(text) => {
+            model.browser.filter = text;
+            filter(&mut model)
+        }
+        Action::Filtered {
+            scan,
+            filter,
+            shown,
+            complete,
+        } => {
+            // NOTE: a scan overtaken by another keypress, or by a detach,
+            // answers a question nobody is asking any more.
+            if scan == model.browser.scan {
+                show(&mut model, shown, filter, !complete);
+            }
             None
         }
         Action::EditFilter(on) => {
@@ -299,21 +324,77 @@ fn forget_target(model: &mut Model) {
     model.instrumented = Default::default();
     model.browser.selected = None;
     model.browser.editing = false;
+    model.browser.shown = Shown::All;
+    model.browser.shown_for = Arc::clone(&model.browser.filter);
+    model.browser.partial = false;
+    model.browser.scan += 1;
 }
 
-/// Keep the selection if the filter still shows it; otherwise select the first
-/// function it does show.
+/// The filter changed, or the list under it did: show what it shows.
+///
+/// With no filter that is everything, at once. Otherwise it is a scan, which
+/// is the effect's work: the list goes on showing what it did until the answer
+/// arrives as [`Action::Filtered`].
+fn filter(model: &mut Model) -> Option<Command> {
+    // NOTE: whatever happens next, an answer still on its way is to a
+    // question no longer asked.
+    model.browser.scan += 1;
+    let text = Arc::clone(&model.browser.filter);
+    let Some(functions) = model.functions.loaded().cloned() else {
+        show(model, Shown::All, text, false);
+        return None;
+    };
+    if text.is_empty() {
+        show(model, Shown::All, text, false);
+        return None;
+    }
+    let browser = &model.browser;
+    if !browser.pending() {
+        return None;
+    }
+    // NOTE: only a whole answer can be searched in place of the list.
+    let narrows = !browser.partial && browser::narrows(&text, &browser.shown_for);
+    let within = if narrows {
+        browser.shown.clone()
+    } else {
+        Shown::All
+    };
+    Some(Command::Filter {
+        scan: browser.scan,
+        functions,
+        filter: text,
+        within,
+    })
+}
+
+/// List `shown`, the answer to `filter`, and keep the selection on a function
+/// the browser's filter shows.
+fn show(model: &mut Model, shown: Shown, filter: Arc<str>, partial: bool) {
+    model.browser.shown = shown;
+    model.browser.shown_for = filter;
+    model.browser.partial = partial;
+    reselect(model);
+}
+
+/// Keep the selection if the filter shows it; otherwise select the first
+/// function listed.
 fn reselect(model: &mut Model) {
+    let browser = &model.browser;
     let Some(functions) = model.functions.loaded() else {
         model.browser.selected = None;
         return;
     };
-    let filter = &model.browser.filter;
-    let selected = model.browser.selected;
-    if selected.is_some_and(|address| visible(functions, filter).any(|e| e.address == address)) {
+    // NOTE: asked of the function, not of the list. The first matches of a
+    // scan need not hold a selection that the whole answer will.
+    let kept = browser
+        .selected
+        .and_then(|address| functions.position(address))
+        .is_some_and(|entry| browser::shows(&functions.entries()[entry], &browser.filter));
+    if kept {
         return;
     }
-    model.browser.selected = visible(functions, filter).next().map(|e| e.address);
+    let first = browser.shown.entry(0, functions.len());
+    model.browser.selected = first.map(|entry| functions.entries()[entry].address);
 }
 
 fn instrument(model: &mut Model, address: u64) -> Option<Command> {
@@ -392,6 +473,12 @@ pub fn effect(command: Command) -> Effect<Action, Deps> {
                     load_functions(&acquisition, read).await,
                 ));
             }
+            Command::Filter {
+                scan: ticket,
+                functions,
+                filter,
+                within,
+            } => scan(ctx, ticket, functions, filter, within).await,
             Command::Instrument(address) => {
                 ctx.dispatch(match acquisition.instrument(address).await {
                     Ok(probe) => Action::Instrumented { address, probe },
@@ -443,6 +530,90 @@ async fn load_functions(
         Err(e) => warn!(module = %name, "could not read functions: {e}"),
     }
     result.map_err(Arc::from)
+}
+
+/// How many matches a scan reports ahead of the rest: more than a screenful,
+/// so the list on screen is right long before a long scan ends.
+pub const FIRST_MATCHES: usize = 256;
+
+/// A scan of fewer rows than this stays on one thread: it is over before more
+/// could be started.
+const ROWS_PER_THREAD: usize = 4 * browser::SCAN_STEP;
+
+/// Scan the function list off the store's thread, on every core, and report
+/// what the filter shows: the first matches as soon as there are
+/// [`FIRST_MATCHES`], then all of them. Nothing, if a newer scan overtakes
+/// this one.
+async fn scan(
+    ctx: Context<Action, Deps>,
+    ticket: u64,
+    functions: FunctionList,
+    filter: Arc<str>,
+    within: Shown,
+) {
+    let scans = ctx.deps().scans.clone();
+    scans.begin(ticket);
+    let began = Instant::now();
+    let found = tokio::task::spawn_blocking(move || {
+        let filtered = |shown: Shown, complete: bool| Action::Filtered {
+            scan: ticket,
+            filter: Arc::clone(&filter),
+            shown,
+            complete,
+        };
+        if filter.is_empty() {
+            ctx.dispatch(filtered(Shown::All, true));
+            return Some(functions.len());
+        }
+        let rows = within.len(functions.len());
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(rows / ROWS_PER_THREAD)
+            .max(1);
+        let piece = rows.div_ceil(threads).max(1);
+        let scan_piece = |index: usize| {
+            let rows = (index * piece).min(rows)..((index + 1) * piece).min(rows);
+            let mut reported = false;
+            browser::scan_rows(&functions, &filter, &within, rows, |matches| {
+                if !scans.is_latest(ticket) {
+                    return ControlFlow::Break(());
+                }
+                // NOTE: only the first piece's matches are the first of the
+                // whole scan's.
+                if index == 0 && !reported && matches.len() >= FIRST_MATCHES {
+                    reported = true;
+                    ctx.dispatch(filtered(Shown::from(matches.to_vec()), false));
+                }
+                ControlFlow::Continue(())
+            })
+        };
+        let pieces: Vec<Option<Vec<u32>>> = std::thread::scope(|scope| {
+            let others: Vec<_> = (1..threads)
+                .map(|index| scope.spawn(move || scan_piece(index)))
+                .collect();
+            let first = scan_piece(0);
+            let joined = others.into_iter().map(|piece| match piece.join() {
+                Ok(piece) => piece,
+                Err(panic) => std::panic::resume_unwind(panic),
+            });
+            std::iter::once(first).chain(joined).collect()
+        });
+        // NOTE: joined in row order, so the indices stay ascending.
+        let matches = pieces.into_iter().collect::<Option<Vec<_>>>()?.concat();
+        let rows = matches.len();
+        ctx.dispatch(filtered(Shown::from(matches), true));
+        Some(rows)
+    })
+    .await;
+    match found {
+        Ok(Some(rows)) => debug!(
+            rows,
+            us = began.elapsed().as_micros() as u64,
+            "functions filtered"
+        ),
+        Ok(None) => debug!("a filter scan was overtaken"),
+        Err(e) => warn!("filtering the functions panicked: {e}"),
+    }
 }
 
 /// An instrumenting call failed. An ended session is the session's news, not

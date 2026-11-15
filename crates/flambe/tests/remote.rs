@@ -280,7 +280,11 @@ async fn a_function_chosen_in_the_browser_is_traced_until_it_is_taken_out() {
         .await
         .unwrap();
     let model = client
-        .wait_until(TIMEOUT, |m| m["browser"]["filter"] == "flambe_probe_a")
+        // NOTE: the filter's scan answers later: `shown_for` catches up with
+        // `filter`, and `partial` clears, when the list is what it shows.
+        .wait_until(TIMEOUT, |m| {
+            m["browser"]["shown_for"] == "flambe_probe_a" && m["browser"]["partial"] == false
+        })
         .await
         .unwrap();
     let address = model["browser"]["selected"]

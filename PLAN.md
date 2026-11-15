@@ -581,7 +581,9 @@ Constraints inherited from M0 — see
   `SymbolIndex`, which reads the Mach-O symbol table the way `nm` does, local symbols
   included. No new research is needed. To plan for:
   - **Names are demangled for display and filtering.** A Rust binary has tens of
-    thousands of symbols, one per generic instantiation, so the filter has to be quick.
+    thousands of symbols, one per generic instantiation, and a large C++ one has
+    hundreds of thousands. So the filter is scanned for off the store's thread, and
+    the browser builds only the rows on screen (docs/m3-app.md, 3c).
   - **Inlining.** A function inlined everywhere has no symbol and cannot appear. A
     function inlined at _some_ call sites has a symbol, but those inlined copies bypass
     the probe, so its call count is silently low. See open question 6.

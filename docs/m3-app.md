@@ -635,7 +635,7 @@ or removes the selected function on the live target.
 | `flambe_aquisition::read_functions` | a module's functions from its Mach-O on disk, demangled, deduplicated, sorted         | `FunctionList`'s doctest, `tests/acquisition.rs` (live)            |
 | `Session::main_module`              | the executable, as the backend reports it                                             | `tests/acquisition.rs` (live)                                      |
 | `flambe-app`                        | `Functions`, `Browser`, the instrumented set; their intents, reducer arms and effects | `tests/reducer.rs`, `tests/store.rs`, `browser::visible`'s doctest |
-| `flambe-tui::browser`               | the browser component, with its two-stage zoom                                        | `tests/browser.rs`                                                 |
+| `flambe-tui::browser`               | the browser component; its rows are an index, built only for the screen               | `tests/browser.rs`                                                 |
 | `flambe-tui::timeline::flame`       | the flame graph's slot until slice 4: counts of the instrumented set and its calls    | `tests/timeline.rs`                                                |
 | `remote.rs`                         | filter, instrument, record, uninstrument, record, against the demo target             | `a_function_chosen_in_the_browser_is_traced_until_it_is_taken_out` |
 
@@ -650,6 +650,19 @@ or removes the selected function on the live target.
   model's `==` never walks 100,000 names, and it serialises as `{module, count}`.
 - **The selection is an address.** It survives the filter changing around it. When the
   filter hides it, the reducer moves it to the first function shown.
+- **What a filter shows is a stored value, found by an effect.** `Browser::shown` is
+  `Shown`: everything, or the matching entries' indices. `SetFilter` puts the text in
+  the model at once and asks for a scan (`Command::Filter`). The scan runs on a blocking
+  thread across every core and answers with `Action::Filtered`: the first 256 matches as
+  soon as it has them, then all of them. Until then the browser lists what the last
+  filter showed, with `…` after the count. A filter that extends the last one searches
+  only the last answer. Each scan carries a ticket the reducer counts
+  (`Browser::scan`), so an answer to an overtaken filter is dropped, and an overtaken
+  scan stops early.
+- **The props never hold a row per function.** They hold `Rows`, an index over the
+  function list, `Shown` and the instrumented set. A draw builds the rows that fit, and
+  the selected row is found by binary search (`FunctionList::position`). So moving the
+  selection or instrumenting a function costs the same on any size of target.
 - **Browser actions name their function.** `on_key` resolves the selected row against
   the props, so `i` dispatches `Instrument { address }`. Remote control drives the same
   intents, and the E2E test does.
@@ -660,22 +673,28 @@ or removes the selected function on the live target.
 - **While the filter is being edited, the browser gets every key first.** So `q`,
   `space` and `/` are text, while `ctrl-c` still quits.
 
-**How big the list gets.** Measured on Flambé's own debug binary, 115,227 functions:
+**How big the list gets.** Measured on 2026-11-15 on a build of Mixxx, a C++ and Qt
+application: 741,381 functions, whose demangled names come to 130 MB.
 
-| Build   | read and demangle | build rows, no filter | build rows, filtered |
-| ------- | ----------------- | --------------------- | -------------------- |
-| release | 123 ms            | 5 ms                  | 8–10 ms              |
-| debug   | 1.2 s             | 44 ms                 | 150–157 ms           |
+| Build   | read and demangle, before | after  |
+| ------- | ------------------------- | ------ |
+| release | 3.2 s                     | 0.58 s |
+| debug   | 46.7 s                    | 1.9 s  |
 
-The demo target has 838 functions, read in 9 ms in debug.
-
-- **The spinner earns its place.** A second and more of reading in a debug build is
-  long enough to need one.
-- **Filtering is instant in release but laggy in debug,** at ~150 ms a keystroke on a
-  binary this size. The rows rebuild only when the filter, the list or the
-  instrumented set changes (the two-stage zoom), never on a recording's polls. If debug
-  typing bites, the fix is to lower-case the names once at read time.
-- Measured with a throwaway test, not kept, as for the lanes.
+- **Demangling was the cost, and it now runs on every core.** `nm` is quick on the same
+  binary because it does not demangle. `read_functions` also picks one name per address
+  before demangling, and no longer builds the name map only `SymbolIndex` needs.
+  `cargo run -p flambe-aquisition --example read-functions -- <binary>` times it.
+- **A debug build optimises its dependencies and the acquisition crate** (the
+  workspace `Cargo.toml`'s `profile.dev.package`). Unoptimised `cpp_demangle` was most
+  of the 46.7 s.
+- **A keypress used to build a row per function:** 741,381 rows into an `rpds` vector
+  on every move of the selection, which took seconds. The decisions above replace that.
+- **One scan of every name** takes 20–160 ms on one thread in release, depending on how
+  common the filter's first letter is, so it is shared across the cores. Live against
+  Mixxx in a debug build, a filter settled 25–260 ms after it was sent over the socket,
+  and narrowing `engi` to `engine` took 25 ms.
+- The demo target has 874 functions, read in about 10 ms in debug.
 
 **Seen, not done:**
 
