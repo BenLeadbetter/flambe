@@ -102,6 +102,10 @@ through MCP.** Don't hand the user steps to follow.
    - `SelectCall` names a call by `thread`, `depth` and `index` in its row, and only
      in a frozen capture; the model's `selected` shows what took. `Focus` with
      `"Timeline"` or `"Browser"` moves the keys, as `T` and `B` do.
+   - `SetViewport` zooms and scrolls: `"Fit"`, `{"Follow":{"per_column":d}}` or
+     `{"At":{"start":s,"per_column":d}}`, where a duration is
+     `{"secs":…,"nanos":…}`. The model's `viewport` is what took, snapped to a column
+     and a zoom step. A recording follows at 10 ms; a freeze fits.
    - A socket path must fit in 104 bytes, so put `--socket` under `/tmp`, not the
      scratchpad.
    - Finish with `Detach`, not `Quit`. `Quit` ends the headless Flambé the MCP server

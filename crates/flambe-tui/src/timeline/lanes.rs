@@ -2,10 +2,10 @@
 //! row per thread.
 //!
 //! The lanes are built at draw time
-//! ([`Lanes::build`](flambe_aquisition::Lanes::build)), always over the whole
-//! capture.
+//! ([`Lanes::build`](flambe_aquisition::Lanes::build)), over the time the view
+//! shows, on the flame chart's scale.
 
-use flambe_aquisition::{Bucket, Capture, Lanes, RunState, Window};
+use flambe_aquisition::{Bucket, Capture, Lanes, RunState, TimeScale, Window};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
@@ -13,10 +13,20 @@ use ratatui::style::{Color, Style};
 use super::label;
 
 /// Draw a lane per thread into `rows`: its label in the gutter, then its run
-/// state across `track`'s columns. Returns `false`, drawing nothing, when
-/// there is no room or nothing to draw.
-pub fn draw(buffer: &mut Buffer, rows: Rect, track: Rect, capture: &Capture) -> bool {
-    let Some(lanes) = Lanes::build(capture, &Window::all(), track.width) else {
+/// state across `track`'s columns, on `scale`. Returns `false`, drawing
+/// nothing, when there is no room or nothing to draw.
+pub fn draw(
+    buffer: &mut Buffer,
+    rows: Rect,
+    track: Rect,
+    capture: &Capture,
+    scale: TimeScale,
+) -> bool {
+    // NOTE: a window over the scale's range, in as many columns, makes the
+    // lanes' scale the same value as the chart's.
+    let (from, to) = scale.range();
+    let window = Window::all().between(from, to);
+    let Some(lanes) = Lanes::build(capture, &window, scale.columns().min(track.width)) else {
         return false;
     };
     // NOTE: one row is kept back to say how many threads did not fit, rather

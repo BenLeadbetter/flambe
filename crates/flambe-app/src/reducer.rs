@@ -20,6 +20,7 @@ use crate::action::{Action, Op};
 use crate::browser::visible;
 use crate::deps::Deps;
 use crate::model::{Functions, Model, Notice, Pane, Phase, Probe};
+use crate::viewport::{self, Viewport};
 use flambe_aquisition::{CallRef, FunctionList, ProbeId};
 
 /// How often the poll loop drains the target while recording.
@@ -96,6 +97,9 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
                 model.phase = Phase::Recording { capture: id };
                 model.capture = None;
                 model.selected = None;
+                model.viewport = Viewport::Follow {
+                    per_column: viewport::DEFAULT,
+                };
                 model.notice = None;
                 Some(Command::Poll)
             } else {
@@ -121,6 +125,8 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
         Action::CaptureFrozen(capture) => {
             model.capture = Some(capture);
             model.phase = Phase::Idle;
+            // NOTE: inspecting begins from the whole capture.
+            model.viewport = Viewport::Fit;
             None
         }
         Action::AcquisitionFailed { op, message } => {
@@ -152,6 +158,7 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
             forget_target(&mut model);
             if capture.is_some() {
                 model.capture = capture;
+                model.viewport = Viewport::Fit;
             }
             None
         }
@@ -164,8 +171,16 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
             }
             None
         }
-        Action::SelectCall(call) => {
-            select_call(&mut model, call);
+        Action::SelectCall { call, viewport } => {
+            if select_call(&mut model, call) {
+                if let Some(viewport) = viewport {
+                    set_viewport(&mut model, viewport);
+                }
+            }
+            None
+        }
+        Action::SetViewport(viewport) => {
+            set_viewport(&mut model, viewport);
             None
         }
         Action::Detach => detach(&mut model),
@@ -254,14 +269,25 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
 /// Only in a frozen capture. While recording, the capture is replaced every
 /// poll, and a depth can shift under a call that was running when recording
 /// began (see `flambe_aquisition::callindex`, "Levels").
-fn select_call(model: &mut Model, call: Option<CallRef>) {
+///
+/// Returns whether the selection is now `call`.
+fn select_call(model: &mut Model, call: Option<CallRef>) -> bool {
     let Some(call) = call else {
         model.selected = None;
-        return;
+        return true;
     };
     let frozen = model.capture.as_ref().filter(|c| c.is_frozen());
-    if frozen.is_some_and(|c| c.calls().call(call).is_some()) {
+    let held = frozen.is_some_and(|c| c.calls().call(call).is_some());
+    if held {
         model.selected = Some(call);
+    }
+    held
+}
+
+/// Show `viewport`, on the grid and a zoom step, if there is a capture to show.
+fn set_viewport(model: &mut Model, viewport: Viewport) {
+    if model.capture.is_some() {
+        model.viewport = viewport.snapped();
     }
 }
 

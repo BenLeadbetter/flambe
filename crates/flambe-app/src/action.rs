@@ -14,6 +14,7 @@ use std::sync::Arc;
 use flambe_aquisition::{CallRef, Capture, CaptureId, FunctionList, ProbeId};
 
 use crate::model::{Pane, Target};
+use crate::viewport::Viewport;
 
 /// Which acquisition operation failed, so the reducer knows which phase to
 /// fall back to.
@@ -25,7 +26,9 @@ pub enum Op {
     Freeze,
 }
 
-#[derive(Debug, Clone)]
+/// Compares as cheaply as the model does: a capture by identity, never by its
+/// events. So a test can say which action it expects.
+#[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     // From the user.
     Attach(u32),
@@ -35,8 +38,14 @@ pub enum Action {
     /// Give the keys to a pane.
     Focus(Pane),
     /// Select a call in the flame chart, or with `None` select none. Only a
-    /// call in the frozen capture on screen can be selected.
-    SelectCall(Option<CallRef>),
+    /// call in the frozen capture on screen can be selected. A `viewport` is
+    /// where to move the timeline to show it, and is taken only with it.
+    SelectCall {
+        call: Option<CallRef>,
+        viewport: Option<Viewport>,
+    },
+    /// What the timeline shows. See [`Viewport`].
+    SetViewport(Viewport),
     /// The symbol browser's filter. See [`crate::browser::visible`].
     SetFilter(Arc<str>),
     EditFilter(bool),

@@ -546,6 +546,7 @@ fn nesting_is_rows_and_a_cut_call_is_open_where_it_was_cut() {
                     left: true,
                     right: false
                 },
+                clipped: Open::default(),
             },
             Span::Call {
                 func: last,
@@ -555,6 +556,7 @@ fn nesting_is_rows_and_a_cut_call_is_open_where_it_was_cut() {
                     left: false,
                     right: true
                 },
+                clipped: Open::default(),
             },
         ]
     );
@@ -565,8 +567,35 @@ fn nesting_is_rows_and_a_cut_call_is_open_where_it_was_cut() {
             from: 1,
             to: 3,
             open: Open::default(),
+            clipped: Open::default(),
         }]
     );
+
+    // A view of 200..=349 in three columns cuts the inner call's start and the
+    // outer call's end. The outer one stays open on the left, where the
+    // capture cut it, and is clipped only on the right, where the view did.
+    let view = TimeScale::new((200, 349), 3).expect("scale");
+    let zoomed = FlameChart::build(&capture, &Window::all(), view);
+    assert_eq!(
+        zoomed,
+        FlameChart::from_intervals(&intervals(&capture, &Window::all()), view)
+    );
+    let ends = |depth| match row(&zoomed, 0, depth)[0] {
+        Span::Call { open, clipped, .. } => (open, clipped),
+        other => panic!("{other:?}"),
+    };
+    let (left, right) = (
+        Open {
+            left: true,
+            right: false,
+        },
+        Open {
+            left: false,
+            right: true,
+        },
+    );
+    assert_eq!(ends(0), (left, right), "outer: open left, clipped right");
+    assert_eq!(ends(1), (Open::default(), left), "inner: clipped left");
 }
 
 #[test]
@@ -807,17 +836,29 @@ fn the_index_lays_out_the_same_chart_as_every_interval_at_every_width() {
             continue;
         };
         let reference = intervals(&capture, &Window::all());
-        for columns in [1, 2, 3, 7, 10, 57, 100, 300, 2_000] {
-            let scale = TimeScale::new(span, columns).expect("scale");
-            assert_eq!(
-                FlameChart::build(&capture, &Window::all(), scale),
-                FlameChart::from_intervals(&reference, scale),
-                "seed {seed}, {columns} columns"
-            );
-            checked += 1;
+        // NOTE: the whole capture, then views into it as a zoom would draw:
+        // a middle slice, one cut at the start, and one running past the end.
+        let (first, last) = span;
+        let third = (last - first) / 3;
+        let ranges = [
+            span,
+            (first + third, last - third),
+            (first, first + third),
+            (last - third, last + 2 * third),
+        ];
+        for range in ranges {
+            for columns in [1, 2, 3, 7, 10, 57, 100, 300, 2_000] {
+                let scale = TimeScale::new(range, columns).expect("scale");
+                assert_eq!(
+                    FlameChart::build(&capture, &Window::all(), scale),
+                    FlameChart::from_intervals(&reference, scale),
+                    "seed {seed}, {range:?}, {columns} columns"
+                );
+                checked += 1;
+            }
         }
     }
-    assert!(checked > 300, "{checked}");
+    assert!(checked > 1_200, "{checked}");
 }
 
 #[test]
@@ -893,4 +934,84 @@ fn a_column_of_many_short_calls_is_counted_exactly() {
             "{columns} columns"
         );
     }
+}
+
+#[test]
+fn the_state_index_lays_out_the_same_lanes_as_every_event() {
+    use flambe_aquisition::{CaptureMeta, Event, EventKind, Function, ProbeCost, Recorder};
+    let states = [
+        RunState::Running,
+        RunState::Waiting,
+        RunState::Uninterruptible,
+        RunState::Halted,
+        RunState::Unknown,
+    ];
+    let mut checked = 0;
+    for seed in 0..12 {
+        let mut r = Recorder::new(CaptureMeta {
+            pid: 1,
+            backend: std::sync::Arc::from("test"),
+            started_at: 0,
+            frozen_at: None,
+            wall_clock_unix_nanos: None,
+            probe_cost: ProbeCost::UNKNOWN,
+            instrumented: rpds::VectorSync::new_sync(),
+        });
+        let t = r.tables_mut();
+        let (module, name) = (t.strings.intern("target"), t.strings.intern("f"));
+        let f = t.functions.intern(Function {
+            name,
+            raw_name: None,
+            module,
+            address: Some(0x10),
+            module_offset: Some(0x10),
+        });
+        // NOTE: calls between the states, so the walk has events to skip, and
+        // several thousand states a thread, so a row spans sealed blocks.
+        let mut rng = Lcg(seed);
+        let threads = 1 + seed % 3;
+        let mut clocks = vec![0u64; threads as usize];
+        for _ in 0..6_000 + 1_000 * seed {
+            let t = rng.next(threads) as usize;
+            clocks[t] += [0, 1, 40, 1_000][rng.next(4) as usize];
+            let kind = match rng.next(4) {
+                0 => EventKind::FunctionEnter(f),
+                1 => EventKind::FunctionExit(f),
+                _ => EventKind::ThreadSwitch {
+                    state: states[rng.next(5) as usize],
+                },
+            };
+            r.push(Event {
+                timestamp: clocks[t],
+                thread: ThreadId(t as u32 + 1),
+                cpu: None,
+                kind,
+            });
+        }
+        let capture = if seed % 2 == 0 {
+            r.freeze(clocks.iter().copied().max().unwrap_or(0))
+        } else {
+            r.snapshot()
+        };
+        let (first, last) = capture.span().expect("span");
+        let third = (last - first) / 3;
+        let windows = [
+            Window::all(),
+            Window::all().between(first + third, last - third),
+            Window::all().between(last - third, last + 2 * third),
+            Window::all().between(first, first),
+        ];
+        for window in &windows {
+            for columns in [1, 3, 10, 100, 2_000] {
+                assert_eq!(
+                    Lanes::build(&capture, window, columns),
+                    Lanes::from_events(&capture, window, columns),
+                    "seed {seed}, {:?}, {columns} columns",
+                    window.range()
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked, 12 * 4 * 5);
 }

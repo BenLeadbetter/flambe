@@ -17,17 +17,39 @@
 //! Each becomes the action of the same name.
 //!
 //! ```
+//! use std::time::Duration;
 //! use flambe_app::{Action, Intent};
+//! use flambe_app::viewport::Viewport;
 //!
 //! let parse = |s| serde_json::from_str::<Intent>(s);
 //! assert_eq!(parse(r#""ToggleRecording""#)?, Intent::ToggleRecording);
 //! assert_eq!(parse(r#"{"Attach":{"pid":42}}"#)?, Intent::Attach { pid: 42 });
 //!
+//! // A call, and optionally where to scroll to show it. A `Duration` is
+//! // serde's: whole seconds and the nanoseconds past them.
 //! let intent = parse(r#"{"SelectCall":{"thread":7,"depth":1,"index":0}}"#)?;
 //! assert!(matches!(
 //!     Action::from(intent),
-//!     Action::SelectCall(Some(call)) if call.thread.0 == 7 && call.depth == 1
+//!     Action::SelectCall { call: Some(call), viewport: None }
+//!         if call.thread.0 == 7 && call.depth == 1
 //! ));
+//! let shown = parse(
+//!     r#"{"SetViewport":{"viewport":{"At":{
+//!         "start":{"secs":1,"nanos":500000000},
+//!         "per_column":{"secs":0,"nanos":10000000}}}}}"#,
+//! )?;
+//! assert_eq!(
+//!     shown,
+//!     Intent::SetViewport {
+//!         viewport: Viewport::At {
+//!             start: Duration::from_millis(1_500),
+//!             per_column: Duration::from_millis(10),
+//!         },
+//!     }
+//! );
+//! assert_eq!(parse(r#"{"SetViewport":{"viewport":"Fit"}}"#)?, Intent::SetViewport {
+//!     viewport: Viewport::Fit,
+//! });
 //!
 //! // `Detached` is an action, but only an effect produces it. It is not an
 //! // intent, so no client can forge it.
@@ -42,6 +64,7 @@ use flambe_aquisition::{CallRef, ThreadId};
 
 use crate::action::Action;
 use crate::model::Pane;
+use crate::viewport::Viewport;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Intent {
@@ -57,14 +80,24 @@ pub enum Intent {
     Focus { pane: Pane },
     /// Select a call in the flame chart: the `index`th call, in time order, at
     /// `depth` (outermost `0`) on `thread`. Only in a frozen capture. The
-    /// model's `selected` is the selected call.
+    /// model's `selected` is the selected call. With `viewport`, the timeline
+    /// moves there too, as it does to bring a call into view.
     SelectCall {
         thread: u32,
         depth: usize,
         index: usize,
+        #[serde(default)]
+        viewport: Option<Viewport>,
     },
     /// Select no call.
     ClearCall,
+    /// What the timeline shows: `"Fit"` (the whole capture), `{"Follow":
+    /// {"per_column": d}}` (the newest time, `d` per column) or `{"At":
+    /// {"start": s, "per_column": d}}` (from `s` after the capture's start).
+    /// The zoom is put on the nearest step (1, 2 or 5 of a power of ten, 100 ns
+    /// to 10 s) and the start on a column boundary. The model's `viewport` is
+    /// what was set.
+    SetViewport { viewport: Viewport },
     /// Show only the functions whose name contains `text`, ignoring case, in
     /// the symbol browser. The selection moves to the first one shown if the
     /// selected function is filtered out.
@@ -94,12 +127,20 @@ impl From<Intent> for Action {
                 thread,
                 depth,
                 index,
-            } => Action::SelectCall(Some(CallRef {
-                thread: ThreadId(thread),
-                depth,
-                index,
-            })),
-            Intent::ClearCall => Action::SelectCall(None),
+                viewport,
+            } => Action::SelectCall {
+                call: Some(CallRef {
+                    thread: ThreadId(thread),
+                    depth,
+                    index,
+                }),
+                viewport,
+            },
+            Intent::ClearCall => Action::SelectCall {
+                call: None,
+                viewport: None,
+            },
+            Intent::SetViewport { viewport } => Action::SetViewport(viewport),
             Intent::SetFilter { text } => Action::SetFilter(text.into()),
             Intent::EditFilter { on } => Action::EditFilter(on),
             Intent::SelectFunction { address } => Action::SelectFunction(address),

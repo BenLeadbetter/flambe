@@ -195,7 +195,13 @@ fn select(model: &Model, index: usize) -> Model {
         depth: 0,
         index,
     };
-    apply(model.clone(), [Action::SelectCall(Some(call))])
+    apply(
+        model.clone(),
+        [Action::SelectCall {
+            call: Some(call),
+            viewport: None,
+        }],
+    )
 }
 
 #[test]

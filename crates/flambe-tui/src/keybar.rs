@@ -109,7 +109,16 @@ pub fn line(props: &Props) -> Line<'static> {
         }
         Pane::Timeline => {
             if props.frozen {
-                keys.extend(["[hl] along", "[k] caller", "[j] callee", "[esc] none"]);
+                keys.extend([
+                    "[hjkl] call",
+                    "[+-] zoom",
+                    "[z] fit",
+                    "[0] all",
+                    "[HL] scroll",
+                    "[esc] none",
+                ]);
+            } else if props.recording {
+                keys.extend(["[+-] zoom", "[HL] scroll", "[G] follow"]);
             }
             keys.push("[B] symbols");
         }

@@ -6,9 +6,10 @@
 > M3 is under way: its first slice — the store, acquisition as an effect, logging and
 > `space` record/freeze in a bare TUI — is done, and so are its second (thread lanes with a
 > time selection), third (the symbol browser) and fourth (the flame chart of instrumented
-> calls), and the first half of its fifth (a call index, so the chart is built at the
-> view's size) and the first part of its second half (key focus and one selected call).
-> Time zoom keys and everything after are still design intent. This document captures that intent and the order in which to attack it.
+> calls), and its fifth (a call index, so the chart is built at the view's size; key
+> focus and one selected call; and time zoom, scroll and follow mode). What comes after
+> M3 is still design intent. This document captures that intent and the order in which
+> to attack it.
 >
 > **Direction change (2026-11-13): the views show instrumented calls only.** Sampled
 > stacks no longer feed any view. A fresh capture is empty except for the thread lanes,
@@ -567,7 +568,7 @@ Constraints inherited from M0 — see
 - `flambe-app`: the uniflow store on tokio, the action set, and acquisition wired in as
   an `Effect`. Build and test this _without_ a terminal first — the point of splitting
   `app` from `tui` is that it can be.
-- Thread lanes, coloured by polled `RunState`, with a selectable time window. (CPU lanes
+- Thread lanes, coloured by polled `RunState`, on the flame chart's time scale. (CPU lanes
   were dropped: `Event::cpu` is always `None`, because nothing without kernel scheduling
   data can say which core an event ran on. Run state is the scheduling evidence we
   actually have.) Run state comes from a **thread-state poll** in the agent: `thread_info`
@@ -637,31 +638,32 @@ Constraints inherited from M0 — see
   rebuilt graph (`state.rs`, `handle_flamegraph_replacement`), and its "top" table of
   functions by own and total time.
 
-- **Time zoom and scroll, shared by the lanes and the flame chart.** Today the lanes
-  stretch the whole capture across the screen, so a column's span of time changes as
-  the capture grows and whenever the terminal is resized. Instead:
+- **Time zoom and scroll, shared by the lanes and the flame chart** (done,
+  docs/m3-app.md 5b-2). A column is a fixed span of time, so a resize shows more or less
+  time rather than stretching what is there:
 
-  - **A viewport in the model**: a start instant and a zoom, **nanoseconds per column**,
-    separate from the selection `Window` that projections and statistics use. Not a
-    from–to range: with a fixed time per column, a resize shows more or less time
-    rather than stretching what is there.
-  - **A default zoom** to begin each capture with, so the screen is a stable interval
-    of time from the start. While recording, the capture grows linearly across it.
+  - **A viewport in the model** (`flambe_app::viewport`): `Fit` (the whole capture),
+    `Follow` (the newest time) or `At` a start, each with a zoom as a `Duration` per
+    column. The modes that need the terminal's width are resolved when drawn, so the
+    model never holds layout. A key works out the new place from the last draw and
+    asks for it explicitly, so a remote client can ask for the same.
   - **Columns on a fixed grid.** Column boundaries fall on whole multiples of the zoom
     from the capture's start, and scrolling moves by whole columns. Nothing is
     re-bucketed by scrolling or by the capture growing, so the lanes do not flicker.
-  - **Zoom in steps** (1, 2, 5, 10, 20 ms per column, and so on), so "one column is
-    20 ms" stays a round number. Zoom in and out about the selected call (`+`/`-`);
-    zoom to fit it (`z`); scroll (`ctrl-h`/`ctrl-l`); back to the default (`0`).
-    Selecting a call off-screen scrolls just enough to show it.
-  - **Follow mode.** When a live recording reaches the right edge, the viewport scrolls
-    to keep the newest time in view, like `tail -f`. Scrolling by hand leaves follow
-    mode, and a key (`End`, say) returns to it. Whether it is on by default is a
-    setting (open question 21).
-  - **A bearing.** Once the lanes show a viewport rather than the whole capture, the
-    axis needs to show where the viewport sits in the capture (open question 20).
-  - **Edge cuts.** A call cut by the viewport's edge runs plain to the edge; `‹`/`›`
-    stay for calls the capture itself only half saw.
+  - **Zoom in steps** (1, 2 or 5 of a power of ten, 100 ns to 10 s per column), so "one
+    column is 20 ms" stays a round number. `+`/`-` zoom about the selected call, `z`
+    fits it, `0` shows the whole capture, and `H`/`L` scroll half a view. Selecting a
+    call off-screen scrolls just enough to show it.
+  - **Follow mode.** A recording follows the newest time at 10 ms a column, like
+    `tail -f`. Scrolling by hand leaves follow mode, and `G` returns to it. A freeze
+    fits the whole capture. The defaults are constants until there is a configuration
+    (open question 21).
+  - **A bearing.** The bottom border is a scrollbar over the whole capture, and the
+    lanes' title gives the range shown (open question 20).
+  - **Edge cuts.** A call cut by the viewport's edge runs its name to the edge;
+    `‹`/`›` stay for calls the capture itself only half saw.
+  - **The lanes read a state index**, as the chart reads the call index, so a zoom or a
+    scroll costs the view's states and not the capture's events.
 
 - **Key focus and one selected call** (done, docs/m3-app.md 5b-1). The time cursor and
   its marquee selection are gone: a range of time fed nothing, and the loop needs a
@@ -669,12 +671,12 @@ Constraints inherited from M0 — see
   cyan; the key bar lists the focused pane's keys. In the timeline `h`/`l` move along a
   row, `k` to the caller and `j` to the first callee, crossing bands at a band's top or
   bottom (`CallIndex::step`). The selected call is what the Call stack tab (M4) shows
-  the callers of, and what zoom (5b-2) is anchored on.
+  the callers of, and what zoom is anchored on.
 
 - `space` record/freeze against a live process.
 - Logging to both sinks, since from here on stdout is unavailable for debugging.
 
-> **Status: slices 1–4, 5a and 5b-1 done.** Built so far:
+> **Status: slices 1–5 done (5a, 5b-1, 5b-2).** Built so far:
 >
 > - `flambe-app`, and the `flambe` binary with both log sinks;
 > - a `flambe-tui` shell that records and freezes a live process;
@@ -685,11 +687,25 @@ Constraints inherited from M0 — see
 > - a call index the recorder keeps as events arrive, from which the chart is built at
 >   the view's size, whatever the size of the capture;
 > - key focus between the timeline and the browser, and one selected call, walked with
->   `hjkl`.
+>   `hjkl`;
+> - a viewport: zoom, scroll and follow mode over the lanes and the chart, with a
+>   scrollbar for a bearing, and the lanes read from a state index.
 >
 > The TUI is built from components under one policy (§4, UI components). Findings:
-> [docs/m3-app.md](docs/m3-app.md). Next is 5b-2: time zoom, scroll and follow mode, over
-> the index's query, anchored on the selected call.
+> [docs/m3-app.md](docs/m3-app.md). Still open in M3: zoom in the depth axis, which
+> the flame chart bullet above asks for; time is the only axis that zooms so far.
+>
+> The things worth carrying forward from slice 5b-2:
+>
+> - **Width-dependent modes are resolved at draw time.** The model holds `Fit` or
+>   `Follow`, never a start the terminal's width decides; the component turns a key into
+>   an explicit `At` from what it last drew.
+> - **The plain definitions earned their keep again.** Checking the chart against
+>   `from_intervals` on views narrower than the capture found that a still-running call
+>   was drawn past the capture's end. The lanes now have the same pair (`build` against
+>   `from_events`).
+> - **Measure before indexing.** A lanes rebuild was 25 ms in debug at a million calls, so
+>   per-keypress zoom needed the state index; with it, 0.11 ms.
 >
 > The things worth carrying forward from slice 5a:
 >
@@ -1101,8 +1117,8 @@ New questions raised by the instrumented-only views:
     viewport (start, nanoseconds per column) lives in the model, which also settles the
     zoom half of question 10. Since 5b-1 (2026-11-14) a selection is one call, not a
     range of time, so "zoom to selection" is "fit the selected call" and keeps it, and
-    the keys are vim-style (PLAN.md M3). Still to decide: how the axis shows the
-    viewport within the whole capture. (**open** — 5b-2.)
+    the keys are vim-style (PLAN.md M3). (**Answered**, M3 5b-2: the bottom border is a
+    scrollbar over the whole capture, and the lanes' title gives the range shown.)
 21. **Where does Flambé's configuration live, and what goes in it first?** The default
     zoom, whether follow mode starts on, and the key bindings are the first settings.
     Candidates:

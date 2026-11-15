@@ -95,6 +95,7 @@ pub mod lanes;
 pub mod navigate;
 pub mod session;
 mod shared;
+pub mod states;
 pub mod symbols;
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -118,8 +119,9 @@ pub use flame::{Band, FlameChart, Row, Span};
 pub use gecko::{ExportReport, GeckoError, ImportReport};
 pub use intern::{FuncId, Function, StackId, Symbol};
 pub use lanes::{Bucket, Lane, Lanes, TimeScale};
-pub use navigate::{CallRef, Step};
+pub use navigate::{CallRef, Grid, Step};
 pub use session::{IngestStats, Session};
+pub use states::{State, StateIndex, StateRow};
 pub use symbols::{
     FunctionEntry, FunctionList, Module, ModuleMap, ResolvedFrame, SymbolError, SymbolIndex,
     read_functions,

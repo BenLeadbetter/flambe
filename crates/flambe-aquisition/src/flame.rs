@@ -43,6 +43,7 @@ use rpds::VectorSync;
 use crate::callindex::{CallIndex, CallRow};
 use crate::calls::{Intervals, Open};
 use crate::capture::Capture;
+use crate::clock::Nanos;
 use crate::intern::FuncId;
 use crate::lanes::TimeScale;
 use crate::thread::ThreadId;
@@ -58,7 +59,12 @@ pub enum Span {
         func: FuncId,
         from: u16,
         to: u16,
+        /// The ends the capture did not see.
         open: Open,
+        /// The ends the capture saw but the scale cuts off: the call runs on
+        /// past the drawn range. Never set where `open` is, so it says only
+        /// what the view hides.
+        clipped: Open,
     },
     /// Adjacent columns holding calls shorter than two columns. `calls`
     /// counts each call once, in the run its first column is in.
@@ -168,7 +174,9 @@ impl FlameChart {
     /// let band = chart.bands().next().unwrap();
     /// let spans: Vec<Span> = band.rows.get(0).unwrap().spans.iter().copied().collect();
     /// assert_eq!(spans, [
-    ///     Span::Call { func: work, from: 1, to: 4, open: Default::default() },
+    ///     Span::Call {
+    ///         func: work, from: 1, to: 4, open: Default::default(), clipped: Default::default(),
+    ///     },
     ///     Span::Dense { from: 6, to: 7, calls: 10_000 },
     /// ]);
     /// ```
@@ -178,10 +186,11 @@ impl FlameChart {
             .threads(capture)
             .filter_map(|thread| {
                 let calls = index.thread(thread)?;
+                let seen = capture.span()?;
                 let mut rows: Vec<Row> = calls
                     .rows()
                     .map(|row| Row {
-                        spans: spans(&lay_out(row, scale)),
+                        spans: spans(&lay_out(row, scale, seen)),
                     })
                     .collect();
                 // NOTE: a depth with no call in view leaves an empty row,
@@ -236,18 +245,27 @@ impl FlameChart {
     /// let band = chart.bands().next().unwrap();
     /// let spans: Vec<Span> = band.rows.get(0).unwrap().spans.iter().copied().collect();
     /// assert_eq!(spans, [
-    ///     Span::Call { func: work, from: 1, to: 4, open: Default::default() },
+    ///     Span::Call {
+    ///         func: work, from: 1, to: 4, open: Default::default(), clipped: Default::default(),
+    ///     },
     ///     Span::Dense { from: 6, to: 7, calls: 3 },
     /// ]);
     /// ```
     pub fn from_intervals(intervals: &Intervals, scale: TimeScale) -> FlameChart {
+        let (lo, hi) = scale.range();
         let mut rows: BTreeMap<(ThreadId, u16), RowBuilder> = BTreeMap::new();
         for interval in intervals.iter() {
-            let from = scale.column_of(interval.start);
-            let to = scale.column_of(interval.end);
+            if interval.end < lo || interval.start > hi {
+                continue;
+            }
+            // NOTE: what is drawn is the part in range, so that is what must
+            // be wide enough to name.
+            let (start, end) = (interval.start.max(lo), interval.end.min(hi));
+            let from = scale.column_of(start);
+            let to = scale.column_of(end);
             let row = rows.entry((interval.thread, interval.depth)).or_default();
             let cut = interval.open.left || interval.open.right;
-            if !cut && !wide(scale, interval.duration()) {
+            if !cut && !wide(scale, end - start) {
                 row.dense(from, to);
             } else {
                 row.calls.push(Span::Call {
@@ -255,13 +273,14 @@ impl FlameChart {
                     from,
                     to,
                     open: interval.open,
+                    clipped: clipped(scale, interval.start, interval.end, interval.open),
                 });
             }
         }
 
         let bands = intervals
             .threads()
-            .map(|thread| {
+            .filter_map(|thread| {
                 // NOTE: a call at depth d means calls at every depth above it
                 // were open, so depths come contiguous; an empty row fills any
                 // gap regardless, so a row's index is always its depth.
@@ -274,7 +293,9 @@ impl FlameChart {
                         spans: spans(built),
                     });
                 }
-                Band { thread, rows: band }
+                // NOTE: as `build` does, a thread with no call in range has
+                // no band.
+                (!band.is_empty()).then_some(Band { thread, rows: band })
             })
             .collect();
         FlameChart { scale, bands }
@@ -297,6 +318,16 @@ impl FlameChart {
     }
 }
 
+/// The ends of a call from `start` to `end` that `scale` cuts off, leaving out
+/// any the capture itself did not see.
+fn clipped(scale: TimeScale, start: Nanos, end: Nanos, open: Open) -> Open {
+    let (lo, hi) = scale.range();
+    Open {
+        left: !open.left && start < lo,
+        right: !open.right && end > hi,
+    }
+}
+
 /// One row of the index laid across `scale`, as
 /// [`FlameChart::from_intervals`] lays out the same calls.
 ///
@@ -305,8 +336,12 @@ impl FlameChart {
 /// are counted in one step, from two positions in the row, and only the last
 /// is looked at, since it may run on. A call with an open end is never
 /// counted in bulk: it is drawn by name however short.
-fn lay_out(row: &CallRow, scale: TimeScale) -> RowBuilder {
-    let (lo, hi) = scale.range();
+///
+/// `seen` is the capture's span. An open end is held as the clock's extreme,
+/// and is drawn only as far as the capture saw, even where the scale runs
+/// past it.
+fn lay_out(row: &CallRow, scale: TimeScale, seen: (Nanos, Nanos)) -> RowBuilder {
+    let (lo, hi) = (scale.range().0.max(seen.0), scale.range().1.min(seen.1));
     let open = row.open();
     let n = row.len();
     let at = |i: usize| *row.get(i).expect("searched within the row");
@@ -331,6 +366,7 @@ fn lay_out(row: &CallRow, scale: TimeScale) -> RowBuilder {
                 from,
                 to,
                 open: slot.open,
+                clipped: clipped(scale, slot.start, slot.end, slot.open),
             });
             i += 1;
             continue;
@@ -380,6 +416,7 @@ fn spans(row: &RowBuilder) -> VectorSync<Span> {
             from,
             to,
             open,
+            clipped,
         } = call
         else {
             continue;
@@ -395,6 +432,7 @@ fn spans(row: &RowBuilder) -> VectorSync<Span> {
             from,
             to,
             open,
+            clipped,
         });
     }
     let mut run: Option<(u16, u16, u32)> = None;

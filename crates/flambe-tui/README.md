@@ -74,10 +74,16 @@ process. Each component has a file in `tests/` covering:
    props-dependent case.
 3. **`render`**, into ratatui's `TestBackend`, asserting on text, colour and modifiers.
 4. **`From<Action> for Intent`**, mapping each action to the intent it becomes.
+5. **Mounted**, on [`Harness`](tests/support/harness.rs): the component as the shell
+   mounts it, reading a `uniflow::State<Model>` the test changes underneath it and
+   dispatching into a context that records what it is sent. This covers what the pure
+   tests cannot: a key that reads the layout of the last draw (a zoom works out where
+   to go from what was drawn), the reader updating with no key pressed, and the exact
+   store `Action` a key ends as, after the mapping through `Intent`.
 
-`tests/shell.rs` adds the layout, the key routing, and one glue test. In that test a
-mounted shell reads from a `uniflow::State` and dispatches into a store that records
-what it is sent.
+uniflow's `Context` is made only by a store, so the recording context (`Sent`) is a
+store that reduces nothing and writes each action down. `tests/shell.rs` uses it too,
+for the layout and the key routing.
 
 **This is why E2E tests do not test the UI.** The tests in `crates/flambe/tests/` drive
 the real binary over its socket and assert on the **model**. The UI is covered here,

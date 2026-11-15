@@ -18,6 +18,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::browser::Browser;
+use crate::viewport::Viewport;
 
 /// Where the attachment and the recording are.
 ///
@@ -141,6 +142,9 @@ pub struct Model {
     pub selected: Option<CallRef>,
     /// The pane the keys go to.
     pub focus: Pane,
+    /// What part of the capture the timeline shows. Kept snapped to the grid
+    /// and the zoom steps.
+    pub viewport: Viewport,
     pub notice: Option<Notice>,
     /// The target's functions, for the symbol browser.
     pub functions: Functions,

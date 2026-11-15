@@ -9,17 +9,31 @@
 //! axis below. No part can disagree about which column an instant is in.
 //!
 //! A selection is one call, never a range of time. With the keys, `h`/`l`
-//! move along a row, `k` to the caller and `j` to the first callee, crossing
-//! into the next band at the top or bottom of one (see
+//! move along a row a column at a time, `k` to the caller and `j` to the
+//! first callee, crossing into the next band at the top or bottom of one (see
 //! [`CallIndex::step`](flambe_aquisition::CallIndex::step)). It is what the
 //! Call stack tab will show the callers of.
 //!
+//! The view and the selection work together: zoom and scroll get to a place
+//! in time, and the keys pick a call there. With no call selected, or the
+//! selected one out of view, the first key selects a call in the middle of
+//! the view (see [`CallIndex::near`](flambe_aquisition::CallIndex::near)). A
+//! step along a row passes over the calls that start in the same column, so
+//! crossing the view is at most a press a column; the calls it passes over
+//! are reached by zooming in, until each has a column of its own.
+//!
+//! The time shown is the model's [`Viewport`], resolved against the track's
+//! width when drawn (see [`flambe_app::viewport`]). A zoom or scroll key works
+//! out the new place from that last draw and asks for it explicitly, so the
+//! model never needs to know how wide the terminal is. The bottom border is a
+//! scrollbar over the whole capture, and the title gives the range shown.
+//!
 //! It draws in two layers. The lanes and the flame chart are the costly
-//! part, and read only the capture and what is instrumented ([`ChartKey`]),
-//! so they are [cached](Component::CACHED). The paint, the focus accent and
-//! the axis read the selection and the focus, cost little, and are the
-//! overlay. So selecting a call, or a change elsewhere on screen, rebuilds
-//! nothing.
+//! part, and read only the capture, the viewport and what is instrumented
+//! ([`ChartKey`]), so they are [cached](Component::CACHED). The paint, the
+//! focus accent, the axis and the scrollbar read the selection and the focus,
+//! cost little, and are the overlay. So selecting a call, or a change
+//! elsewhere on screen, rebuilds nothing.
 //!
 //! Every row keeps a fixed [`GUTTER`] of labels on the left and lays time
 //! across the rest, the [track](split). The gutter is a fixed width, not the
@@ -31,10 +45,12 @@ pub mod flame;
 pub mod lanes;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent};
+use flambe_app::viewport::{Resolved, Viewport, Zoom};
 use flambe_app::{Intent, Model, Pane, Phase, Probe};
-use flambe_aquisition::{CallRef, Capture, Nanos, Slot, Step, ThreadId, TimeScale, Window};
+use flambe_aquisition::{CallRef, Capture, Grid, Nanos, Slot, Step, ThreadId, TimeScale, Window};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -59,6 +75,8 @@ pub struct Props {
     pub selected: Option<CallRef>,
     /// The keys come here.
     pub focused: bool,
+    /// What part of the capture to show.
+    pub viewport: Viewport,
     /// Functions on the live target.
     pub instrumented: usize,
     /// Functions on their way in or out.
@@ -76,10 +94,28 @@ impl Props {
         self.capture.as_ref().and_then(|c| c.span())
     }
 
+    /// How long the capture ran, first instant to last.
+    pub fn length(&self) -> Option<Duration> {
+        self.span().map(|(a, b)| Duration::from_nanos(b - a))
+    }
+
+    /// When `slot` ran, from the start of the capture. A half-seen call's open
+    /// end is the capture's edge, as far as it was seen.
+    pub fn offsets(&self, slot: Slot) -> Option<(Duration, Duration)> {
+        let (first, last) = self.span()?;
+        let at = |t: Nanos| Duration::from_nanos(t.clamp(first, last) - first);
+        Some((at(slot.start), at(slot.end)))
+    }
+
     /// The selected call, with the capture it is in.
     pub fn selected_call(&self) -> Option<(&Capture, Slot)> {
         let capture = self.capture.as_deref()?;
         Some((capture, *capture.calls().call(self.selected?)?))
+    }
+
+    /// Whether the view follows the newest time.
+    pub fn following(&self) -> bool {
+        self.phase.is_recording() && matches!(self.viewport, Viewport::Follow { .. })
     }
 }
 
@@ -98,6 +134,7 @@ pub fn bands(capture: &Capture) -> Vec<ThreadId> {
 pub struct ChartKey {
     pub phase: Phase,
     pub capture: Option<Arc<Capture>>,
+    pub viewport: Viewport,
     pub instrumented: usize,
     pub pending: usize,
 }
@@ -115,6 +152,8 @@ pub struct Placed {
 /// Layout from the last draw.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct View {
+    /// The viewport as it was drawn: what a zoom or a scroll moves from.
+    pub resolved: Option<Resolved>,
     /// The scale the lanes and the chart were drawn on.
     pub scale: Option<TimeScale>,
     /// The lanes' rows over the track, which a selected call's span of time
@@ -128,19 +167,26 @@ pub struct View {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimelineAction {
-    Select(CallRef),
+    /// Select a call, and move the view to show it if it is off-screen.
+    Select {
+        call: CallRef,
+        viewport: Option<Viewport>,
+    },
     ClearSelection,
+    Show(Viewport),
 }
 
 impl From<TimelineAction> for Intent {
     fn from(action: TimelineAction) -> Intent {
         match action {
-            TimelineAction::Select(call) => Intent::SelectCall {
+            TimelineAction::Select { call, viewport } => Intent::SelectCall {
                 thread: call.thread.0,
                 depth: call.depth,
                 index: call.index,
+                viewport,
             },
             TimelineAction::ClearSelection => Intent::ClearCall,
+            TimelineAction::Show(viewport) => Intent::SetViewport { viewport },
         }
     }
 }
@@ -158,6 +204,7 @@ fn select(model: &Model) -> Props {
         capture: model.capture.clone(),
         selected: model.selected,
         focused: model.focus == Pane::Timeline,
+        viewport: model.viewport,
         instrumented,
         pending: model.instrumented.size() - instrumented,
     }
@@ -178,33 +225,83 @@ impl Component for Timeline {
         ChartKey {
             phase: props.phase,
             capture: props.capture.clone(),
+            viewport: props.viewport,
             instrumented: props.instrumented,
             pending: props.pending,
         }
     }
 
-    /// With the focus, over a frozen capture: `h`/`l` (or the arrows) select
-    /// the call before or after on its row, `k` its caller and `j` its first
-    /// callee. The first press selects the first call. `esc` selects none.
-    fn on_key(props: &Props, _: &View, key: KeyEvent) -> Option<TimelineAction> {
+    /// With the focus. Over a frozen capture, `h`/`l` (or the arrows) select
+    /// the first call of the column before or after on its row, `k` its
+    /// caller and `j` its first callee, scrolling to it if it is off-screen.
+    /// With no call selected, or the selected one out of view, any of them
+    /// selects the call in the middle of the view instead. `esc` selects none.
+    ///
+    /// Over any capture, `+` (or `=`) and `-` zoom about the selected call (or
+    /// the middle of the view), `z` fits the view to the selected call, `0`
+    /// shows the whole capture, `H` and `L` scroll half a view, and `G` (or
+    /// `end`) follows the newest time while recording. Each works out where
+    /// the view goes from the last draw, and asks for that place.
+    fn on_key(props: &Props, view: &View, key: KeyEvent) -> Option<TimelineAction> {
         if !props.focused {
             return None;
         }
+        let show = |viewport: Viewport| Some(TimelineAction::Show(viewport));
         let step = match key.code {
             KeyCode::Left | KeyCode::Char('h') => Step::Left,
             KeyCode::Right | KeyCode::Char('l') => Step::Right,
             KeyCode::Up | KeyCode::Char('k') => Step::Up,
             KeyCode::Down | KeyCode::Char('j') => Step::Down,
             KeyCode::Esc => return props.selected.map(|_| TimelineAction::ClearSelection),
-            _ => return None,
+            KeyCode::Char('0') => {
+                return (props.viewport != Viewport::Fit)
+                    .then_some(Viewport::Fit)
+                    .and_then(show);
+            }
+            KeyCode::Char('G') | KeyCode::End if props.phase.is_recording() => {
+                let per_column = view.resolved?.per_column;
+                return (!props.following())
+                    .then_some(Viewport::Follow { per_column })
+                    .and_then(show);
+            }
+            code => return move_view(props, view.resolved?, code).and_then(show),
         };
         // NOTE: resolved here, against the props, so the action names the
         // call it selects and replays exactly.
         let capture = props.capture.as_ref().filter(|c| c.is_frozen())?;
-        capture
-            .calls()
-            .step(&bands(capture), props.selected, step)
-            .map(TimelineAction::Select)
+        let calls = capture.calls();
+        let bands = bands(capture);
+        let call = match (view.resolved, props.span()) {
+            (Some(resolved), Some((origin, _))) => {
+                let nanos = |d: Duration| origin + d.as_nanos() as Nanos;
+                let shown = (
+                    nanos(resolved.start),
+                    nanos(resolved.end()).saturating_sub(1),
+                );
+                let in_view = props
+                    .selected_call()
+                    .is_some_and(|(_, slot)| slot.start <= shown.1 && slot.end >= shown.0);
+                if in_view {
+                    let grid = Grid {
+                        origin,
+                        width: resolved.per_column.as_nanos() as Nanos,
+                    };
+                    calls.step(&bands, props.selected, step, grid)?
+                } else {
+                    // NOTE: start from what is on screen, not from the start of
+                    // the capture or a call scrolled out of sight.
+                    calls.near(&bands, props.selected, shown)?
+                }
+            }
+            _ => calls.step(&bands, props.selected, step, Grid::EXACT)?,
+        };
+        let viewport = match (view.resolved, calls.call(call)) {
+            (Some(resolved), Some(&slot)) => {
+                props.offsets(slot).and_then(|span| resolved.reveal(span))
+            }
+            _ => None,
+        };
+        Some(TimelineAction::Select { call, viewport })
     }
 
     /// The lanes and the flame chart, leaving the axis's rows blank.
@@ -222,22 +319,28 @@ impl Component for Timeline {
         ])
         .areas(area);
         let (_, track) = split(area);
-        // NOTE: the scale the lanes are built on (`Lanes::build` over
-        // `Window::all()` resolves to the capture's span), so the flame chart
-        // and the lanes agree column for column.
-        let scale = props
-            .span()
+        // NOTE: one scale for the lanes and the flame chart, so they agree
+        // column for column.
+        let resolved = props
+            .length()
             .filter(|_| props.phase != Phase::Detached)
-            .and_then(|span| TimeScale::new(span, track.width));
+            .map(|length| props.viewport.resolve(length, track.width));
+        let scale = resolved
+            .zip(props.span())
+            .and_then(|(resolved, (origin, _))| resolved.scale(origin));
 
         // NOTE: the top border is drawn with or without lanes, so the focus
         // always has a frame to show on.
-        let block = Block::default().borders(Borders::TOP).title(title(props));
+        let block = Block::default()
+            .borders(Borders::TOP)
+            .title(title(props, resolved));
         let rows = block.inner(lanes_area);
         frame.render_widget(block, lanes_area);
-        let drawn = match &props.capture {
-            Some(capture) if !capture.is_empty() && props.phase != Phase::Detached => {
-                lanes::draw(frame.buffer_mut(), rows, track, capture).then_some(rows)
+        let drawn = match (&props.capture, scale) {
+            (Some(capture), Some(scale))
+                if !capture.is_empty() && props.phase != Phase::Detached =>
+            {
+                lanes::draw(frame.buffer_mut(), rows, track, capture, scale).then_some(rows)
             }
             _ => {
                 frame.render_widget(Paragraph::new(empty_lanes(props)), rows);
@@ -248,6 +351,7 @@ impl Component for Timeline {
 
         let scale = drawn.and(scale);
         *view = View {
+            resolved: scale.and(resolved),
             scale,
             lanes: drawn.filter(|_| scale.is_some()).map(|rows| Rect {
                 y: rows.y,
@@ -268,7 +372,17 @@ impl Component for Timeline {
         {
             paint(frame.buffer_mut(), view, scale, call, slot);
         }
-        axis::draw(frame, view.axis, view.track, props, view.scale);
+        axis::draw(
+            frame,
+            view.axis,
+            view.track,
+            props,
+            view.scale,
+            view.resolved,
+        );
+        if let (Some(resolved), Some(length)) = (view.resolved, props.length()) {
+            scrollbar(frame.buffer_mut(), area, view.track, resolved, length);
+        }
         if props.focused {
             accent(frame.buffer_mut(), area);
         }
@@ -291,11 +405,88 @@ fn accent(buffer: &mut Buffer, area: Rect) {
     }
 }
 
-fn title(props: &Props) -> String {
+/// Where the view goes for a zoom or a scroll key, from where it was drawn.
+fn move_view(props: &Props, resolved: Resolved, code: KeyCode) -> Option<Viewport> {
+    let half = i32::from((resolved.columns / 2).max(1));
+    match code {
+        KeyCode::Char('+') | KeyCode::Char('=') | KeyCode::Char('-') => {
+            let zoom = if code == KeyCode::Char('-') {
+                Zoom::Out
+            } else {
+                Zoom::In
+            };
+            // NOTE: about the selected call's start; `zoom` falls back to the
+            // middle of the view when that is off-screen.
+            let about = props
+                .selected_call()
+                .and_then(|(_, slot)| props.offsets(slot))
+                .map_or(resolved.end(), |(start, _)| start);
+            Some(resolved.zoom(about, zoom))
+        }
+        KeyCode::Char('z') => {
+            let (_, slot) = props.selected_call()?;
+            Some(resolved.fit(props.offsets(slot)?))
+        }
+        KeyCode::Char('H') => Some(resolved.scroll(-half, props.length()?)),
+        KeyCode::Char('L') => Some(resolved.scroll(half, props.length()?)),
+        _ => None,
+    }
+    .filter(|&viewport| viewport != props.viewport)
+}
+
+/// The bottom border as a scrollbar: the whole capture across the track, and
+/// the part in view drawn heavier.
+fn scrollbar(buffer: &mut Buffer, area: Rect, track: Rect, resolved: Resolved, length: Duration) {
+    if area.height == 0 || track.width == 0 {
+        return;
+    }
+    let length = length.as_nanos() as u64;
+    let Some(whole) = TimeScale::new((0, length), track.width) else {
+        return;
+    };
+    let (start, end) = (
+        resolved.start.as_nanos() as u64,
+        resolved.end().as_nanos() as u64,
+    );
+    if start > length {
+        return;
+    }
+    let (from, to) = (
+        whole.column_of(start),
+        whole.column_of(end.saturating_sub(1)),
+    );
+    let y = area.bottom() - 1;
+    for column in from..=to {
+        buffer[(track.x + column, y)].set_symbol("━");
+    }
+}
+
+fn title(props: &Props, resolved: Option<Resolved>) -> String {
+    // NOTE: as many decimals as tell one column from the next.
+    let decimals = match resolved.map(|r| r.per_column) {
+        Some(w) if w < Duration::from_micros(1) => 9,
+        Some(w) if w < Duration::from_millis(1) => 6,
+        Some(w) if w < Duration::from_millis(10) => 3,
+        _ => 2,
+    };
+    let at = |d: Duration| format!("{:.decimals$}s", d.as_secs_f64());
+    let place = match (resolved, props.length()) {
+        (Some(r), Some(length)) => {
+            format!(
+                " · {}–{} of {}",
+                at(r.start),
+                at(r.end().min(length)),
+                at(length)
+            )
+        }
+        _ => String::new(),
+    };
     match (&props.capture, props.phase) {
         (_, Phase::Detached) => " Threads ".to_string(),
-        (Some(c), Phase::Recording { .. }) => format!(" Threads · recording capture {} ", c.id()),
-        (Some(c), _) => format!(" Threads · capture {}, frozen ", c.id()),
+        (Some(c), Phase::Recording { .. }) => {
+            format!(" Threads · recording capture {}{place} ", c.id())
+        }
+        (Some(c), _) => format!(" Threads · capture {}, frozen{place} ", c.id()),
         (None, _) => " Threads ".to_string(),
     }
 }

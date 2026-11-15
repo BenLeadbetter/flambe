@@ -1,7 +1,11 @@
 //! The time axis, under the flame graph: a row that spans the selected
-//! call's columns, then what it is and when, and the lanes' legend. Its
-//! bottom border closes the timeline against the footer.
+//! call's columns, then what it is and when (or how much time a column is),
+//! and the lanes' legend. Its bottom border closes the timeline against the
+//! footer, and is the timeline's scrollbar.
 
+use std::time::Duration;
+
+use flambe_app::viewport::Resolved;
 use flambe_aquisition::{Nanos, RunState, TimeScale};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -18,11 +22,18 @@ pub const HEIGHT: u16 = 3;
 
 /// Draw the axis into `area`, its ruler across `track`'s columns. Without a
 /// scale there is nothing to point at, so only the border is drawn.
-pub fn draw(frame: &mut Frame, area: Rect, track: Rect, props: &Props, scale: Option<TimeScale>) {
+pub fn draw(
+    frame: &mut Frame,
+    area: Rect,
+    track: Rect,
+    props: &Props,
+    scale: Option<TimeScale>,
+    resolved: Option<Resolved>,
+) {
     let block = Block::default().borders(Borders::BOTTOM);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let (Some(scale), Some((origin, _))) = (scale, props.span()) else {
+    let (Some(scale), Some(resolved), Some((origin, _))) = (scale, resolved, props.span()) else {
         return;
     };
     let [row, info] = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(inner);
@@ -36,7 +47,10 @@ pub fn draw(frame: &mut Frame, area: Rect, track: Rect, props: &Props, scale: Op
         props,
         scale,
     );
-    frame.render_widget(Paragraph::new(info_line(props, origin, scale)), info);
+    frame.render_widget(
+        Paragraph::new(info_line(props, origin, resolved.per_column)),
+        info,
+    );
 }
 
 /// `<---->` under the selected call's columns, or `|` when it fits in one.
@@ -63,8 +77,9 @@ fn ruler(buffer: &mut Buffer, area: Rect, props: &Props, scale: TimeScale) {
 
 /// The selected call: its function, its thread, and when it ran in seconds
 /// from `origin`, the start of the capture. Or, with none, how much time a
-/// column is. Then the lanes' legend.
-pub fn info_line(props: &Props, origin: Nanos, scale: TimeScale) -> Line<'static> {
+/// column is, and `[follow]` while the view follows the newest time. Then the
+/// lanes' legend.
+pub fn info_line(props: &Props, origin: Nanos, per_column: Duration) -> Line<'static> {
     // NOTE: calls are often microseconds long, so their times are said to the
     // microsecond and their length in whatever unit keeps it readable.
     let precise = |t: Nanos| format!("{:.6}s", t.saturating_sub(origin) as f64 / 1e9);
@@ -87,10 +102,10 @@ pub fn info_line(props: &Props, origin: Nanos, scale: TimeScale) -> Line<'static
                 duration(end.saturating_sub(start)),
             )
         }
-        None if props.phase.is_recording() => String::new(),
         None => format!(
-            "one column is {}",
-            seconds(scale.end_of(0) - scale.start_of(0) + 1)
+            "one column is {}{}",
+            duration(per_column.as_nanos() as u64),
+            if props.following() { "  [follow]" } else { "" }
         ),
     };
     // NOTE: a long description pushes the legend along rather than running
@@ -106,10 +121,6 @@ pub fn info_line(props: &Props, origin: Nanos, scale: TimeScale) -> Line<'static
         spans.push(Span::raw(format!(" {name} ")).dim());
     }
     Line::from(spans)
-}
-
-fn seconds(nanos: u64) -> String {
-    format!("{:.3}s", nanos as f64 / 1e9)
 }
 
 /// A length of time in the largest unit that leaves it at least one.

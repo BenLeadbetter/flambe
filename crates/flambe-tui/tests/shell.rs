@@ -1,18 +1,20 @@
-//! The shell: how it lays out and routes keys to its components, and the one
-//! glue test that a mounted component really reads down and dispatches up.
-//! Each component's own behaviour is tested from its props in its own file.
+//! The shell: how it lays out and routes keys to its components, mounted on
+//! uniflow over a model that changes underneath it. Each component's own
+//! behaviour is tested in its own file, from its props and mounted on the
+//! [harness](support::harness).
 
 mod support;
 
 use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
 use flambe_app::{Action, Model, Notice, Pane};
-use flambe_aquisition::RunState;
 use flambe_aquisition::testing::Scripted;
+use flambe_aquisition::{CallRef, RunState, ThreadId};
 use flambe_tui::Shell;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
-use uniflow::{Read, Write};
+use uniflow::Write;
 
+use support::harness::Sent;
 use support::{buffer, press, recorded, text, with_kind};
 
 fn recording() -> Model {
@@ -74,27 +76,12 @@ fn remote_controls_screen_is_the_shells_drawing() {
     assert_eq!(text, drawn.join("\n"));
 }
 
-/// A plain `State` stands in for the app store going down, and a store that
+/// A plain `State` stands in for the app store going down, and a context that
 /// only records what it is sent stands in for it going up. No component can
 /// tell either from the real thing.
-fn mounted() -> (
-    uniflow::State<Model>,
-    uniflow::Store<Vec<String>, Action>,
-    Shell,
-) {
-    // NOTE: the executor is process-global, and `init` sets it in two steps.
-    // A second, concurrent `init` returns "already set" after the first step
-    // but before the second, and its `Store::new` then spawns into no executor.
-    // `Once` makes every test wait for the one init to finish.
-    static INIT: std::sync::Once = std::sync::Once::new();
-    INIT.call_once(|| {
-        let _ = uniflow::manual_spawner::init();
-    });
+fn mounted() -> (uniflow::State<Model>, Sent, Shell) {
+    let sent = Sent::new();
     let state = uniflow::State::new(Model::default());
-    let sent = uniflow::Store::new(Vec::<String>::new(), |mut log: Vec<String>, a: Action| {
-        log.push(format!("{a:?}"));
-        log
-    });
     let shell = Shell::new(state.reader(), sent.context());
     (state, sent, shell)
 }
@@ -115,10 +102,13 @@ fn the_shell_reads_down_and_dispatches_up() {
     assert!(shell.handle_key(press(KeyCode::Char('T'), KeyModifiers::SHIFT)));
     assert!(shell.handle_key(press(KeyCode::Char('/'), KeyModifiers::NONE)));
     assert!(!shell.handle_key(press(KeyCode::Char('x'), KeyModifiers::NONE)));
-    uniflow::manual_spawner::step();
     assert_eq!(
-        sent.get(),
-        ["ToggleRecording", "Focus(Timeline)", "EditFilter(true)"]
+        sent.take(),
+        [
+            Action::ToggleRecording,
+            Action::Focus(Pane::Timeline),
+            Action::EditFilter(true)
+        ]
     );
 }
 
@@ -129,8 +119,7 @@ fn a_released_key_reaches_no_component() {
         let release = with_kind(press(code, KeyModifiers::NONE), KeyEventKind::Release);
         assert!(!shell.handle_key(release));
     }
-    uniflow::manual_spawner::step();
-    assert!(sent.get().is_empty());
+    assert!(sent.take().is_empty());
 }
 
 #[test]
@@ -154,9 +143,19 @@ fn keys_go_to_the_pane_with_the_focus() {
     // Now the browser takes `/`, and the timeline does not take `l`.
     assert!(shell.handle_key(press(KeyCode::Char('/'), KeyModifiers::NONE)));
     assert!(!shell.handle_key(press(KeyCode::Char('l'), KeyModifiers::NONE)));
-    uniflow::manual_spawner::step();
-    let sent = sent.get();
-    assert_eq!(sent.len(), 2, "{sent:?}");
-    assert!(sent[0].starts_with("SelectCall(Some(CallRef"), "{sent:?}");
-    assert_eq!(sent[1], "EditFilter(true)");
+    let first = CallRef {
+        thread: ThreadId(259),
+        depth: 0,
+        index: 0,
+    };
+    assert_eq!(
+        sent.take(),
+        [
+            Action::SelectCall {
+                call: Some(first),
+                viewport: None
+            },
+            Action::EditFilter(true)
+        ]
+    );
 }

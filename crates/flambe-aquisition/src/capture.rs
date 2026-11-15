@@ -32,6 +32,7 @@ use crate::clock::{DurationNanos, Nanos};
 use crate::cost::ProbeCost;
 use crate::event::{Event, EventCounts, EventLog};
 use crate::intern::{FuncId, Function, FunctionTable, StackId, StackTable, StringInterner, Symbol};
+use crate::states::{StateFiler, StateIndex};
 use crate::thread::ThreadId;
 use crate::window::Window;
 
@@ -131,6 +132,7 @@ pub struct Capture {
     span: Option<(Nanos, Nanos)>,
     dropped: u64,
     calls: CallIndex,
+    states: StateIndex,
 }
 
 /// Identity comparison, on purpose. See the module docs: a derived `PartialEq`
@@ -294,6 +296,11 @@ impl Capture {
         &self.calls
     }
 
+    /// Every polled run state, by thread, filed as it was recorded.
+    pub fn states(&self) -> &StateIndex {
+        &self.states
+    }
+
     pub fn stack_frames(&self, id: StackId) -> impl Iterator<Item = FuncId> + '_ {
         self.tables.stacks.frames_leaf_first(id)
     }
@@ -320,6 +327,7 @@ pub struct Recorder {
     tail: EventLog,
     dropped: u64,
     matcher: CallMatcher,
+    states: StateFiler,
 }
 
 impl Recorder {
@@ -334,6 +342,7 @@ impl Recorder {
             tail: EventLog::with_capacity(CHUNK_ROWS.min(4096)),
             dropped: 0,
             matcher: CallMatcher::default(),
+            states: StateFiler::default(),
         }
     }
 
@@ -365,6 +374,7 @@ impl Recorder {
         }
         self.observe_thread(event.thread, event.timestamp);
         self.matcher.push(&event);
+        self.states.push(&event);
         self.tail.push(event);
     }
 
@@ -469,6 +479,7 @@ impl Recorder {
             span,
             dropped: self.dropped,
             calls: self.matcher.index(),
+            states: self.states.index(),
         })
     }
 

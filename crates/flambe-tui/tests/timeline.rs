@@ -9,6 +9,9 @@
 mod support;
 
 use crossterm::event::{KeyCode, KeyModifiers};
+use std::time::Duration;
+
+use flambe_app::viewport::Viewport;
 use flambe_app::{Action, Intent, Model, Pane, Phase, Probe};
 use flambe_aquisition::testing::Scripted;
 use flambe_aquisition::{CallRef, Capture, FuncId, ProbeId, RunState, ThreadId};
@@ -18,6 +21,7 @@ use flambe_tui::{Component, draw_props};
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
 
+use support::harness::Harness;
 use support::{apply, buffer, press, recorded, recorded_with, row, text};
 
 const MS: u64 = 1_000_000;
@@ -110,8 +114,8 @@ fn the_flame_chart_sits_under_the_lanes_with_no_border_between() {
     );
     assert_eq!(
         row(&buffer, BORDER),
-        "─".repeat(27),
-        "closed against the footer"
+        format!("{}{}", "─".repeat(17), "━".repeat(10)),
+        "closed against the footer, the whole capture in view on the scrollbar"
     );
 }
 
@@ -120,7 +124,7 @@ fn without_a_selection_the_axis_says_how_long_a_column_is() {
     let (buffer, _) = draw(&frozen());
     assert_eq!(row(&buffer, RULER).trim_end(), "", "nothing marked");
     assert!(
-        row(&buffer, INFO).starts_with("one column is 0.100s"),
+        row(&buffer, INFO).starts_with("one column is 100.0 ms"),
         "{}",
         text(&buffer)
     );
@@ -241,24 +245,37 @@ fn its_actions_are_the_call_selection_intents() {
         depth: 2,
         index: 3,
     };
+    let there = Viewport::At {
+        start: Duration::from_millis(30),
+        per_column: Duration::from_millis(1),
+    };
     assert_eq!(
-        Intent::from(TimelineAction::Select(call)),
+        Intent::from(TimelineAction::Select {
+            call,
+            viewport: Some(there)
+        }),
         Intent::SelectCall {
             thread: 7,
             depth: 2,
-            index: 3
+            index: 3,
+            viewport: Some(there),
         }
     );
     assert_eq!(
         Intent::from(TimelineAction::ClearSelection),
         Intent::ClearCall
     );
+    assert_eq!(
+        Intent::from(TimelineAction::Show(there)),
+        Intent::SetViewport { viewport: there }
+    );
 }
 
 // ── The flame chart ──────────────────────────────────────────────────────────
 
-/// 57 wide: the gutter, then 40 columns of 25 ms over 0–999 ms.
-const WIDE: u16 = GUTTER + 40;
+/// 67 wide: the gutter, then 50 columns. Fitting 0–999 ms into them makes a
+/// column 20 ms.
+const WIDE: u16 = GUTTER + 50;
 
 fn enter(probe: u32, thread: u32, ms: u64) -> Scripted {
     Scripted::Enter(probe, thread, ms * MS)
@@ -269,8 +286,8 @@ fn exit(probe: u32, thread: u32, ms: u64) -> Scripted {
 }
 
 /// Frozen, with 0x20 and 0x40 instrumented. Thread 259 calls 0x20 from 100 to
-/// 600 ms (columns 4–24), which calls 0x40 from 200 to 400 ms (8–16). Thread
-/// 515 calls 0x40 three times inside column 28.
+/// 600 ms (columns 5–30 of [`WIDE`]), which calls 0x40 from 200 to 400 ms
+/// (10–20). Thread 515 calls 0x40 three times inside column 35.
 fn called() -> Model {
     use RunState::Running;
     let script = vec![
@@ -328,11 +345,11 @@ fn a_call_is_named_inside_its_columns_on_its_functions_colour() {
     let all = text(&buffer);
     let outer = track(&buffer, 5);
     assert_eq!(
-        &outer[..26],
-        "    [fake+0x20          ] ",
-        "columns 4 to 24:\n{all}"
+        &outer[..32],
+        format!("     [fake+0x20{}] ", " ".repeat(15)),
+        "columns 5 to 30:\n{all}"
     );
-    assert_eq!(&track(&buffer, 6)[..18], "        [fake+0x] ", "{all}");
+    assert_eq!(&track(&buffer, 6)[..22], "          [fake+0x40] ", "{all}");
 
     let capture = model.capture.as_ref().expect("capture");
     let (a, b) = (
@@ -340,11 +357,11 @@ fn a_call_is_named_inside_its_columns_on_its_functions_colour() {
         func_named(capture, "fake+0x40"),
     );
     let bg = |column: u16, y: u16| buffer[(GUTTER + column, y)].bg;
-    assert!((4..=24).all(|c| bg(c, 5) == color_of(a)), "the whole call");
-    assert!((8..=16).all(|c| bg(c, 6) == color_of(b)));
-    assert_eq!(bg(3, 5), Color::Reset, "nothing before it");
+    assert!((5..=30).all(|c| bg(c, 5) == color_of(a)), "the whole call");
+    assert!((10..=20).all(|c| bg(c, 6) == color_of(b)));
+    assert_eq!(bg(4, 5), Color::Reset, "nothing before it");
     assert_eq!(
-        bg(20, 6),
+        bg(25, 6),
         Color::Reset,
         "blank under a call: time in code nobody instrumented"
     );
@@ -360,9 +377,9 @@ fn calls_too_short_for_a_column_still_mark_it() {
         .filter(|(_, c)| c.to_string() == DENSE)
         .map(|(i, _)| i)
         .collect();
-    assert_eq!(marked, [28], "{}", text(&buffer));
+    assert_eq!(marked, [35], "{}", text(&buffer));
     assert!(
-        buffer[(GUTTER + 28, 7)].modifier.contains(Modifier::DIM),
+        buffer[(GUTTER + 35, 7)].modifier.contains(Modifier::DIM),
         "dim, so it reads as a hint and not a call"
     );
 }
@@ -378,14 +395,19 @@ fn a_call_the_capture_cut_is_open_at_that_end() {
         enter(0, 259, 500),
         at(259, 999, Running),
     ];
-    let model = recorded_with(&[0x20, 0x40], script, 0, false);
+    // NOTE: the whole capture, rather than the newest 10 ms columns a
+    // recording follows.
+    let model = apply(
+        recorded_with(&[0x20, 0x40], script, 0, false),
+        [Action::SetViewport(Viewport::Fit)],
+    );
     let (buffer, _) = draw_at(&model, WIDE, 12);
     let calls = track(&buffer, 5);
     let at = |column: usize| calls.chars().nth(column).expect("column");
     assert_eq!(at(0), '‹', "began before the capture:\n{}", text(&buffer));
-    assert_eq!(at(12), ']');
-    assert_eq!(at(20), '[');
-    assert_eq!(at(39), '›', "still running");
+    assert_eq!(at(15), ']');
+    assert_eq!(at(25), '[');
+    assert_eq!(at(49), '›', "still running");
 }
 
 #[test]
@@ -439,39 +461,45 @@ fn call(thread: u32, depth: usize, index: usize) -> CallRef {
 }
 
 fn select(model: Model, call: CallRef) -> Model {
-    apply(model, [Action::SelectCall(Some(call))])
+    apply(
+        model,
+        [Action::SelectCall {
+            call: Some(call),
+            viewport: None,
+        }],
+    )
 }
 
 #[test]
 fn a_selected_call_is_reversed_on_its_row_and_its_time_shaded_in_the_lanes() {
-    // 0x40 on thread 259, inside 0x20: columns 8 to 16 of row 6.
+    // 0x40 on thread 259, inside 0x20: columns 10 to 20 of row 6.
     let model = select(called(), call(259, 1, 0));
     let (buffer, _) = draw_at(&model, WIDE, 12);
     let all = text(&buffer);
     let cell = |column: u16, y: u16| &buffer[(GUTTER + column, y)];
     let reversed = |column, y| cell(column, y).modifier.contains(Modifier::REVERSED);
-    assert!((8..=16).all(|c| reversed(c, 6)), "{all}");
-    assert!(!reversed(7, 6) && !reversed(17, 6), "only its columns");
-    assert!((0..40).all(|c| !reversed(c, 5)), "not its caller's row");
+    assert!((10..=20).all(|c| reversed(c, 6)), "{all}");
+    assert!(!reversed(9, 6) && !reversed(21, 6), "only its columns");
+    assert!((0..50).all(|c| !reversed(c, 5)), "not its caller's row");
     // What is under it still shows through.
-    assert_eq!(cell(8, 6).symbol(), "[");
+    assert_eq!(cell(10, 6).symbol(), "[");
 
     for y in [1, 2] {
         assert!(
-            (8..=16).all(|c| cell(c, y).bg == Color::DarkGray),
+            (10..=20).all(|c| cell(c, y).bg == Color::DarkGray),
             "lane {y}"
         );
-        assert_eq!(cell(7, y).bg, Color::Reset, "lane {y}");
+        assert_eq!(cell(9, y).bg, Color::Reset, "lane {y}");
     }
     assert_eq!(
-        cell(8, 5).bg,
+        cell(10, 5).bg,
         color_of(func_named(model.capture.as_ref().unwrap(), "fake+0x20"))
     );
 
     let ruler = track(&buffer, RULER);
     assert_eq!(
         ruler.trim_end(),
-        format!("{}<{}>", " ".repeat(8), "-".repeat(7))
+        format!("{}<{}>", " ".repeat(10), "-".repeat(9))
     );
     let info = row(&buffer, INFO);
     assert!(
@@ -484,17 +512,17 @@ fn a_selected_call_is_reversed_on_its_row_and_its_time_shaded_in_the_lanes() {
 fn a_selected_call_too_short_for_a_column_reverses_the_one_it_is_in() {
     let model = select(called(), call(515, 0, 1));
     let (buffer, _) = draw_at(&model, WIDE, 12);
-    let reversed: Vec<u16> = (0..40)
+    let reversed: Vec<u16> = (0..50)
         .filter(|&c| {
             buffer[(GUTTER + c, 7)]
                 .modifier
                 .contains(Modifier::REVERSED)
         })
         .collect();
-    assert_eq!(reversed, [28], "{}", text(&buffer));
+    assert_eq!(reversed, [35], "{}", text(&buffer));
     assert_eq!(
         track(&buffer, RULER).trim_end(),
-        format!("{}|", " ".repeat(28))
+        format!("{}|", " ".repeat(35))
     );
 }
 
@@ -532,7 +560,13 @@ fn on(model: &Model, code: KeyCode) -> Option<TimelineAction> {
 #[test]
 fn hjkl_and_the_arrows_walk_the_calls_as_they_are_drawn() {
     let none = called();
-    let selected = |at| Some(TimelineAction::Select(at));
+    // NOTE: no draw yet, so nothing to scroll from: just the selection.
+    let selected = |call| {
+        Some(TimelineAction::Select {
+            call,
+            viewport: None,
+        })
+    };
     // The first press selects the first call of the first band.
     assert_eq!(on(&none, KeyCode::Char('l')), selected(call(259, 0, 0)));
 
@@ -596,4 +630,278 @@ fn without_the_focus_or_a_frozen_capture_no_key_is_taken() {
         None,
         "not while recording"
     );
+}
+
+// ── Mounted: zoom, scroll and follow, from what was last drawn ───────────────
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+fn at_ms(start: u64, per_column: u64) -> Viewport {
+    Viewport::At {
+        start: ms(start),
+        per_column: ms(per_column),
+    }
+}
+
+/// [`called`] with the timeline focused and a call selected, mounted and drawn
+/// at [`WIDE`]: the whole second at 20 ms a column.
+fn mounted(selected: CallRef) -> Harness<Timeline> {
+    let ui = Harness::<Timeline>::new(select(
+        apply(called(), [Action::Focus(Pane::Timeline)]),
+        selected,
+    ));
+    ui.draw(WIDE, 12);
+    assert_eq!(
+        ui.view(|v| v.resolved.map(|r| r.per_column)),
+        Some(ms(20)),
+        "fitted"
+    );
+    ui
+}
+
+#[test]
+fn plus_zooms_in_about_the_selected_call_and_names_what_was_too_short() {
+    // 0x40 at 200 ms is column 10. At 10 ms it is column 20 of the grid, so
+    // the view starts 10 columns earlier, at 100 ms.
+    let ui = mounted(call(259, 1, 0));
+    assert!(ui.press(KeyCode::Char('+')));
+    assert_eq!(ui.settle(), [Action::SetViewport(at_ms(100, 10))]);
+
+    let buffer = ui.draw(WIDE, 12);
+    let all = text(&buffer);
+    assert!(
+        track(&buffer, 6)[10..].starts_with("[fake+0x40"),
+        "still at column 10, twice as wide:\n{all}"
+    );
+    assert!(
+        row(&buffer, 0).contains("0.10s–0.60s of 1.00s"),
+        "the title gives the range:\n{all}"
+    );
+    // The scrollbar: the whole second in 50 columns of 19.98 ms, with
+    // 100–599 ms heavy, columns 5 to 30. (`find` counts bytes: `─` is three.)
+    let bar = track(&buffer, BORDER);
+    assert_eq!(bar.find('━'), Some(5 * 3), "{bar}");
+    assert_eq!(bar.chars().filter(|&c| c == '━').count(), 26, "{bar}");
+
+    assert!(ui.press(KeyCode::Char('-')));
+    assert_eq!(ui.sent(), [Action::SetViewport(at_ms(0, 20))]);
+}
+
+#[test]
+fn z_fits_the_view_to_a_call_too_short_to_see() {
+    // A 1 ms call at 702 ms: 50 µs a column, 21 columns of it, centred.
+    let ui = mounted(call(515, 0, 1));
+    assert!(ui.press(KeyCode::Char('z')));
+    let fitted = Viewport::At {
+        start: Duration::from_micros(701_300),
+        per_column: Duration::from_micros(50),
+    };
+    assert_eq!(ui.settle(), [Action::SetViewport(fitted)]);
+
+    let buffer = ui.draw(WIDE, 12);
+    let all = text(&buffer);
+    // NOTE: only thread 515 has a call in view, so its band is the first.
+    let calls: String = track(&buffer, 5).chars().skip(14).collect();
+    assert!(
+        calls.starts_with("[fake+0x40"),
+        "named where it was a ┇:\n{all}"
+    );
+    assert!(
+        row(&buffer, 0).contains("0.701300s–0.703800s"),
+        "to the microsecond at this zoom:\n{all}"
+    );
+}
+
+#[test]
+fn capital_h_and_l_scroll_half_a_view_and_0_shows_the_whole_capture() {
+    let ui = mounted(call(259, 1, 0));
+    ui.press(KeyCode::Char('+'));
+    ui.settle();
+    ui.draw(WIDE, 12);
+
+    assert!(ui.press(KeyCode::Char('L')));
+    assert_eq!(ui.sent(), [Action::SetViewport(at_ms(350, 10))]);
+    assert!(ui.press(KeyCode::Char('H')));
+    assert_eq!(
+        ui.sent(),
+        [Action::SetViewport(at_ms(0, 10))],
+        "no further back than the start"
+    );
+    assert!(ui.press(KeyCode::Char('0')));
+    assert_eq!(ui.sent(), [Action::SetViewport(Viewport::Fit)]);
+    assert!(
+        !ui.press(KeyCode::Char('G')),
+        "nothing to follow in a frozen capture"
+    );
+}
+
+#[test]
+fn walking_onto_a_call_off_screen_scrolls_to_it() {
+    let ui = mounted(call(259, 1, 0));
+    ui.press(KeyCode::Char('+'));
+    ui.settle();
+    ui.draw(WIDE, 12);
+
+    // Down from 0x40 is thread 515's first call, at 700 ms: past the view's
+    // 100–599 ms, so the view moves to put it four columns from the right.
+    assert!(ui.press(KeyCode::Char('j')));
+    assert_eq!(
+        ui.sent(),
+        [Action::SelectCall {
+            call: Some(call(515, 0, 0)),
+            viewport: Some(at_ms(250, 10)),
+        }]
+    );
+    // Up to its caller, which is in view: no scroll.
+    assert!(ui.press(KeyCode::Char('k')));
+    assert_eq!(
+        ui.sent(),
+        [Action::SelectCall {
+            call: Some(call(259, 0, 0)),
+            viewport: None,
+        }]
+    );
+}
+
+/// Recording, focused on the timeline, with thread states up to `last` ms.
+fn recording_to(last: u64) -> Model {
+    use RunState::Running;
+    let script = vec![at(259, 0, Running), at(259, last, Running)];
+    apply(recorded(script, 0, false), [Action::Focus(Pane::Timeline)])
+}
+
+#[test]
+fn while_recording_the_view_follows_the_newest_time_as_it_arrives() {
+    let ui = Harness::<Timeline>::new(recording_to(999));
+    let buffer = ui.draw(WIDE, 12);
+    // 10 ms a column, the last instant in column 99, so columns 50 to 99.
+    assert_eq!(ui.view(|v| v.resolved.map(|r| r.start)), Some(ms(500)));
+    assert!(
+        row(&buffer, 0).contains("0.50s–1.00s of 1.00s"),
+        "{}",
+        text(&buffer)
+    );
+    assert!(row(&buffer, INFO).contains("[follow]"), "{}", text(&buffer));
+
+    // A second later, with no key pressed, the view has moved with it.
+    ui.set(recording_to(1_999));
+    let buffer = ui.draw(WIDE, 12);
+    assert_eq!(ui.view(|v| v.resolved.map(|r| r.start)), Some(ms(1_500)));
+    assert!(
+        row(&buffer, 0).contains("1.50s–2.00s of 2.00s"),
+        "{}",
+        text(&buffer)
+    );
+
+    // Scrolling by hand leaves follow mode; `G` goes back to it.
+    assert!(ui.press(KeyCode::Char('H')));
+    assert_eq!(ui.settle(), [Action::SetViewport(at_ms(1_250, 10))]);
+    let buffer = ui.draw(WIDE, 12);
+    assert!(
+        !row(&buffer, INFO).contains("[follow]"),
+        "{}",
+        text(&buffer)
+    );
+    assert!(ui.press(KeyCode::Char('G')));
+    assert_eq!(
+        ui.sent(),
+        [Action::SetViewport(Viewport::Follow { per_column: ms(10) })]
+    );
+}
+
+#[test]
+fn a_view_cut_through_a_call_runs_its_name_to_the_edge() {
+    // From 300 ms at 10 ms a column: 0x20 (100–600 ms) began before the view
+    // and 0x40 (200–400 ms) too, so neither has an opening bracket.
+    let ui = Harness::<Timeline>::new(apply(called(), [Action::SetViewport(at_ms(300, 10))]));
+    let buffer = ui.draw(WIDE, 12);
+    let outer = track(&buffer, 5);
+    assert!(outer.starts_with("fake+0x20"), "{}", text(&buffer));
+    assert_eq!(outer.chars().nth(30), Some(']'), "closed where it returned");
+    assert!(
+        track(&buffer, 6).starts_with("fake+0x40"),
+        "{}",
+        text(&buffer)
+    );
+}
+
+// ── Mounted: getting to a call in a dense row ────────────────────────────────
+
+/// Frozen and focused, with 0x20 called 500 times on thread 259: 1 ms long,
+/// every 2 ms from 0 to 998 ms. Fitted at [`WIDE`], a column is 20 ms and
+/// holds ten of them.
+fn dense() -> Model {
+    use RunState::Running;
+    let mut script = vec![at(259, 0, Running)];
+    for start in (0..1_000).step_by(2) {
+        script.push(enter(0, 259, start));
+        script.push(exit(0, 259, start + 1));
+    }
+    script.push(at(259, 999, Running));
+    apply(
+        recorded_with(&[0x20], script, 0, true),
+        [Action::Focus(Pane::Timeline)],
+    )
+}
+
+fn selects(ui: &Harness<Timeline>, code: KeyCode) -> CallRef {
+    assert!(ui.press(code), "{code:?} was not taken");
+    match ui.sent().as_slice() {
+        [Action::SelectCall { call: Some(c), .. }] => *c,
+        sent => panic!("{code:?} sent {sent:?}"),
+    }
+}
+
+#[test]
+fn the_first_key_selects_in_the_middle_of_the_view_not_at_the_start() {
+    let ui = Harness::<Timeline>::new(dense());
+    ui.draw(WIDE, 12);
+    // Fifty columns of 20 ms show 0–1000 ms. Just short of 500 ms, the
+    // middle is nearer the call from 500 ms than the one ending at 499 ms.
+    assert_eq!(selects(&ui, KeyCode::Char('l')), call(259, 0, 250));
+
+    // Scrolled to 800–849 ms at 1 ms a column, with that call out of view.
+    ui.apply([
+        Action::SelectCall {
+            call: Some(call(259, 0, 249)),
+            viewport: None,
+        },
+        Action::SetViewport(at_ms(800, 1)),
+    ]);
+    ui.draw(WIDE, 12);
+    assert!(ui.press(KeyCode::Char('l')));
+    assert_eq!(
+        ui.sent(),
+        [Action::SelectCall {
+            call: Some(call(259, 0, 412)),
+            viewport: None,
+        }],
+        "the call at 824 ms, in view, so no scroll"
+    );
+}
+
+#[test]
+fn h_and_l_step_a_column_at_a_time_and_one_call_once_each_has_its_own() {
+    let ui = Harness::<Timeline>::new(select(dense(), call(259, 0, 249)));
+    ui.draw(WIDE, 12);
+    // 498 ms is in the column from 480 ms: right is the first call of the
+    // column from 500 ms, left the first of the column from 460 ms.
+    assert_eq!(selects(&ui, KeyCode::Char('l')), call(259, 0, 250));
+    assert_eq!(selects(&ui, KeyCode::Char('h')), call(259, 0, 230));
+
+    let ui = Harness::<Timeline>::new(select(dense(), call(259, 0, 250)));
+    ui.draw(WIDE, 12);
+    assert_eq!(
+        selects(&ui, KeyCode::Char('l')),
+        call(259, 0, 260),
+        "past the nine others in its column"
+    );
+
+    // At 1 ms a column every call has a column of its own.
+    ui.apply([Action::SetViewport(at_ms(480, 1))]);
+    ui.draw(WIDE, 12);
+    assert_eq!(selects(&ui, KeyCode::Char('l')), call(259, 0, 251));
+    assert_eq!(selects(&ui, KeyCode::Char('h')), call(259, 0, 249));
 }

@@ -1,6 +1,9 @@
 //! Shared test scaffolding: models built by the real reducer over the scripted
-//! backend, and drawing into ratatui's `TestBackend`.
+//! backend, drawing into ratatui's `TestBackend`, and a [`harness`] that
+//! mounts a component on uniflow.
 #![allow(dead_code)]
+
+pub mod harness;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use flambe_app::{Action, Model, Target, reduce};

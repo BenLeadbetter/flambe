@@ -49,9 +49,14 @@ Each component gets `crates/flambe-tui/tests/<component>.rs`, covering:
 - `props`;
 - every key in `on_key`, including the ones it must ignore;
 - `render` into `TestBackend`, asserting text, colour and modifiers;
-- the `Action`-to-`Intent` mapping.
+- the `Action`-to-`Intent` mapping;
+- **mounted**, on `tests/support/harness.rs`'s `Harness<C>`: a key after a draw (a key
+  that reads the `View`, such as a zoom), the model changing underneath, and what
+  arrives at the context, asserted as the store's `Action`s.
 
-`tests/shell.rs` holds the layout, key routing and the single uniflow glue test.
+Pure tests from props come first; the harness covers what only a mounted component
+shows. `tests/shell.rs` holds the layout and key routing, on the same recording
+context (`harness::Sent`).
 
 **E2E tests assert on the model, not the screen.** The UI is covered exhaustively at the
 component boundary, which is the justification. Don't add new `screen` assertions to

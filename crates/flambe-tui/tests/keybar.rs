@@ -117,9 +117,20 @@ fn the_bar_lists_what_the_keys_do_now() {
     });
     assert!(
         frozen.starts_with(
-            "[space] record  [hl] along  [k] caller  [j] callee  [esc] none  [B] symbols"
+            "[space] record  [hjkl] call  [+-] zoom  [z] fit  [0] all  [HL] scroll  [esc] none  [B] symbols"
         ),
         "{frozen}"
+    );
+
+    let following = bar(Props {
+        attached: true,
+        recording: true,
+        focus: Pane::Timeline,
+        ..Props::default()
+    });
+    assert!(
+        following.starts_with("[space] freeze  [+-] zoom  [HL] scroll  [G] follow  [B] symbols"),
+        "{following}"
     );
 
     let editing = bar(Props {
@@ -131,4 +142,28 @@ fn the_bar_lists_what_the_keys_do_now() {
         editing.starts_with("typing a filter  [enter] done"),
         "{editing}"
     );
+}
+
+/// Mounted, the bar follows the model as it changes underneath it, and its
+/// keys reach the context as the store's actions.
+#[test]
+fn mounted_it_lists_the_keys_of_whichever_pane_has_the_focus() {
+    use flambe_app::{Action, Model};
+    use support::harness::Harness;
+
+    let ui = Harness::<KeyBar>::new(Model::default());
+    assert!(row(&ui.draw(100, 1), 0).contains("[T] timeline"));
+
+    ui.apply([Action::Focus(Pane::Timeline)]);
+    let drawn = row(&ui.draw(100, 1), 0);
+    assert!(drawn.contains("[B] symbols"), "{drawn}");
+    assert!(!drawn.contains("[T] timeline"), "{drawn}");
+
+    assert!(ui.press(KeyCode::Char('B')));
+    assert!(ui.press(KeyCode::Char(' ')));
+    assert_eq!(
+        ui.settle(),
+        [Action::Focus(Pane::Browser), Action::ToggleRecording]
+    );
+    assert_eq!(ui.props().focus, Pane::Browser, "the dispatched focus took");
 }

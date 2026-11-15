@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+use flambe_app::viewport::Viewport;
 use flambe_app::{Intent, Pane};
 use flambe_ipc::Client;
 use serde_json::Value;
@@ -82,12 +83,18 @@ async fn serve_records_and_freezes_a_live_process_by_remote_control() {
     assert_eq!(model["target"]["pid"], pid);
 
     client.intent(Intent::ToggleRecording).await.unwrap();
-    client
+    let model = client
         .wait_until(TIMEOUT, |m| {
             m["capture"]["counts"]["thread_switches"].as_u64() > Some(200)
         })
         .await
         .unwrap();
+    // A recording follows the newest time, 10 ms a column.
+    assert_eq!(
+        model["viewport"],
+        serde_json::json!({"Follow": {"per_column": {"secs": 0, "nanos": 10_000_000}}}),
+        "{model}"
+    );
     client.intent(Intent::ToggleRecording).await.unwrap();
     let model = client
         .wait_until(TIMEOUT, |m| {
@@ -95,6 +102,7 @@ async fn serve_records_and_freezes_a_live_process_by_remote_control() {
         })
         .await
         .unwrap();
+    assert_eq!(model["viewport"], "Fit", "a freeze shows the whole capture");
     // NOTE: two busy threads polled at 1 kHz; the freeze can only add more.
     assert!(
         model["capture"]["counts"]["thread_switches"].as_u64() > Some(200),
@@ -119,6 +127,25 @@ async fn serve_records_and_freezes_a_live_process_by_remote_control() {
         .unwrap();
     client
         .wait_until(TIMEOUT, |m| m["focus"] == "Timeline")
+        .await
+        .unwrap();
+
+    // A remote zoom is kept on the grid and a step, as a key's is.
+    client
+        .intent(Intent::SetViewport {
+            viewport: Viewport::At {
+                start: Duration::from_millis(47),
+                per_column: Duration::from_millis(9),
+            },
+        })
+        .await
+        .unwrap();
+    let snapped = serde_json::json!({"At": {
+        "start": {"secs": 0, "nanos": 40_000_000},
+        "per_column": {"secs": 0, "nanos": 10_000_000},
+    }});
+    client
+        .wait_until(TIMEOUT, |m| m["viewport"] == snapped)
         .await
         .unwrap();
 
@@ -288,6 +315,7 @@ async fn a_function_chosen_in_the_browser_is_traced_until_it_is_taken_out() {
         thread,
         depth: 0,
         index,
+        viewport: None,
     };
     client.intent(select(1)).await.unwrap();
     let call = serde_json::json!({"thread": thread, "depth": 0, "index": 1});

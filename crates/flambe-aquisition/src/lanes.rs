@@ -176,8 +176,38 @@ impl Lanes {
     /// window's time range. `None` when the capture has no events yet or there
     /// are no columns to lay out.
     ///
-    /// One pass over the capture's events.
+    /// Reads the capture's [state index](crate::states): a binary search to
+    /// the window's start on each thread, then only the states in range. So
+    /// its cost is set by the time drawn, not by how long the capture ran or
+    /// how many calls it holds.
+    ///
+    /// Equal to [`from_events`](Self::from_events), which walks every event.
     pub fn build(capture: &Capture, window: &Window, columns: u16) -> Option<Lanes> {
+        let scale = TimeScale::new(window.resolved_range(capture)?, columns)?;
+        let (from, to) = scale.range();
+        let lanes = window
+            .threads(capture)
+            .map(|thread| {
+                let mut buckets = vec![Bucket::default(); usize::from(columns)];
+                let states = capture.states().thread(thread);
+                for s in states.into_iter().flat_map(|row| row.from(from)) {
+                    if s.at > to {
+                        break;
+                    }
+                    buckets[usize::from(scale.column_of(s.at))].add(s.state);
+                }
+                Lane {
+                    thread,
+                    buckets: buckets.into_iter().collect(),
+                }
+            })
+            .collect();
+        Some(Lanes { scale, lanes })
+    }
+
+    /// The same lanes as [`build`](Self::build), from one pass over every
+    /// event. The plain definition the fast one is tested against.
+    pub fn from_events(capture: &Capture, window: &Window, columns: u16) -> Option<Lanes> {
         let scale = TimeScale::new(window.resolved_range(capture)?, columns)?;
         let threads: Vec<ThreadId> = window.threads(capture).collect();
         let index: HashMap<ThreadId, usize> =

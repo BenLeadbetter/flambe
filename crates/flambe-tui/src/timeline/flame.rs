@@ -175,27 +175,36 @@ fn spans(buffer: &mut Buffer, track: Rect, y: u16, capture: &Capture, spans: &Ve
             from,
             to,
             open,
+            clipped,
         } = *span
         else {
             continue;
         };
         let width = usize::from(to - from) + 1;
+        // NOTE: an end the view cuts off has no bracket: the name runs to the
+        // edge, as the call runs on past it.
+        let end = |open: bool, clipped: bool, glyph| match (open, clipped) {
+            (true, _) => Some(if glyph == '[' { '‹' } else { '›' }),
+            (false, true) => None,
+            (false, false) => Some(glyph),
+        };
         let (left, right) = (
-            if open.left { '‹' } else { '[' },
-            if open.right { '›' } else { ']' },
+            end(open.left, clipped.left, '['),
+            end(open.right, clipped.right, ']'),
         );
-        let glyphs: Vec<char> = match width {
-            1 if open.left => vec![left],
-            1 if open.right => vec![right],
-            1 => vec![' '],
+        let glyphs: Vec<char> = match (width, left, right) {
+            (1, Some('‹'), _) => vec!['‹'],
+            (1, _, Some('›')) => vec!['›'],
+            (1, _, _) => vec![' '],
             _ => {
+                let inside = width - usize::from(left.is_some()) - usize::from(right.is_some());
                 let name = capture
                     .function_name(func)
                     .chars()
                     .chain(std::iter::repeat(' '));
-                std::iter::once(left)
-                    .chain(name.take(width - 2))
-                    .chain(std::iter::once(right))
+                left.into_iter()
+                    .chain(name.take(inside))
+                    .chain(right)
                     .collect()
             }
         };

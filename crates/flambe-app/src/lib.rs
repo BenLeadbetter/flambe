@@ -23,6 +23,7 @@ pub mod deps;
 pub mod intent;
 pub mod model;
 pub mod reducer;
+pub mod viewport;
 
 pub use acquisition::{Acquisition, Connector, Failure};
 pub use action::{Action, Op};

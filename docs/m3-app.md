@@ -7,7 +7,142 @@ M3 is built in slices, newest first below:
 3. the thread-state poll, the UI component policy and the symbol browser;
 4. the flame chart of instrumented calls;
 5. time zoom and scroll: 5a a call index and a chart built at the view's size, 5b-1 key
-   focus and one selected call, 5b-2 the viewport, zoom, scroll and follow mode.
+   focus and one selected call, 5b-2 the viewport, zoom, scroll and follow mode, 5b-3
+   getting to a call from the view.
+
+# Slice 5b-3 — getting to a call from the view
+
+Status: **done** (2026-11-15).
+
+## Why
+
+5b-1 made a selection one call, and `h`/`l` stepped one call along a row, starting
+from the first call of the capture. A row of a few thousand calls took a few thousand
+presses to cross, and zooming or scrolling the view left the selection behind. Now
+the view and the selection work together: zoom and scroll get to a place in time, and
+the keys pick a call there.
+
+## What exists (5b-3)
+
+| Piece                         | What it does                                                                                                    | Tested by                    |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| `flambe_aquisition::navigate` | `Grid` (columns from an origin); `CallIndex::step` takes one; `CallIndex::near`                                 | their doctests               |
+| `flambe-tui::timeline`        | with no selection or one out of view, a key selects `near` the middle of the view; else steps on the drawn grid | `tests/timeline.rs`, mounted |
+
+- **The first key selects in view.** With nothing selected, or the selected call out of
+  view, any of `hjkl` selects the call nearest the middle of the view and does not
+  step. It is on the selected call's row if that row has a call in view, or else the
+  outermost call of the first band that has one.
+- **`h`/`l` step a column.** `l` selects the first call that starts in a later
+  column, and `h` the first call of the nearest earlier column that has a call starting
+  in it. So crossing the view is at most a press a column. The grid is the view's
+  (column `k` is `[k·w, (k+1)·w)` from the capture's start), and it runs on past the
+  screen's edge, so a step off the edge still lands and `reveal` scrolls to it.
+- **The trade-off.** The calls that start in the same column as another are passed over.
+  You reach them by zooming in until each has a column of its own, and from then on a
+  step is one call. Without a draw to step on, as for a component tested from props
+  alone, a step is one call (`Grid::EXACT`).
+- **Still exact.** The key is still resolved against the props and the last draw into
+  a `SelectCall` naming one `CallRef`, so a remote client and a replay see the same
+  thing.
+
+# Slice 5b-2 — the viewport: zoom, scroll and follow mode
+
+Status: **done** (2026-11-14). This finishes M3's time axis.
+
+## What exists (5b-2)
+
+| Piece                       | What it does                                                                                                                               | Tested by                             |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------- |
+| `flambe_app::viewport`      | `Viewport` (`Fit`, `Follow`, `At`) in `Duration`s, the zoom `STEPS`, and `Resolved`: `resolve`, `zoom`, `fit`, `scroll`, `reveal`, `scale` | its doctests                          |
+| `flambe-app`                | `Model::viewport`; `SetViewport`, and `SelectCall`'s optional `viewport`; Follow on record, Fit on freeze                                  | `tests/reducer.rs`                    |
+| `flambe-tui::timeline`      | resolves the viewport at draw time; `+`/`-`, `z`, `0`, `H`/`L`, `G`; the scrollbar and the title's range                                   | `tests/timeline.rs`, pure and mounted |
+| `flambe_aquisition::flame`  | `Span::Call::clipped`: an end the view cut, apart from one the capture cut                                                                 | `tests/projections.rs`                |
+| `flambe_aquisition::states` | `StateIndex`: each thread's run states, filed as recorded; `Lanes::build` reads it                                                         | its doctest, `tests/projections.rs`   |
+| `tests/support/harness.rs`  | `Harness<C>`: a component mounted on a `State<Model>` and a recording context                                                              | used by `timeline`, `keybar`, `shell` |
+
+- **The model never holds layout.** `Fit` and `Follow` need the terminal's width to be
+  placed, so they stay modes and are resolved when drawn. A key turns the last draw's
+  `Resolved` into an explicit `At`, which is what is dispatched, so a remote client can
+  send the same thing.
+- **Durations, not integers.** The viewport's start is measured from the capture's
+  start, so it is a real `Duration`. On the wire it is serde's `{"secs", "nanos"}`. The
+  acquisition side keeps `Nanos`: those are instants on the raw clock, on the hot path.
+- **A grid and steps.** The reducer keeps a start on a column boundary and a zoom on one
+  of `STEPS` (1, 2, 5 × 10ⁿ, 100 ns to 10 s). Every column of a resolved scale is
+  exactly the zoom long.
+- **Follow on record, Fit on freeze.** A recording shows its newest time at 10 ms a
+  column. Scrolling by hand leaves follow mode and `G` returns to it. A freeze zooms out
+  to the finest step that shows the whole capture, and `0` returns there.
+- **Reveal.** Walking onto a call that is off-screen sends `SelectCall` with the
+  smallest scroll that shows it, four columns from the edge, so one key is one intent.
+- **A bearing.** The bottom border is a scrollbar: the whole capture across the track,
+  with the part in view drawn `━`. The lanes' title gives the range, with as many
+  decimals as tell one column from the next (`0.701300s–0.703800s` at 50 µs).
+- **Edge cuts.** A call cut by the view's edge has no bracket on that side: its name
+  runs to the edge. `‹`/`›` stay for calls the capture only half saw.
+- **The component tests mount on uniflow.** `Harness` lifts the shell's old glue test
+  into a helper every component file can use. Its view keeps the last draw for the next
+  key, a test can change the model underneath it, and what it dispatches arrives as the
+  store's `Action`s. `Action` now derives `PartialEq` for that; a capture in an action
+  compares by identity, as in the model. uniflow's `Context` has no public constructor,
+  so the recording context is a store that writes each action down. A test context in
+  uniflow itself would replace it.
+
+## Two bugs the plain definitions found
+
+- **A running call was drawn past the capture's end.** In the index an open end is the
+  clock's extreme, and `FlameChart::build` clamped it only to the scale. Over a view
+  running past the capture's end it went on into time nothing was recorded. Comparing
+  against `from_intervals` on narrower scales (now part of the random-script test)
+  found it. `build` now stops an open end at the capture's edge.
+- **`from_intervals` was only right over the whole capture.** It neither skipped calls
+  outside the scale nor clamped them to it. It does both now, so it is the definition
+  for any view.
+
+## The lanes' cost, and the state index
+
+Zoom and scroll change the cached layer's key, so the lanes are rebuilt on a keypress.
+`Lanes::build` walked every event, calls included. Measured with a throwaway example
+over a `Recorder` (not kept): two threads, nests of three calls, a state per thread
+per millisecond over 3 s, 1 s of it in 100 columns, p50 of 10.
+
+| 1M calls (2M events) | Lanes, by walking | Lanes, from the index | Chart   |
+| -------------------- | ----------------- | --------------------- | ------- |
+| debug                | 25.1 ms           | 0.11 ms               | 1.01 ms |
+| release              | 2.38 ms           | 0.01 ms               | 0.17 ms |
+
+25 ms is more than a frame, and `just run` is a debug build, so the recorder now files
+each thread's states as they arrive (`StateIndex`), as it does calls. A view
+binary-searches to its start and reads only the states it shows. The walk is kept as
+`Lanes::from_events`, and the two are checked equal over random captures, windows and
+widths. A state costs 16 bytes more.
+
+## The live run (5b-2)
+
+On 2026-11-14, debug build. `flambe serve` was driven over its socket against
+`demo-target --sleeper`, with a, b and c instrumented:
+
+- Recording: `viewport` was `Follow` at 10 ms; the info line said `one column is
+10.0 ms  [follow]`, and the scrollbar covered what had been recorded.
+- Frozen after 0.76 s (179,574 entries and as many returns): `viewport` was `Fit`.
+- A `flambe_probe_b` call on the first band (22.6 µs) selected, then `SetViewport` at
+  500 ns a column around it: the chart drew `[flambe_probe_a…]`, `[flambe_probe_b…]` and
+  `[flambe_probe_c…]` by name on both busy threads, calls cut by the view ran to the
+  edge with no bracket, the ruler marked the call, the scrollbar was one heavy cell,
+  and the title read `0.000119500s–0.000156500s of 0.763517042s`.
+- `SetViewport` `Fit` returned to the overview, with no notice.
+- The log's freeze line matched the capture (179,574 entries and exits,
+  `calls_out_of_order=0`), and the session logged no warning or error.
+
+## Not done, on purpose (5b-2)
+
+- **The lanes go blank when zoomed past the poll.** Run states are polled at 1 kHz, so
+  a view of tens of microseconds holds none and its lanes are empty, though the threads
+  were running. Carrying each state forward to the next poll would fill them, but it
+  claims more than was observed. A decision for the user, not taken here.
+- Zoom in the depth axis.
+- Configurable keys and defaults (open question 21).
 
 # Slice 5b-1 — key focus, and one selected call
 
@@ -40,7 +175,8 @@ should be anchored on. So a selection is now exactly one call, and there is no r
 - **Up and down are spatial.** `k` from a band's outermost row goes to the band above,
   to the deepest call running at that instant; `j` from a call with no callee goes to
   the band below, to the outermost call nearest in time. `h`/`l` step one call at a
-  time, even through a dense `┇` run, so the selection is always exact.
+  time, even through a dense `┇` run, so the selection is always exact. (5b-3 made
+  them step a column of the view.)
 - **A position, not a time.** `CallRef` holds the call's index in its row. A frozen
   capture never changes, and a new recording clears the selection, so the index is
   stable. A time would be ambiguous where two calls on a row share an instant.

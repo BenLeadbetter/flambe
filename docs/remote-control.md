@@ -38,6 +38,29 @@ and replies are shown, and run, as doctests: the wire in `flambe-ipc`'s crate do
 socket's privacy on `Server::bind`, the intent forms in `flambe_app::intent`, and the
 capture summary on `Capture`'s `Serialize`.
 
+A length of time, such as the timeline's zoom, is serde's form of a `Duration`: whole
+seconds and the nanoseconds past them. So 10 ms a column, from 1.5 s into the capture,
+is this request, laid out here for reading and sent as one line:
+
+```json
+{
+  "op": "intent",
+  "intent": {
+    "SetViewport": {
+      "viewport": {
+        "At": {
+          "start": { "secs": 1, "nanos": 500000000 },
+          "per_column": { "secs": 0, "nanos": 10000000 }
+        }
+      }
+    }
+  }
+}
+```
+
+`"Fit"` shows the whole capture and `{"Follow":{"per_column":…}}` the newest time. The
+model's `viewport` is what was set, kept on a column boundary and a zoom step.
+
 ```sh
 just serve --attach <pid> --socket /tmp/f.sock
 echo '{"op":"intent","intent":"ToggleRecording"}'      | socat - UNIX-CONNECT:/tmp/f.sock

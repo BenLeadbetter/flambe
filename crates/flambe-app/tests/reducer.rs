@@ -8,6 +8,9 @@ mod support;
 
 use std::sync::Arc;
 
+use std::time::Duration;
+
+use flambe_app::viewport::{self, Viewport};
 use flambe_app::{Action, Command, Functions, Model, Op, Pane, Phase, Probe, Severity, reduce};
 use flambe_aquisition::testing::{BASE, Scripted, session_with};
 use flambe_aquisition::{CallRef, FunctionEntry, FunctionList, FunctionSpec, ProbeId, ThreadId};
@@ -237,7 +240,10 @@ fn call(depth: usize, index: usize) -> CallRef {
 }
 
 fn select(call: CallRef) -> Action {
-    Action::SelectCall(Some(call))
+    Action::SelectCall {
+        call: Some(call),
+        viewport: None,
+    }
 }
 
 #[test]
@@ -246,7 +252,13 @@ fn a_call_in_the_frozen_capture_can_be_selected_and_cleared() {
     assert_eq!(model.selected, Some(call(1, 0)));
     assert!(commands.is_empty());
 
-    let (model, _) = run(model, [Action::SelectCall(None)]);
+    let (model, _) = run(
+        model,
+        [Action::SelectCall {
+            call: None,
+            viewport: None,
+        }],
+    );
     assert_eq!(model.selected, None);
 }
 
@@ -319,6 +331,96 @@ fn typing_a_filter_takes_the_focus_and_losing_it_stops_the_typing() {
     assert_eq!(
         (model.focus, model.browser.editing),
         (Pane::Timeline, false)
+    );
+}
+
+// ── The viewport ─────────────────────────────────────────────────────────────
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+#[test]
+fn a_recording_follows_the_newest_time_and_a_freeze_shows_the_whole_capture() {
+    let (_session, snapshot) = support::recording();
+    let (model, _) = run(
+        idle(),
+        [
+            Action::ToggleRecording,
+            Action::RecordingStarted(snapshot.id()),
+        ],
+    );
+    assert_eq!(
+        model.viewport,
+        Viewport::Follow {
+            per_column: viewport::DEFAULT
+        }
+    );
+    assert_eq!(frozen().viewport, Viewport::Fit);
+}
+
+#[test]
+fn a_viewport_is_kept_on_the_grid_and_on_a_zoom_step() {
+    let (model, commands) = run(
+        frozen(),
+        [Action::SetViewport(Viewport::At {
+            start: ms(47),
+            per_column: ms(9),
+        })],
+    );
+    assert_eq!(
+        model.viewport,
+        Viewport::At {
+            start: ms(40),
+            per_column: ms(10)
+        }
+    );
+    assert!(commands.is_empty());
+
+    let (model, _) = run(
+        model,
+        [Action::SetViewport(Viewport::Follow { per_column: ms(3) })],
+    );
+    assert_eq!(model.viewport, Viewport::Follow { per_column: ms(2) });
+}
+
+#[test]
+fn without_a_capture_there_is_no_viewport_to_set() {
+    let (model, _) = run(idle(), [Action::SetViewport(Viewport::Fit)]);
+    assert_eq!(model.viewport, Model::default().viewport);
+    let (model, _) = run(
+        idle(),
+        [Action::SetViewport(Viewport::Follow { per_column: ms(1) })],
+    );
+    assert_eq!(model.viewport, Viewport::Fit, "unchanged");
+}
+
+#[test]
+fn selecting_a_call_with_a_viewport_moves_there_only_if_the_call_is_taken() {
+    let there = Viewport::At {
+        start: ms(20),
+        per_column: ms(1),
+    };
+    let (model, _) = run(
+        frozen(),
+        [Action::SelectCall {
+            call: Some(call(0, 1)),
+            viewport: Some(there),
+        }],
+    );
+    assert_eq!((model.selected, model.viewport), (Some(call(0, 1)), there));
+
+    let (refused, _) = run(
+        frozen(),
+        [Action::SelectCall {
+            call: Some(call(0, 9)),
+            viewport: Some(there),
+        }],
+    );
+    assert_eq!(
+        (refused.selected, refused.viewport),
+        (None, Viewport::Fit),
+        "no such call, so nowhere to go"
     );
 }
 
