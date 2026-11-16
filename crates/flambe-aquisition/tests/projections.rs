@@ -657,10 +657,10 @@ fn a_call_is_bucketed_with_the_lanes_scale() {
 }
 
 #[test]
-fn a_call_shorter_than_two_columns_is_dense_across_the_columns_it_touched() {
+fn a_call_that_crosses_a_column_is_named_however_short() {
     // Ten columns of 100 ns. 180–260 is under a column but crosses into the
-    // next; 400–550 is one and a half columns, which is still too narrow for a
-    // name and its brackets.
+    // next, so it has two columns to draw its brackets in; 400–610 is barely
+    // two columns and touches three.
     let capture = instrumented(
         &[0x20],
         vec![
@@ -668,25 +668,17 @@ fn a_call_shorter_than_two_columns_is_dense_across_the_columns_it_touched() {
             Scripted::Enter(0, 259, 180),
             Scripted::Exit(0, 259, 260),
             Scripted::Enter(0, 259, 400),
-            Scripted::Exit(0, 259, 550),
+            Scripted::Exit(0, 259, 610),
             sampled_in(259, 999, RunState::Running),
         ],
     );
-    assert_eq!(
-        row(&chart(&capture, 10), 0, 0),
+    assert!(matches!(
+        row(&chart(&capture, 10), 0, 0)[..],
         [
-            Span::Dense {
-                from: 1,
-                to: 2,
-                calls: 1
-            },
-            Span::Dense {
-                from: 4,
-                to: 5,
-                calls: 1
-            },
+            Span::Call { from: 1, to: 2, .. },
+            Span::Call { from: 4, to: 6, .. }
         ]
-    );
+    ));
 }
 
 #[test]

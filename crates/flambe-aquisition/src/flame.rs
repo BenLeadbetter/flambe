@@ -24,17 +24,17 @@
 //! # A column always says whether something ran
 //!
 //! At a hundred columns over a few seconds, a column is tens of milliseconds
-//! and most calls are narrower. A call shorter than two columns is counted
-//! into a [`Span::Dense`] run over the columns it touched, rather than dropped:
-//! drawing nothing there would claim nothing ran. Zoom is the way into one.
+//! and most calls are narrower. A call that starts and ends inside one column
+//! is counted into a [`Span::Dense`] run, rather than dropped: drawing nothing
+//! there would claim nothing ran. Zoom is the way into one.
 //!
 //! # A column belongs to one call
 //!
-//! A call drawn as a [`Span::Call`] lasts at least two columns, so it always
-//! has a column of its own, and its name has room. Two calls can still meet
-//! in one column, where one returned and the next was entered; the later
-//! call then starts a column on. Without both rules, a run of short calls
-//! drew as brackets overwriting each other (found in the first live run).
+//! A call drawn as a [`Span::Call`] crosses from one column into another, so
+//! it has room for at least its brackets. Two calls can still meet in one
+//! column, where one returned and the next was entered; the later call then
+//! starts a column on. Without both rules, a run of short calls drew as
+//! brackets overwriting each other (found in the first live run).
 
 use std::collections::BTreeMap;
 
@@ -52,7 +52,7 @@ use crate::window::Window;
 /// Something drawn on a row, between two columns inclusive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Span {
-    /// One call lasting at least two columns, or cut by the window's edge.
+    /// One call touching at least two columns, or cut by the window's edge.
     ///
     /// `from` may be a column after the call's start: see the module docs.
     Call {
@@ -66,8 +66,8 @@ pub enum Span {
         /// what the view hides.
         clipped: Open,
     },
-    /// Adjacent columns holding calls shorter than two columns. `calls`
-    /// counts each call once, in the run its first column is in.
+    /// Adjacent columns holding calls that start and end inside one column.
+    /// `calls` counts each call once.
     Dense { from: u16, to: u16, calls: u32 },
 }
 
@@ -114,22 +114,10 @@ struct RowBuilder {
 }
 
 impl RowBuilder {
-    /// Count a call shorter than two columns into the columns it touched.
-    fn dense(&mut self, from: u16, to: u16) {
-        *self.dense.entry(from).or_default() += 1;
-        for column in from + 1..=to {
-            self.dense.entry(column).or_default();
-        }
+    /// Count a call that starts and ends inside `column`.
+    fn dense(&mut self, column: u16) {
+        *self.dense.entry(column).or_default() += 1;
     }
-}
-
-/// Whether a call of `duration` is drawn by name: at least two columns.
-fn wide(scale: TimeScale, duration: u64) -> bool {
-    let (first, last) = scale.range();
-    // NOTE: the scale's range is inclusive, so it covers one more nanosecond
-    // than `last - first`.
-    let covered = u128::from(last - first) + 1;
-    u128::from(duration) * u128::from(scale.columns()) >= 2 * covered
 }
 
 impl FlameChart {
@@ -259,14 +247,14 @@ impl FlameChart {
                 continue;
             }
             // NOTE: what is drawn is the part in range, so that is what must
-            // be wide enough to name.
+            // cross a column to be named.
             let (start, end) = (interval.start.max(lo), interval.end.min(hi));
             let from = scale.column_of(start);
             let to = scale.column_of(end);
             let row = rows.entry((interval.thread, interval.depth)).or_default();
             let cut = interval.open.left || interval.open.right;
-            if !cut && !wide(scale, end - start) {
-                row.dense(from, to);
+            if !cut && from == to {
+                row.dense(from);
             } else {
                 row.calls.push(Span::Call {
                     func: interval.func,
@@ -345,10 +333,6 @@ fn lay_out(row: &CallRow, scale: TimeScale, seen: (Nanos, Nanos)) -> RowBuilder 
     let open = row.open();
     let n = row.len();
     let at = |i: usize| *row.get(i).expect("searched within the row");
-    // A whole column of short calls can be counted in bulk only if a column
-    // is itself short, which fails only on a scale finer than a nanosecond.
-    // NOTE: columns differ in width by at most a nanosecond, hence the `+ 1`.
-    let bulk = !wide(scale, scale.end_of(0) - scale.start_of(0) + 1);
 
     let mut out = RowBuilder::default();
     let mut i = row.search(0, |s| s.end < lo);
@@ -360,7 +344,7 @@ fn lay_out(row: &CallRow, scale: TimeScale, seen: (Nanos, Nanos)) -> RowBuilder 
         let (start, end) = (slot.start.max(lo), slot.end.min(hi));
         let (from, to) = (scale.column_of(start), scale.column_of(end));
         let cut = slot.open.left || slot.open.right;
-        if cut || wide(scale, end - start) {
+        if cut || from != to {
             out.calls.push(Span::Call {
                 func: slot.func,
                 from,
@@ -371,11 +355,7 @@ fn lay_out(row: &CallRow, scale: TimeScale, seen: (Nanos, Nanos)) -> RowBuilder 
             i += 1;
             continue;
         }
-        out.dense(from, to);
-        if !bulk {
-            i += 1;
-            continue;
-        }
+        out.dense(to);
         let edge = scale.end_of(to);
         let mut last = row.search(i + 1, |s| s.start <= edge);
         // NOTE: stop short of the next open call, which is drawn by name.

@@ -386,6 +386,35 @@ fn a_call_is_named_inside_its_columns_on_its_functions_colour() {
 }
 
 #[test]
+fn a_call_two_or_three_columns_across_is_brackets_on_its_functions_colour() {
+    use RunState::Running;
+    // At 20 ms a column: 110–125 ms is under a column but crosses from 5 into
+    // 6, and 310–345 ms is under two but touches 15, 16 and 17.
+    let script = vec![
+        at(259, 0, Running),
+        enter(0, 259, 110),
+        exit(0, 259, 125),
+        enter(0, 259, 310),
+        exit(0, 259, 345),
+        at(259, 999, Running),
+    ];
+    let model = recorded_with(&[0x20], script, 0, true);
+    let (buffer, _) = draw_at(&model, WIDE, 12);
+    let all = text(&buffer);
+    assert_eq!(
+        &track(&buffer, 5)[..19],
+        "     []        [f] ",
+        "brackets, and as much of the name as fits:\n{all}"
+    );
+    assert!(!all.contains(DENSE), "{all}");
+
+    let func = func_named(model.capture.as_ref().expect("capture"), "fake+0x20");
+    let bg = |column: u16| buffer[(GUTTER_MAX + column, 5)].bg;
+    assert!([5, 6, 15, 16, 17].iter().all(|&c| bg(c) == color_of(func)));
+    assert_eq!(bg(7), Color::Reset, "nothing after it");
+}
+
+#[test]
 fn calls_too_short_for_a_column_still_mark_it() {
     let (buffer, _) = draw_at(&called(), WIDE, 12);
     let calls = track(&buffer, 7);

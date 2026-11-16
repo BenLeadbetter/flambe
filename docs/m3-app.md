@@ -436,10 +436,10 @@ share the lanes' axis.
 - **One band per thread that made calls** (PLAN.md Q19), labelled in the gutter as its
   lane is, in the lanes' order. No focus model and no new keys: the instrumented set is
   small by design. A band does not exist for a thread with no calls.
-- **A call** lasting two columns or more is `[name]` on a colour hashed from its
-  `FuncId`, the same everywhere.
-- **Shorter calls** are `┇`, dim, over every column they touched (`Span::Dense`). Drawing
-  nothing there would claim nothing ran.
+- **A call** drawn across two columns or more is `[name]` on a colour hashed from its
+  `FuncId`, the same everywhere: `[]` at two columns, however brief the call.
+- **Calls inside one column** are `┇`, dim (`Span::Dense`). Drawing nothing there would
+  claim nothing ran.
 - **Cut calls** (PLAN.md Q18) are open at the cut end: `‹` began before the capture,
   `›` had not returned when it froze, or was abandoned by a return below it.
 - **Blank under a call** is time in code nobody instrumented, and the title says so.
@@ -461,8 +461,8 @@ share the lanes' axis.
 - **The zoom has two stages:** the capture alone, then `intervals` from it. Joined with
   `uniflow::with` to the cheap fields, so a cursor move or a browser keystroke rebuilds
   nothing.
-- **A column belongs to one call.** A named call lasts at least two columns, so it
-  always has a column of its own. Where one call returns and the next is entered in
+- **A column belongs to one call.** A named call crosses from one column into another,
+  so it has room for its brackets. Where one call returns and the next is entered in
   the same column, the later one starts a column on. The first live run, which had
   neither rule, drew `[[[[f[[` rows: every call crossing a column boundary was a
   two-column `[]`, and neighbours overwrote each other's brackets. Both rules are now

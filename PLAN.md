@@ -724,10 +724,10 @@ Constraints inherited from M0 — see
 > The things worth carrying forward from slice 4:
 >
 > - **A flame chart, not a flame graph**: one band per thread with calls, a row per
->   depth. Half-seen calls are drawn open at the cut end (`‹`, `›`), and calls shorter
->   than two columns are a dim `┇` rather than nothing.
+>   depth. Half-seen calls are drawn open at the cut end (`‹`, `›`), and calls inside
+>   one column are a dim `┇` rather than nothing.
 > - **A column belongs to one call.** The first live run drew overlapping brackets until
->   a named call needed two columns and a later call gave up a shared column.
+>   a later call gave up a shared column.
 > - **Building the calls is not affordable at a million calls while recording**: 135 ms
 >   in release, rebuilt on every poll. Up to about 100,000 it fits a frame. (Fixed in
 >   5a by the call index.)
