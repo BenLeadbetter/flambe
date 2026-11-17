@@ -2,7 +2,7 @@
 //!
 //! The agent's rings used to live in memory only the target could see, and every
 //! event crossed Frida's RPC boundary as a JSON number. That capped the whole
-//! product at ~230k events/s (PLAN.md §9 Q12). Here the host creates a named
+//! product at ~230k events/s (docs/design.md §9 Q12). Here the host creates a named
 //! region, the agent maps the same region and writes its rings into it, and the
 //! host reads them where they lie.
 //!

@@ -86,7 +86,7 @@ struct Areas {
 
 /// How much of the right-hand column the inspector takes, over the browser:
 /// the golden section, the smaller part on top.
-// TODO: a setting, once Flambé has a configuration (PLAN.md, open question 21).
+// TODO: a setting, once Flambé has a configuration (issue #23).
 pub const INSPECTOR: (u32, u32) = (382, 1_000);
 
 /// The timeline beside the inspector over the symbol browser, then a footer

@@ -10,7 +10,7 @@
 //! The agent polls thread run states; it never suspends a thread or walks a
 //! stack, so this backend produces no [`RawEvent::Sample`]s. The stack-walking
 //! sampler M1 built was removed on 2026-11-13, when the views became
-//! instrumented-only (PLAN.md).
+//! instrumented-only (docs/design.md).
 //!
 //! # How events reach the host
 //!
@@ -18,7 +18,7 @@
 //! The host creates them in shared memory ([`crate::shared`]) and reads them
 //! where they lie, so no event crosses Frida's RPC boundary, and RPC is left
 //! for control. Before that, every event crossed it as a JSON number, and that
-//! capped the whole product at ~230k events/s (PLAN.md §9 Q12). If the agent
+//! capped the whole product at ~230k events/s (docs/design.md §9 Q12). If the agent
 //! cannot map the region, the rings live in its own memory and the old `drain`
 //! RPC carries them: slower, but the attach still works. [`Transport`] says
 //! which, and [`FridaBackend::attach_with`] can ask for the slow one.

@@ -1,4 +1,4 @@
-# Spike: a shared-memory drain (PLAN.md §9 Q12)
+# Spike: a shared-memory drain (design.md §9 Q12)
 
 **Verdict: it lands.** Events now reach the host through memory it shares with the
 target, and no event crosses Frida's RPC boundary. In release builds the old ceiling of

@@ -2,13 +2,13 @@
 //! lanes' time scale.
 //!
 //! One band per thread that made calls, labelled in the gutter as its lane
-//! is, and a row per depth of nesting (PLAN.md, open question 19). Only
+//! is, and a row per depth of nesting (docs/design.md, Q19). Only
 //! instrumented calls are drawn. A blank cell under a call is time it spent in
 //! code nobody instrumented, not the call's own work, and the title says so.
 //!
 //! - A call `[name]`, on a colour of its own function's.
 //! - Cut by the capture: `‹` where it began before, `›` where it had not
-//!   returned (PLAN.md, open question 18).
+//!   returned (docs/design.md, Q18).
 //! - [`DENSE`]: calls too short to cross a column. Zoom is the way in.
 
 use flambe_aquisition::{Capture, FlameChart, FuncId, Span, TimeScale, Window};

@@ -79,4 +79,4 @@ arrays.
 - How UI is built and tested (`flambe-tui` components, props, local actions): the
   `ui-components` skill.
 - How to prove a change works: the `verification` skill.
-- The design itself: PLAN.md, and `docs/m3-app.md` for the app's current state.
+- The design itself: docs/design.md, and `docs/m3-app.md` for the app's current state.

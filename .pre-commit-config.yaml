@@ -28,7 +28,7 @@ repos:
   rev: 0.5.0
   hooks:
   - id: cargo-fmt
-# NOTE: Prettier rather than mdformat, which renumbers ordered lists (PLAN.md's
+# NOTE: Prettier rather than mdformat, which renumbers ordered lists (docs/design.md's
 # open questions are referred to by number) and rewrites `---` rules.
 - repo: local
   hooks:

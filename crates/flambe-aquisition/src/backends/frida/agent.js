@@ -8,7 +8,7 @@
 //   * thread states   -- a native thread inside the target that polls each of
 //     the target's threads for its run state into a second ring buffer. It
 //     never suspends a thread and never walks a stack: the views draw
-//     instrumented calls only (PLAN.md, the 2026-11-13 direction change), so
+//     instrumented calls only (docs/design.md, the 2026-11-13 direction change), so
 //     the thread lanes are all this half feeds.
 //
 // Both stamp `clock_gettime_nsec_np(CLOCK_UPTIME_RAW)` and identify threads by

@@ -14,7 +14,7 @@
 //! * the host resolves the target's own symbols from disk;
 //! * the instrumented set can change while the target runs.
 //!
-//! NOTE: the agent no longer samples stacks (PLAN.md, 2026-11-13), so no
+//! NOTE: the agent no longer samples stacks (docs/design.md, 2026-11-13), so no
 //! capture here holds an `EventKind::Sample`. The M1 tests of the unwinder were
 //! removed with it; M4's call-stack tab brings a walker back with its own.
 
@@ -382,7 +382,7 @@ fn attach_and_instrument_all(target: &Target, transport: Transport) -> Session {
     session
 }
 
-/// The JSON drain topped out at ~230k events/s (PLAN.md §9 Q12). This target
+/// The JSON drain topped out at ~230k events/s (docs/design.md §9 Q12). This target
 /// produces several times that, and the shared rings must carry all of it.
 #[test]
 fn shared_rings_carry_a_busy_target_without_dropping_anything() {

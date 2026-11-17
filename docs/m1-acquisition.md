@@ -12,7 +12,7 @@ unprivileged, with SIP enabled.
 > numbers. The poll is measured in [m3-app.md](m3-app.md), slice 3.
 
 > M0 asked _can we get selective entry/exit events out of a live process?_ and
-> answered yes. M1 asks the follow-up PLAN.md never let it dodge: **can samples
+> answered yes. M1 asks the follow-up design.md never let it dodge: **can samples
 > and instrumentation actually be put on one timeline, and what does it cost?**
 
 Reproduce the numbers with `cargo run --release --example m1-measure`; the claims
@@ -38,7 +38,7 @@ all.
 
 ## What the sampler is, and why
 
-PLAN.md §9 Q5 asked whether to consume `samply` as a library, shell out to it, or
+design.md §9 Q5 asked whether to consume `samply` as a library, shell out to it, or
 reimplement. **None of the three.** The reasoning, in the order it actually
 mattered:
 
@@ -163,7 +163,7 @@ pointer if a message does arrive. The cost is that agent-side exceptions are
 invisible; they surface as the failed RPC that caused them.
 
 **The RPC path discards binary payloads.** This is the one that matters for
-PLAN.md §9 Q12: Frida itself has no problem carrying binary — an
+design.md §9 Q12: Frida itself has no problem carrying binary — an
 `ArrayBuffer` returned from an `rpc.exports` function travels as the message's
 `GBytes` blob, alongside the JSON — but the crate drops it. Its internal
 `on_message` forwards `(message, None)`, and `Exports::call` then ignores the
@@ -315,7 +315,7 @@ The cost is not in the Rust host: it is JSON. Events cross the RPC boundary as
 flat arrays of numbers, encoded by the agent inside the target and parsed by
 `serde_json` here, because the `frida` crate's binary message path is the one
 M0 found unsound. The fix is a shared-memory or binary drain, which is why
-PLAN.md §9 Q12 exists.
+design.md §9 Q12 exists.
 
 > **2026-11-13:** fixed by a shared-memory drain. On the same measurement a drain now
 > takes 0.3 ms rather than 152 ms; see `docs/spike-shared-memory.md`. The JSON drain
@@ -419,7 +419,7 @@ Publishing a capture is reference-count bumps and nothing else, which
 `tests/value_semantics.rs` asserts by counting allocations through a wrapping
 global allocator. That is why the collections inside a capture are `rpds`
 persistent structures and its strings are `Arc<str>`; see
-[PLAN.md](../PLAN.md#value-semantics-everywhere-state-is-stored) for the
+[design.md](design.md#value-semantics-everywhere-state-is-stored) for the
 convention and its one exception. It also fixed a real cost rather than paying
 one: the interning tables were `HashMap`s, and because a capture is published by
 sharing them behind an `Arc`, the first interning after every snapshot deep-cloned
@@ -434,11 +434,11 @@ plausible number when it does not know.
 
 ## What M1 does not establish
 
-- **Behaviour when the chosen function was inlined away.** Still open (PLAN.md
+- **Behaviour when the chosen function was inlined away.** Still open (design.md
   §9 Q6). The integration target marks its functions `noinline`, exactly as M0's
   did, so this remains untested rather than solved.
 - **Scale.** The largest thing exercised is a two-thread C program with 45
-  modules and three instrumented functions. PLAN.md §9 Q7 stands.
+  modules and three instrumented functions. design.md §9 Q7 stands.
 - **Anything below a ~4% perturbation of a real workload.** That is this
   harness's noise floor, and it is why the sampler's cost is reported as
   "unresolvable" rather than as a number. A quieter method — pinned cores, or

@@ -146,7 +146,7 @@ Expected values you can check against:
   threads polled at 1 kHz. With `--sleeper`, about 3,000: the sleeper is polled
   while it sleeps too, as waiting.
 - `counts.samples` is always 0. The agent polls thread states and never samples
-  stacks (PLAN.md, 2026-11-13).
+  stacks (docs/design.md, 2026-11-13).
 - With `--sleeper`, its lane alternates `█` and `░` with a 400 ms period.
 - The freeze log line reports the same counts as the frozen capture in `state`.
 

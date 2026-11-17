@@ -52,7 +52,7 @@ Types here that could end up in the store also follow the value rules in the
 
 Use the Gecko profile format for interchange, and Frida or DTrace for
 instrumentation. Writing a sampler or a profile format from scratch needs a
-justification in PLAN.md, not just a preference.
+justification in docs/design.md, not just a preference.
 
 ## Events travel by shared memory; RPC is for control
 

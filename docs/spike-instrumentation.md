@@ -5,7 +5,7 @@ and without `sudo`. DTrace also works, but only under `sudo`, which disqualifies
 the primary backend while making it a genuinely useful _secondary_ one — it reaches a
 class of target Frida cannot. `xctrace` is ruled out for instrumentation.
 
-> **The question** (PLAN.md §3): can we obtain exact function entry/exit events for a
+> **The question** (design.md §3): can we obtain exact function entry/exit events for a
 > chosen subset of functions in an already-running Mach process, on current macOS, under
 > normal developer permissions, without relaunching or recompiling the target?
 
@@ -43,10 +43,10 @@ B entry
 B return
 ```
 
-`A` never appears. PLAN.md §6 shows `A` in its illustrative output while also asking for
+`A` never appears. The spike's brief showed `A` in its illustrative output while also asking for
 "only `B` and `C`"; this spike took the strict reading — **an event for an
 un-instrumented function is a failure**, because over-instrumentation is the easy way to
-fake a pass. The literal PLAN.md output is reproducible by instrumenting all three, which
+fake a pass. The brief's literal output is reproducible by instrumenting all three, which
 the live-reinstrumentation run does.
 
 Verification is asserted, not eyeballed (`spikes/m0/frida/driver.py`):
@@ -153,7 +153,7 @@ com.apple.security.cs.allow-unsigned-executable-memory
 Notably `com.apple.security.cs.allow-jit` does **not** substitute for
 `allow-unsigned-executable-memory` (Frida's trampolines are not `MAP_JIT`), and
 `disable-library-validation` is not needed at all. Both are standard Xcode
-hardened-runtime exceptions, so **PLAN.md §9 Q4's "you must be able to build the target"
+hardened-runtime exceptions, so **design.md §9 Q4's "you must be able to build the target"
 is an acceptable v1 constraint** — but it is sharper than that: the user must be able to
 _sign_ it with these two entitlements. A notarised third-party app is out of reach
 without `sudo`.
@@ -193,7 +193,7 @@ boundary (~170 ns per instrumented call), holding added overhead under 1%:
 | DTrace (`sudo`)   | ~7,700                                                         |
 | Frida JS callback | ~2,600                                                         |
 
-So "how many functions before the target lies to us" (PLAN.md §9 Q2) is the wrong
+So "how many functions before the target lies to us" (design.md §9 Q2) is the wrong
 question. Ten cold functions are free; one function called at 1 MHz is ruinous whatever
 else is instrumented. **Flambé must measure and display the cost of each instrumented
 function and warn before the profile starts lying** — this is a UI requirement falling
@@ -201,7 +201,7 @@ out of M0, not an M4 nicety.
 
 ## One timeline: clocks and threads
 
-Both are prerequisites for PLAN.md's load-bearing rule that samples and instrumentation
+Both are prerequisites for design.md's load-bearing rule that samples and instrumentation
 are two `EventKind`s on one timeline.
 
 **Clock.** Probes call `clock_gettime_nsec_np(CLOCK_UPTIME_RAW)` (clock id `8`, confirmed
@@ -320,7 +320,7 @@ must be bound to a variable rather than used in a `match` scrutinee; and
 they are not reaped when the host exits. M1 must handle helper lifetime explicitly or
 Flambé will litter the user's machine.
 
-## Answers to PLAN.md §9
+## Answers to design.md §9
 
 **Q1 — does DTrace's `pid` provider still work under normal developer permissions?**
 No — it fails at initialisation without `sudo`, so Frida is mandatory as the primary

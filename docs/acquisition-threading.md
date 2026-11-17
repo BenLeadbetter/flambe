@@ -79,7 +79,7 @@ the one partially-filled tail chunk, bounded by `CHUNK_ROWS` (64 Ki rows,
 budget means that under a heavy instrumented set the capture updates at ~12 Hz,
 not 30, and `Session::poll` blocks its caller for that long. It must therefore
 be driven from a blocking task, never from a tokio worker. Fixing the cause is
-PLAN.md §9 Q12.
+design.md §9 Q12.
 
 **A record can be read torn.** `push_event` claims its slot atomically and _then_
 writes the four fields, while `drainInstrumentation` reads every slot below

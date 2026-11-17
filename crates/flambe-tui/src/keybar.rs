@@ -74,8 +74,7 @@ impl Component for KeyBar {
             KeyCode::Char(' ') if key.kind == KeyEventKind::Press => {
                 Some(KeyBarAction::ToggleRecording)
             }
-            // TODO: make the key bindings configurable (PLAN.md, open
-            // question 21).
+            // TODO: make the key bindings configurable (issue #23).
             KeyCode::Char('T') => Some(KeyBarAction::Focus(Pane::Timeline)),
             KeyCode::Char('B') => Some(KeyBarAction::Focus(Pane::Browser)),
             KeyCode::Char('q') => Some(KeyBarAction::Quit),

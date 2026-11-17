@@ -5,7 +5,8 @@ project skills under `.claude/skills/` and load when the work needs them:
 `architecture` (flambe-app, the store, stored types), `ui-components` (flambe-tui: the
 component policy and how UI is tested), `acquisition` (backends, the event path, macOS
 permissions), `verification` (testing and proving work done), `logging`
-(tracing conventions) and `bugs` (the GitHub issue tracker).
+(tracing conventions) and `issues` (bugs, features, open questions and the roadmap, all
+on GitHub).
 
 ## What this project is
 
@@ -16,15 +17,18 @@ instrumentation of a _small chosen subset_ of functions in an already-running pr
 Functions are chosen from a symbol browser or from the call stack of a selected call.
 Thread lanes show run state only, and no view draws sampled stacks.
 
-Read [PLAN.md](PLAN.md) before doing design work — it holds the architecture, the
-milestones, and the open questions. [README.md](README.md) is the user-facing pitch.
+Read [docs/design.md](docs/design.md) before doing design work — it holds the thesis,
+the architecture and the settled design questions. What is planned and what is open
+(features, bugs, open questions, the milestones) lives on GitHub, not in the repo: see
+the `issues` skill. [README.md](README.md) is the user-facing pitch.
 
 **Where the code is.** `spikes/m0/` holds the (finished) viability spike. The repo root
 is the cargo workspace, with crates under `crates/`. `flambe-aquisition` is implemented
 (M0–M2 — see [docs/m1-acquisition.md](docs/m1-acquisition.md)). `flambe-app`, `flambe-tui`
-and the `flambe` binary exist as M3's first two slices: the store, logging, a shell that
-records and freezes, and the thread lanes with a time selection (see
-[docs/m3-app.md](docs/m3-app.md)); the flame graph and call tree do not exist yet.
+and the `flambe` binary exist as M3: the store, logging, a shell that records and
+freezes, the thread lanes, the symbol browser, and a flame chart of instrumented calls
+with zoom, scroll and one selected call (see [docs/m3-app.md](docs/m3-app.md)); the
+call-stack tab does not exist yet.
 `flambe-ipc` drives a running Flambé over a socket, and `flambe serve` / `flambe mcp`
 run it headless or as an MCP server (see [docs/remote-control.md](docs/remote-control.md)).
 

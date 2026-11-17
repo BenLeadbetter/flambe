@@ -1,12 +1,44 @@
 # Contributing to Flambé
 
-Flambé is in **early proof-of-concept development**. The acquisition layer works against
-live processes, but the TUI is a bare shell, and the designs and APIs change a lot.
-Expect things to move under you, and open an issue before starting anything large.
+Flambé is in **early proof-of-concept development**. The acquisition layer and the TUI
+work against live processes, but the designs and APIs change a lot. Expect things to
+move under you, and open an issue before starting anything large.
 
-[PLAN.md](PLAN.md) is the place to start. It has the architecture, the milestones and the
-open questions. Check which milestone a change belongs to before working on it. The
-`docs/` folder records what each finished milestone measured and found.
+Where to start:
+
+- [docs/design.md](docs/design.md) is the design: what Flambé is and is not, the
+  architecture, and the design questions already settled.
+- The rest of `docs/` records what each finished milestone measured and found.
+- [GitHub issues](https://github.com/BenLeadbetter/flambe/issues) and the
+  [Flambé Roadmap](https://github.com/users/BenLeadbetter/projects/1) project are the
+  source of truth for what is planned and what is open. Nothing in the repo tracks it.
+
+## Issues and the roadmap
+
+Every bug, feature, investigation and open design question is a GitHub issue, and every
+issue is on the roadmap project.
+
+| Label         | What it is for                                                      |
+| ------------- | ------------------------------------------------------------------- |
+| `bug`         | Something that is broken, confirmed by a reproduction               |
+| `enhancement` | A feature, or a change to one                                       |
+| `spike`       | A timeboxed investigation that ends in a write-up under `docs/`     |
+| `question`    | An open design question; its answer is recorded in `docs/design.md` |
+| `chore`       | Housekeeping with no change in behaviour                            |
+
+The GitHub milestones (`M3 — App and TUI`, `M4 — Close the loop`, `Launch mode`,
+`M5 — Sharpening`) say which stage of the design an issue belongs to;
+[docs/design.md](docs/design.md) §6 says what each stage is. An issue with no milestone
+is a deferred idea or a chore.
+
+- Search open and closed issues before filing, and comment on an existing one rather
+  than opening a second.
+- Check which milestone a change belongs to before working on it, and open an issue
+  before starting anything large.
+- Flambé instruments a small chosen subset of functions. A request that amounts to
+  "instrument everything and aggregate" is off-thesis; see the design before filing it.
+- Reference the issue from the commit or pull request (`Fixes #12`) so that merging
+  closes it.
 
 ## Platform
 

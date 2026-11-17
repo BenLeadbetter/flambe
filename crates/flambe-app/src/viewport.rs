@@ -42,7 +42,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// The zoom a recording starts at.
-// TODO: a setting, once Flambé has a configuration (PLAN.md, open question 21).
+// TODO: a setting, once Flambé has a configuration (issue #23).
 pub const DEFAULT: Duration = Duration::from_millis(10);
 
 /// Every zoom there is, finest first.

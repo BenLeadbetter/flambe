@@ -67,7 +67,7 @@ use crate::component::Component;
 
 /// The gutter at its widest, at the start of the capture: a label of a
 /// thread's id and up to about twenty characters of its name, and a space.
-// TODO: a setting, once Flambé has a configuration (PLAN.md, open question 21).
+// TODO: a setting, once Flambé has a configuration (issue #23).
 pub const GUTTER_MAX: u16 = 29;
 
 /// The gutter at its narrowest, scrolled along: the id and the first few

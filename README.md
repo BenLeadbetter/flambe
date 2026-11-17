@@ -8,11 +8,12 @@ its call stack, instrument more, record again — in seconds, from the terminal.
 > processes. It attaches, polls each thread's run state, instruments chosen functions,
 > and gets exact entry and exit events back on the same timeline. The TUI attaches,
 > records and freezes a capture, and draws thread lanes. Its symbol browser
-> instruments and uninstruments functions on the live process. The flame graph comes
-> next. See [PLAN.md](PLAN.md) for the
-> architecture and milestones, and [docs/m1-acquisition.md](docs/m1-acquisition.md)
-> for what has been measured. To build, test or run it, see
-> [CONTRIBUTING.md](CONTRIBUTING.md).
+> instruments and uninstruments functions on the live process, and a flame chart under
+> the lanes shows their calls. The call-stack tab comes next. See
+> [docs/design.md](docs/design.md) for the design, the
+> [roadmap](https://github.com/users/BenLeadbetter/projects/1) for what is planned, and
+> [docs/m1-acquisition.md](docs/m1-acquisition.md) for what has been measured. To
+> build, test or run it, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ---
 
@@ -105,7 +106,8 @@ chosen subset of functions in an already-running process on current macOS, under
 developer permissions, without relaunching it?_
 
 Milestone 0 is a spike that answers that with Frida, DTrace and `xctrace` before a line
-of UI is written. If the answer is no, the design changes. See PLAN.md §3.
+of UI is written. If the answer is no, the design changes. See
+[docs/design.md](docs/design.md) §3.
 
 ## Name
 
@@ -114,7 +116,8 @@ of UI is written. If the answer is no, the design changes. See PLAN.md §3.
 > _flamegraph_ is the visualisation. _Flambé_ is what you use to cook a profile.
 
 There is a deprecated Haxe game engine, a dormant ML framework, and an Erlang profiler
-called `eflambe` in the world. None is a native systems profiler; see PLAN.md §8.
+called `eflambe` in the world. None is a native systems profiler; see
+[docs/design.md](docs/design.md) §8.
 
 ## Prior art and thanks
 

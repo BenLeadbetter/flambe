@@ -1,7 +1,7 @@
 //! The symbol browser: every function in the target's executable, filtered as
 //! you type, with an `X` beside the ones in the instrumented set.
 //!
-//! The first of the two ways to choose what to instrument (PLAN.md §5).
+//! The first of the two ways to choose what to instrument (docs/design.md §5).
 //!
 //! A target can have hundreds of thousands of functions, so the props never
 //! hold a row each. They hold [`Rows`], an index into the function list, and

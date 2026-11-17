@@ -70,7 +70,7 @@ model's `thread_names` held them. `tests/acquisition.rs` saw the C target's
 
 ## Not done, on purpose (6)
 
-- Configurable gutter widths and inspector ratio (open question 21). They are named
+- Configurable gutter widths and inspector ratio (issue #23). They are named
   constants with a `TODO:`.
 - A ramp shallower than a column a column. It would need state to say which steps
   narrow the gutter, for no clear gain.
@@ -209,12 +209,12 @@ On 2026-11-14, debug build. `flambe serve` was driven over its socket against
   were running. Carrying each state forward to the next poll would fill them, but it
   claims more than was observed. A decision for the user, not taken here.
 - Zoom in the depth axis.
-- Configurable keys and defaults (open question 21).
+- Configurable keys and defaults (issue #23).
 
 # Slice 5b-1 — key focus, and one selected call
 
 Status: **done** (2026-11-14). Next is 5b-2: the viewport, zoom, scroll and follow mode,
-anchored on the selected call (PLAN.md).
+anchored on the selected call (design.md).
 
 ## Why the cursor went
 
@@ -277,13 +277,13 @@ none  [B] symbols`.
 
 - Zoom, scroll and follow mode: 5b-2. Until then a call is selected over the whole
   capture, and a short one is a single reversed column.
-- Configurable key bindings (open question 21).
+- Configurable key bindings (issue #23).
 - Statistics over a range of time. If they come back, they come back scoped to the
   selected call, or as their own mode.
 
 # Slice 5a — a call index, and a flame chart built at the view's size
 
-Status: **done** (2026-11-14). Next is 5b: zoom, scroll and follow mode (PLAN.md).
+Status: **done** (2026-11-14). Next is 5b: zoom, scroll and follow mode (design.md).
 
 4b rebuilt every call on every recording poll, which did not fit a frame at a million
 calls (Q10, below). Building the chart only at the resolution the view can show is not
@@ -407,7 +407,7 @@ arrive, as the calls got in 5a.
 # Slice 4 — the flame chart of instrumented calls
 
 Status: **done** (2026-11-13). Two parts: 4a one timeline, 4b the flame chart. Next in
-M3 is time zoom and scroll (PLAN.md).
+M3 is time zoom and scroll (design.md).
 
 Reproduce:
 
@@ -433,14 +433,14 @@ share the lanes' axis.
 
 **What the chart shows.**
 
-- **One band per thread that made calls** (PLAN.md Q19), labelled in the gutter as its
+- **One band per thread that made calls** (design.md Q19), labelled in the gutter as its
   lane is, in the lanes' order. No focus model and no new keys: the instrumented set is
   small by design. A band does not exist for a thread with no calls.
 - **A call** drawn across two columns or more is `[name]` on a colour hashed from its
   `FuncId`, the same everywhere: `[]` at two columns, however brief the call.
 - **Calls inside one column** are `┇`, dim (`Span::Dense`). Drawing nothing there would
   claim nothing ran.
-- **Cut calls** (PLAN.md Q18) are open at the cut end: `‹` began before the capture,
+- **Cut calls** (design.md Q18) are open at the cut end: `‹` began before the capture,
   `›` had not returned when it froze, or was abandoned by a return below it.
 - **Blank under a call** is time in code nobody instrumented, and the title says so.
 - **Too little room**: `+N more threads` on the last row, `+k deeper` on a band's last
@@ -552,7 +552,7 @@ time axis.
   appearing mid-recording would otherwise shift the time axis.
 - **No shared scale object.** The range is model state; the width is layout the
   component derives. Zoom and scroll state will be model state too, read through the
-  component's `Reader` (PLAN.md, M3, time zoom).
+  component's `Reader` (design.md, the timeline).
 
 # Slice 3 — the thread-state poll, UI components and the symbol browser
 
@@ -569,7 +569,7 @@ just run attach <N>                          # /, type a name, enter, i, space, 
 
 ## 3a: the thread-state poll
 
-The views draw instrumented calls only (PLAN.md, the 2026-11-13 direction change), so
+The views draw instrumented calls only (design.md, the 2026-11-13 direction change), so
 nothing needs sampled stacks any more. The thread lanes only ever used the run state the
 sampler read before suspending a thread. The agent's sampler is now a poll:
 `task_threads`, then `thread_info` per thread, at 1 kHz. It writes a 16-byte
@@ -626,7 +626,7 @@ skill.
 
 ## 3c: the symbol browser
 
-The first way to choose what to instrument (PLAN.md §5). A filterable list of every
+The first way to choose what to instrument (design.md §5). A filterable list of every
 function in the target's executable, with `X` beside the instrumented ones. `i` adds
 or removes the selected function on the live target.
 

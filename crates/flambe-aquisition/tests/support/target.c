@@ -1,5 +1,6 @@
 /*
- * The M1 integration target: the shape PLAN.md section 6 asks for.
+ * The M1 integration target: the shape of the viability spike's target
+ * (docs/spike-instrumentation.md).
  *
  *   flambe_probe_a -> flambe_probe_b -> flambe_probe_c
  *

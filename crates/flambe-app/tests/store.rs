@@ -1,7 +1,7 @@
 //! The whole store, end to end, without a terminal or a live process.
 //!
 //! A real uniflow store on tokio, the real acquisition thread, and a real
-//! `Session` whose backend is scripted. This is the test PLAN.md's split of
+//! `Session` whose backend is scripted. This is the test docs/design.md's split of
 //! `flambe-app` from `flambe-tui` exists to make possible.
 
 mod support;
