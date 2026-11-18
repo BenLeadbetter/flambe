@@ -7,10 +7,12 @@
 //! timeline" true by construction rather than by conversion: both stamp
 //! `CLOCK_UPTIME_RAW` and both identify threads by Mach thread port.
 //!
-//! The agent polls thread run states; it never suspends a thread or walks a
-//! stack, so this backend produces no [`RawEvent::Sample`]s. The stack-walking
+//! The agent polls thread run states; the poll never suspends a thread or walks
+//! a stack, so this backend produces no [`RawEvent::Sample`]s. The stack-walking
 //! sampler M1 built was removed on 2026-11-13, when the views became
-//! instrumented-only (docs/design.md).
+//! instrumented-only (docs/design.md). The agent suspends the target's threads
+//! only while a probe goes on or comes off, to hold them clear of the code
+//! being patched (issue #32, docs/m1-acquisition.md).
 //!
 //! # How events reach the host
 //!

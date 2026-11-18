@@ -88,6 +88,11 @@ impl Target {
 }
 
 impl Target {
+    /// How the target ended, if it has.
+    pub fn exited(&mut self) -> Option<std::process::ExitStatus> {
+        self.child.try_wait().ok().flatten()
+    }
+
     /// Kill the target and wait until it is gone.
     pub fn kill(&mut self) {
         let _ = self.child.kill();

@@ -354,6 +354,59 @@ fn the_instrumented_set_can_change_while_the_target_runs() {
     );
 }
 
+/// Issue #32: removing probes from functions that two threads call millions of
+/// times a second, and putting them straight back, must leave the target alive.
+#[test]
+fn churning_probes_on_a_hot_target_does_not_crash_it() {
+    let _guard = serialised();
+    let mut target = skip_if_unbuildable!(Target::launch_with(&["--fast"]));
+    let mut session = Session::attach(target.pid).expect("attach");
+    session.start_capture().expect("start capture");
+
+    for cycle in 0..150 {
+        let churned = churn_once(&mut session);
+        if let Some(status) = target.exited() {
+            panic!("cycle {cycle}: the target died ({status}): {churned:?}");
+        }
+        churned.unwrap_or_else(|e| panic!("cycle {cycle}: {e}"));
+    }
+}
+
+/// Letting go of a session mid-recording, probes still in and the poller still
+/// running, unloads the agent from a busy target. The target must outlive it.
+#[test]
+fn dropping_a_recording_session_leaves_the_target_running() {
+    let _guard = serialised();
+    let mut target = skip_if_unbuildable!(Target::launch_with(&["--fast"]));
+    for _ in 0..5 {
+        let mut session = attach_and_instrument_all(&target, Transport::SharedMemory);
+        session.start_capture().expect("start capture");
+        std::thread::sleep(Duration::from_millis(50));
+        session.poll().expect("poll");
+        drop(session);
+        // NOTE: a thread left running in freed agent code takes a moment to
+        // get there.
+        std::thread::sleep(Duration::from_millis(100));
+        if let Some(status) = target.exited() {
+            panic!("the target died ({status}) when the session was dropped");
+        }
+    }
+}
+
+/// Instrument b and c, let them report briefly, then remove both probes.
+fn churn_once(session: &mut Session) -> flambe_aquisition::Result<()> {
+    let mut probes = Vec::new();
+    for name in ["flambe_probe_b", "flambe_probe_c"] {
+        probes.push(session.instrument(&FunctionSpec::Name(name.into()))?.probe);
+    }
+    std::thread::sleep(Duration::from_millis(10));
+    session.poll()?;
+    for probe in probes {
+        session.uninstrument(probe)?;
+    }
+    Ok(())
+}
+
 #[test]
 fn a_symbol_the_target_does_not_have_is_an_error_not_a_silent_no_op() {
     let _guard = serialised();

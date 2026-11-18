@@ -391,6 +391,47 @@ that dies while a call is in flight can take the timeout path, so ending the
 session can take up to 2 s. Otherwise it happens at the next poll. Both cases are E2E tests in
 `crates/flambe/tests/remote.rs`, using `SIGKILL` and `SIGSTOP`.
 
+### Changing a probe on a busy target (issue #32)
+
+Taking a probe off a function two threads were calling ~16M times a second
+crashed the target in 12 of 20 runs of 40 cycles. Dropping a session mid-recording
+crashed it every time. Gum's source (17.9.5, the version frida 0.17.2 pins) says
+why. On macOS it patches code by remapping the page writable, with every thread
+running on, and it frees a detached probe's trampoline as soon as the
+trampoline's usage counter reads zero. A thread increments that counter only once
+it is inside `_gum_function_context_begin_invocation`, and decrements it before it
+has run the trampoline's last instructions. So a thread at either end of a
+trampoline, or halfway through a prologue being rewritten, ran on into freed or
+changed code. The crash reports agree: a worker thread called from
+`flambe_probe_b` into a trampoline address that was no longer mapped. Frida
+17.27.0 crashes less, but its Interceptor still frees on the same counter check.
+
+Two hazards, two fixes, both in the agent:
+
+- **Probes change with the target's threads held still.** `whileQuiesced`
+  suspends every thread but Frida's and the poller's. A thread whose pc is outside
+  every module (in a trampoline, Gum or the CModule), or within the prologue
+  being patched, is let run on for 20 µs and held again, until none is. Only then
+  does the agent attach or detach and flush, and then it resumes them all. A
+  thread still inside the probed function keeps Gum's counter up, so Gum frees
+  that trampoline at a later flush. The race is narrowed to the last few
+  instructions of a trampoline only those threads can still be in, not closed.
+- **Unloading the agent stops the poller and takes the probes off first.**
+  Unloading frees the CModule. The poller thread, which sleeps inside it, woke in
+  freed code. Frida calls `rpc.exports.dispose` on unload, and that now stops the
+  poller and detaches every probe the same held-still way.
+
+Measured over 100 cycles on the `--fast` target: a change now takes 0.6–0.8 ms
+(median), up from 0.2–0.4 ms, and 2.4 ms at worst. The probe itself costs nothing
+more: nothing is held while the probes stay as they are. Before the fix, both
+100-cycle runs lost the target. After it, 25 runs of 150 cycles and every
+session drop passed. `churning_probes_on_a_hot_target_does_not_crash_it` and
+`dropping_a_recording_session_leaves_the_target_running` in
+`tests/acquisition.rs` assert both.
+
+No new permission: `thread_suspend`, `thread_get_state` and `thread_resume` are
+calls the target makes against its own task, as the M1 sampler's were.
+
 ## Design decisions this milestone fixed
 
 **Normalisation happens at the backend boundary.** `ClockOffset` and

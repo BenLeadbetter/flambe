@@ -11,6 +11,10 @@
 //     instrumented calls only (docs/design.md, the 2026-11-13 direction change), so
 //     the thread lanes are all this half feeds.
 //
+// Changing a probe is the one time the agent suspends the target's threads:
+// briefly, to hold them clear of the code being patched (issue #32, see
+// whileQuiesced()).
+//
 // Both stamp `clock_gettime_nsec_np(CLOCK_UPTIME_RAW)` and identify threads by
 // Mach thread port, so no conversion is needed between them -- which is the
 // whole point. See docs/m1-acquisition.md.
@@ -54,6 +58,10 @@ const SEQ_OFFSET = 12;
 // Threads the poller must not report: its own, and Frida's. See denyList().
 const MAX_DENY = 64;
 
+// How many of the target's threads changing a probe can hold still. See
+// whileQuiesced().
+const MAX_HELD = 1024;
+
 // <mach/thread_info.h>: THREAD_EXTENDED_INFO, whose struct ends in the name a
 // thread gave itself with pthread_setname_np. 112 bytes, so 28 natural_t.
 const THREAD_EXTENDED_INFO = 5;
@@ -82,7 +90,10 @@ let denyList = null;
 let denyCount = null;
 let pollerStop = null;
 let pollerRunning = null;
+let pollerThread = null;
 let intervalUs = null;
+let held = null;
+let letGo = null;
 
 // Thread names as last reported to the host, so each is sent once and again
 // only if it changes. See threadNames().
@@ -106,6 +117,19 @@ function cSource(icapacity, pcapacity) {
 /* <mach/thread_info.h> */
 #define THREAD_BASIC_INFO 3
 #define THREAD_BASIC_INFO_COUNT 10
+
+/* <mach/arm/thread_status.h>: x0-x28, fp, lr, sp, pc, cpsr and padding. */
+#define ARM_THREAD_STATE64 6
+#define ARM_THREAD_STATE64_COUNT 68
+#define ARM_PC_SLOT 32
+/* User addresses fit in 47 bits; above them is a pointer signature. */
+#define PC_MASK 0x00007fffffffffffULL
+
+/* How far past a function's start Gum may rewrite its prologue. */
+#define PROLOGUE_SPAN 32
+#define MAX_HELD ${MAX_HELD}
+#define QUIESCE_ATTEMPTS 1000
+#define QUIESCE_STEP_US 20
 
 typedef struct {
   guint32 kind;      /* 0 = enter, 1 = leave */
@@ -142,6 +166,7 @@ extern guint32 deny_list[];
 extern gint deny_count;
 extern gint poller_stop;
 extern gint poller_running;
+extern gint poller_thread;
 extern gint interval_us;
 
 extern guint64 clock_gettime_nsec_np (int clock_id);
@@ -154,6 +179,20 @@ extern int vm_deallocate (guint task, gpointer address, gsize size);
 extern int pthread_create (gpointer * thread, gpointer attr,
                            gpointer (* start) (gpointer), gpointer arg);
 extern int usleep (guint usec);
+extern int thread_suspend (guint thread);
+extern int thread_resume (guint thread);
+extern int thread_get_state (guint thread, int flavor, void * state,
+                             guint * count);
+
+void flambe_resume (guint * held, gint n);
+
+/*
+ * Which of flambe_quiesce()'s held threads the current pass let go.
+ *
+ * NOTE: like every other piece of writable state here, it lives in memory the
+ * agent allocated, not in the CModule's own data.
+ */
+extern gint let_go[];
 
 /*
  * glib's g_atomic_int_get/set are macros over compiler builtins that tcc does
@@ -277,6 +316,7 @@ poller_main (gpointer data)
   guint64 next_tick = clock_gettime_nsec_np (CLOCK_UPTIME_RAW);
 
   (void) data;
+  flag_set (&poller_thread, (gint) self);
 
   while (flag_get (&poller_stop) == 0)
   {
@@ -335,6 +375,173 @@ flambe_stop_poller (void)
 {
   flag_set (&poller_stop, 1);
 }
+
+/* --------------------------------------------------------------- quiescing */
+
+/*
+ * Issue #32. Gum patches a prologue, and frees a detached probe's trampoline,
+ * while the target's threads run on. Its usage counter covers a thread only
+ * from just inside the trampoline to just before it leaves, so a thread at
+ * either end, or halfway through a prologue being rewritten, runs into code
+ * that changed or went away under it. The fix is to hold the target's threads
+ * somewhere neither can happen while the probes change: see
+ * flambe_quiesce().
+ *
+ * NOTE: a thread still inside a probed function when its probe comes off
+ * holds Gum's counter up, so Gum keeps that trampoline and frees it at a later
+ * flush, with the threads running. Only threads that were already inside can
+ * reach it by then, and only in its last few instructions, so this narrows
+ * the race to almost nothing rather than closing it.
+ */
+
+static gboolean
+pc_is_safe (guint64 pc, const guint64 * ranges, gint n_ranges,
+            const guint64 * prologues, gint n_prologues)
+{
+  gint lo = 0, hi = n_ranges;
+  gint i;
+
+  for (i = 0; i != n_prologues; i++)
+  {
+    if (pc >= prologues[i] && pc < prologues[i] + PROLOGUE_SPAN)
+      return FALSE;
+  }
+  while (lo < hi)
+  {
+    gint mid = (lo + hi) / 2;
+
+    if (ranges[2 * mid] <= pc)
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  return lo > 0 && pc < ranges[2 * (lo - 1) + 1];
+}
+
+/* Where a suspended thread is, or 0 when it can no longer run at all. */
+static guint64
+thread_pc (guint thread)
+{
+  guint64 state[ARM_THREAD_STATE64_COUNT / 2];
+  guint count = ARM_THREAD_STATE64_COUNT;
+
+  if (thread_get_state (thread, ARM_THREAD_STATE64, state, &count) != 0)
+    return 0;
+  return state[ARM_PC_SLOT] & PC_MASK;
+}
+
+static gboolean
+is_held (guint thread, const guint * held, gint n)
+{
+  gint i;
+
+  for (i = 0; i != n; i++)
+  {
+    if (held[i] == thread)
+      return TRUE;
+  }
+  return FALSE;
+}
+
+/*
+ * Suspend every thread of the target that is not Frida's or the poller's,
+ * then make sure none is where flushing the Interceptor could pull code from
+ * under it: outside every module (in a trampoline, Gum or this CModule), or
+ * inside the prologue of a function being patched. A thread that is, is let
+ * run on a little and suspended again. The modules come as sorted [start, end)
+ * pairs, the functions as their start addresses.
+ *
+ * Returns how many threads are now held, for flambe_resume(), or -1 when they
+ * would not settle and none is held.
+ */
+gint
+flambe_quiesce (const guint64 * ranges, gint n_ranges,
+                const guint64 * prologues, gint n_prologues,
+                guint * held, gint max_held)
+{
+  guint task = mach_task_self ();
+  guint self = mach_thread_self ();
+  guint poller = (guint) flag_get (&poller_thread);
+  gint n = 0;
+  gint attempt;
+
+  mach_port_deallocate (task, self);
+
+  for (attempt = 0; attempt != QUIESCE_ATTEMPTS; attempt++)
+  {
+    guint * threads = NULL;
+    guint count = 0;
+    gboolean settled = TRUE;
+    guint i;
+    gint j;
+
+    /* Take in threads started since the last pass, too. */
+    if (task_threads (task, &threads, &count) != 0)
+      break;
+    for (i = 0; i != count; i++)
+    {
+      guint thread = threads[i];
+
+      if (thread == self || thread == poller || is_denied (thread) ||
+          is_held (thread, held, n) || n == max_held ||
+          thread_suspend (thread) != 0)
+      {
+        mach_port_deallocate (task, thread);
+        continue;
+      }
+      held[n++] = thread;
+    }
+    vm_deallocate (task, threads, count * sizeof (guint));
+    if (n == max_held)
+      break;
+
+    for (j = 0; j != n; j++)
+    {
+      guint64 pc = thread_pc (held[j]);
+
+      let_go[j] = pc != 0 &&
+          !pc_is_safe (pc, ranges, n_ranges, prologues, n_prologues);
+      if (let_go[j])
+      {
+        thread_resume (held[j]);
+        settled = FALSE;
+      }
+    }
+    if (settled)
+      return n;
+
+    /* Give the threads let go a moment to move on, then hold them again. */
+    usleep (QUIESCE_STEP_US);
+    for (j = 0; j < n; j++)
+    {
+      if (let_go[j] && thread_suspend (held[j]) != 0)
+      {
+        /* It ended meanwhile. */
+        mach_port_deallocate (task, held[j]);
+        n--;
+        held[j] = held[n];
+        let_go[j] = let_go[n];
+        j--;
+      }
+    }
+  }
+
+  flambe_resume (held, n);
+  return -1;
+}
+
+void
+flambe_resume (guint * held, gint n)
+{
+  guint task = mach_task_self ();
+  gint i;
+
+  for (i = 0; i != n; i++)
+  {
+    thread_resume (held[i]);
+    mach_port_deallocate (task, held[i]);
+  }
+}
 `;
 }
 
@@ -348,7 +555,7 @@ function findGlobalExport(name) {
 const NATIVE_SYMBOLS = [
   'clock_gettime_nsec_np', 'mach_task_self', 'mach_thread_self', 'task_threads',
   'thread_info', 'mach_port_deallocate', 'vm_deallocate', 'pthread_create',
-  'usleep',
+  'usleep', 'thread_suspend', 'thread_resume', 'thread_get_state',
 ];
 
 // Per-module symbol tables, read in-process and cached: enumerating a module's
@@ -387,6 +594,55 @@ function moduleList() {
     return { name: m.name, path: m.path || null,
              base: m.base.toString(), size: m.size };
   });
+}
+
+/*
+ * Stop the poller and wait for its thread to leave the CModule, which
+ * unloading the script would otherwise tear out from under it. Says whether it
+ * stopped.
+ */
+function stopPoller() {
+  new NativeFunction(cm.flambe_stop_poller, 'void', [])();
+  const deadline = Date.now() + 2000;
+  while (pollerRunning.readS32() !== 0 && Date.now() < deadline) {
+    Thread.sleep(0.002);
+  }
+  return pollerRunning.readS32() === 0;
+}
+
+/*
+ * Run `action`, which attaches or detaches probes and flushes, with the
+ * target's threads held where that is safe (issue #32, and flambe_quiesce() in
+ * the C source). `prologues` are the addresses of the functions it patches.
+ *
+ * NOTE: the module list is read before any thread is held: enumerating takes
+ * dyld's lock, which a held thread could own.
+ */
+function whileQuiesced(prologues, action) {
+  const modules = Process.enumerateModules()
+    .map(function (m) { return [m.base, m.base.add(m.size)]; })
+    .sort(function (a, b) { return a[0].compare(b[0]); });
+  const ranges = Memory.alloc(Math.max(1, modules.length) * 16);
+  modules.forEach(function (m, i) {
+    ranges.add(i * 16).writeU64(uint64(m[0].toString()));
+    ranges.add(i * 16 + 8).writeU64(uint64(m[1].toString()));
+  });
+  const starts = Memory.alloc(Math.max(1, prologues.length) * 8);
+  prologues.forEach(function (p, i) {
+    starts.add(i * 8).writeU64(uint64(ptr(p).toString()));
+  });
+
+  refreshDenyList();
+  const n = natives.quiesce(ranges, modules.length, starts, prologues.length,
+                            held, MAX_HELD);
+  if (n < 0) {
+    throw new Error('the target\'s threads did not settle somewhere safe to change a probe');
+  }
+  try {
+    return action();
+  } finally {
+    natives.resume(held, n);
+  }
 }
 
 /*
@@ -621,6 +877,10 @@ function setup(layout) {
   pollerStop.writeS32(0);
   pollerRunning = Memory.alloc(4);
   pollerRunning.writeS32(0);
+  pollerThread = Memory.alloc(4);
+  pollerThread.writeS32(0);
+  held = Memory.alloc(MAX_HELD * 4);
+  letGo = Memory.alloc(MAX_HELD * 4);
   intervalUs = Memory.alloc(4);
   intervalUs.writeS32(1000);
 
@@ -631,6 +891,7 @@ function setup(layout) {
     precords: precords, phead: phead,
     deny_list: denyList, deny_count: denyCount,
     poller_stop: pollerStop, poller_running: pollerRunning,
+    poller_thread: pollerThread, let_go: letGo,
     interval_us: intervalUs,
   };
   const missing = [];
@@ -655,6 +916,9 @@ function setup(layout) {
   };
 
   cm = new CModule(cSource(icap, pcap), symbols);
+  natives.quiesce = new NativeFunction(cm.flambe_quiesce, 'int',
+    ['pointer', 'int', 'pointer', 'int', 'pointer', 'int']);
+  natives.resume = new NativeFunction(cm.flambe_resume, 'void', ['pointer', 'int']);
   t0 = natives.clock(CLOCK_UPTIME_RAW);
 
   const main = Process.mainModule;
@@ -782,12 +1046,15 @@ rpc.exports = {
     try {
       // The third argument is the per-listener data the C probe reads back as
       // its function index: this is how one CModule serves many functions.
-      listener = Interceptor.attach(ptr(address), cm, ptr(index));
+      listener = whileQuiesced([address], function () {
+        const l = Interceptor.attach(ptr(address), cm, ptr(index));
+        Interceptor.flush();
+        return l;
+      });
     } catch (e) {
       probeNames.pop();
       return { ok: false, error: e.message };
     }
-    Interceptor.flush();
     probes.set(key, { listener: listener, index: index });
     return { ok: true, index: index };
   },
@@ -795,8 +1062,14 @@ rpc.exports = {
   uninstrument: function (index) {
     for (const [key, probe] of probes) {
       if (probe.index === index) {
-        probe.listener.detach();
-        Interceptor.flush();
+        try {
+          whileQuiesced([key], function () {
+            probe.listener.detach();
+            Interceptor.flush();
+          });
+        } catch (e) {
+          return { ok: false, error: e.message };
+        }
         probes.delete(key);
         return { ok: true };
       }
@@ -814,15 +1087,28 @@ rpc.exports = {
 
   stopPolling: function () {
     if (cm === null) return { ok: true, alreadyStopped: true };
-    new NativeFunction(cm.flambe_stop_poller, 'void', [])();
-    // Wait for the poller thread to observe the flag and leave the CModule.
-    // Unloading the script with that thread still inside it would tear the code
-    // out from under a running thread.
-    const deadline = Date.now() + 2000;
-    while (pollerRunning.readS32() !== 0 && Date.now() < deadline) {
-      Thread.sleep(0.002);
+    return { ok: true, stopped: stopPoller() };
+  },
+
+  /*
+   * Frida calls this as the script unloads. Unloading frees the CModule and
+   * detaches whatever is still attached, with the target running on, so both
+   * are done here first: the poller is stopped, and the probes come off with
+   * the target's threads held still (issue #32).
+   */
+  dispose: function () {
+    if (cm === null) return;
+    stopPoller();
+    if (probes.size === 0) return;
+    try {
+      whileQuiesced(Array.from(probes.keys()), function () {
+        for (const probe of probes.values()) probe.listener.detach();
+        Interceptor.flush();
+      });
+      probes.clear();
+    } catch (e) {
+      // NOTE: nothing to report to; the unload detaches what is left.
     }
-    return { ok: true, stopped: pollerRunning.readS32() === 0 };
   },
 
   /*

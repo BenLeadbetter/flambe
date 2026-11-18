@@ -249,10 +249,11 @@ After one of them, the harness's next RPC call never returned, which is frida 0.
 known hang on a dead target. The harness now kills the target before it lets go of it,
 and a watchdog aborts any run that takes over 30 s. No crash came after that.
 
-**Not root-caused, and not reproduced against Flambé itself.** The shipped agent
-detaches the same way (`listener.detach()`, `Interceptor.flush()`), so uninstrumenting a
-very hot function in a live target may be able to crash it. This needs its own
-investigation.
+The shipped agent detached the same way (`listener.detach()`, `Interceptor.flush()`),
+and the crash reproduced against Flambé itself as issue #32. The cause was Gum freeing a
+trampoline that a thread was still running through. The fix, which holds the target's
+threads clear while probes change, is described in
+[m1-acquisition.md](m1-acquisition.md#changing-a-probe-on-a-busy-target-issue-32).
 
 ## Permissions
 
