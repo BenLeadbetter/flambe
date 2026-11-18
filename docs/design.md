@@ -558,7 +558,7 @@ here: each unfinished milestone is a
 | **M2 — Profile model and Gecko interop**   | The event stream, interning, projections over a `Window`, Gecko import and export.                                                                      | [m2-profile-model.md](m2-profile-model.md)                                                                                                     |
 | **M3 — The application model and the TUI** | The store, thread lanes, the symbol browser, the flame chart, the viewport.                                                                             | [m3-app.md](m3-app.md), GitHub milestone "M3 — App and TUI"                                                                                    |
 | **Remote control**                         | `flambe-ipc`, `flambe serve`, `flambe mcp`: drive and observe Flambé with no terminal.                                                                  | [remote-control.md](remote-control.md)                                                                                                         |
-| **M4 — Close the loop**                    | The second way to choose: the call-stack tab, from stacks captured at probe entry. Batch toggles, statistics, managing the instrumented set.            | GitHub milestone "M4 — Close the loop"                                                                                                         |
+| **M4 — Close the loop**                    | The second way to choose: the call-stack tab, from stacks captured at probe entry. Batch toggles, statistics, managing the instrumented set.            | [spike-call-stacks.md](spike-call-stacks.md), GitHub milestone "M4 — Close the loop"                                                           |
 | **Launch mode**                            | Run a short-lived program under Flambé so the capture covers its whole lifetime. Not a milestone in the sequence; it can be done at any point after M3. | GitHub milestone "Launch mode"                                                                                                                 |
 | **M5 — Sharpening**                        | Save and load, DWARF in the symbol browser, "Open in Firefox Profiler", the cooperative path, configuration.                                            | GitHub milestone "M5 — Sharpening"                                                                                                             |
 
@@ -638,6 +638,12 @@ recorded below.
   size against the drain interval. [spike-shared-memory.md](spike-shared-memory.md)
 - **Q16.** **What does a capture of a 5 ms program look like?** Its traced calls,
   complete. The worry was too few samples; no view draws samples.
+- **Q17.** **What does a stack at probe entry cost?** About 33 ns per call at depth 20
+  with the probe compiled ahead of time (+25% on the probe), and no extra drain bytes
+  once a stack has been seen: interned per thread, walked only up to the nearest
+  instrumented caller. A stack on every call, not the first N or a per-function switch.
+  Under tcc it costs +115%, and the switch would be the fallback.
+  [spike-call-stacks.md](spike-call-stacks.md)
 - **Q18.** **What does the chart show for a call cut by the capture?** It is kept at its
   true depth and drawn open at the cut end: `‹` began before the capture, `›` had not
   returned. [m3-app.md](m3-app.md)
@@ -655,5 +661,4 @@ recorded below.
 | Q7. Does the picture hold at scale?                            | [#12](https://github.com/BenLeadbetter/flambe/issues/12) |
 | Q11. Pointer authentication codes on arm64e                    | [#30](https://github.com/BenLeadbetter/flambe/issues/30) |
 | Q13–Q15. Can Frida spawn a target and lose nothing at exit?    | [#14](https://github.com/BenLeadbetter/flambe/issues/14) |
-| Q17. What does a stack at probe entry cost?                    | [#5](https://github.com/BenLeadbetter/flambe/issues/5)   |
 | Q21. Where does configuration live, and what goes in it first? | [#23](https://github.com/BenLeadbetter/flambe/issues/23) |
