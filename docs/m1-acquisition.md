@@ -281,6 +281,12 @@ draining.
 probed call time, so the measurement is not fighting for signal. Across three
 sessions the figure ranged 23–43 ns.
 
+> **Correction (issue #33): these figures are wrong.** The harness took its first
+> counter reading straight after attaching, and the target publishes one only
+> every 100 ms, so the probed window included up to 100 ms of unprobed calls.
+> With the harness fixed, the probe costs **~62 ns a boundary**, in line with
+> M0's 84 ns. The 2–4× gap discussed below was this bug, not the probe.
+
 That is _cheaper_ than M0's published 84 ns, by roughly 2–4×, and the difference
 is not explained. Candidates: M0's target incremented contended `std::atomic`
 counters in every function where this one uses plain volatile writes, and M0's

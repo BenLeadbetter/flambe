@@ -115,17 +115,25 @@ impl Target {
         }
     }
 
-    /// The most recent reading the target published, waiting for one if it has
-    /// not published yet.
-    fn counters(&self) -> Counters {
+    /// A reading the target took after `since`, a `CLOCK_UPTIME_RAW` timestamp
+    /// from [`uptime`], waiting for one if need be.
+    ///
+    /// NOTE: the target publishes a reading only every 100 ms, so the most
+    /// recent one can predate whatever the harness just did. Taking it as the
+    /// start of a window right after attaching put up to 100 ms of unprobed
+    /// time in a probed window, which made the probe look 5x cheaper than it
+    /// is (issue #33).
+    fn counters_after(&self, since: u64) -> Counters {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            if let Some(counters) = *self.latest.lock().unwrap() {
+            if let Some(counters) = *self.latest.lock().unwrap()
+                && counters.at > since
+            {
                 return counters;
             }
             assert!(
                 Instant::now() < deadline,
-                "the target published no counters"
+                "the target published no counters after {since}"
             );
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -174,9 +182,17 @@ impl Target {
 const SIGUSR1: i32 = 30;
 const SIGTERM: i32 = 15;
 
+const CLOCK_UPTIME_RAW: u32 = 8;
+
 unsafe extern "C" {
     fn kill(pid: i32, signal: i32) -> i32;
     fn getuid() -> u32;
+    fn clock_gettime_nsec_np(clock: u32) -> u64;
+}
+
+/// Now, on the clock the target stamps its counter readings with.
+fn uptime() -> u64 {
+    unsafe { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
 }
 
 /// Calls per second over the window between two counter readings.
@@ -312,7 +328,7 @@ fn main() {
             }
         }
 
-        let before = target.counters();
+        let before = target.counters_after(uptime());
         let start = Instant::now();
         let mut drains = 0u32;
         let mut drain_time = Duration::ZERO;
@@ -329,7 +345,7 @@ fn main() {
                 drains += 1;
             }
         }
-        let after = target.counters();
+        let after = target.counters_after(uptime());
         let elapsed = start.elapsed();
 
         if let Some(mut session) = session {
@@ -529,9 +545,9 @@ fn main() {
                     s.start_capture().expect("start");
                     session = Some(s);
                 }
-                let before = target.counters();
+                let before = target.counters_after(uptime());
                 std::thread::sleep(Duration::from_secs(1));
-                let after = target.counters();
+                let after = target.counters_after(uptime());
                 // Detach first: see Target::stop.
                 if let Some(mut s) = session {
                     let _ = s.freeze();

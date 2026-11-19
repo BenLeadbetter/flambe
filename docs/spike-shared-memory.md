@@ -59,7 +59,9 @@ Two ideas from rtrb are worth keeping in mind:
   - per-thread storage in the CModule;
   - a directory of rings in the region.
 
-  It is worth doing only if probe cost becomes the limit, and at 12 ns it is not.
+  It is worth doing only if the atomic add is a large share of the probe's cost. The
+  probe costs ~62 ns a boundary (this once said 12 ns, a measurement bug: issue #33),
+  and nothing has measured the atomic's share of that.
 
 - **`head` on a cache line of its own.** It shares one with the header's read-only fields
   today. That is harmless, but padding it is cheap if contention ever shows up.
@@ -130,16 +132,19 @@ worktree.
 | drain throughput                        | 284k, 291k events/s | 25.5M, 24.2M events/s |
 | share of wall time spent draining       | 81%, 82%            | 1%, 1%                |
 | target slowdown, 2 probes + 1 kHz poll¹ | 10.1%, 15.7%        | 9.9%, 5.8%            |
-| cost per boundary (tight loop)          | 51 ns, 39 ns        | 12 ns, 12 ns          |
+| cost per boundary (tight loop)²         | 51 ns, 39 ns        | 12 ns, 12 ns          |
 
 ¹ Too noisy to call either way, so no claim is made from it.
 
-The writer does one more atomic per event than before: committing `seq`. See "The commit
-store" for why it is an atomic add. Even so, the probe got cheaper. **Not explained.** The
-tight-loop run drains nothing, so it is not the JSON encoding that used to run inside the
-target. The rings used to live in `Memory.alloc`ed memory, `head` in a 4-byte allocation of
-its own beside others. That memory also stalled `Interceptor.attach` (below), so it is the
-suspect, but nothing here shows it.
+² Wrong, both columns. `m1-measure` took its first counter reading straight after
+attaching, and the target publishes one only every 100 ms, so the probed window
+included up to 100 ms of unprobed calls (issue #33). With the harness fixed, the
+shared-memory probe costs ~62 ns a boundary. The "before" column was not re-measured,
+so this table says nothing about whether the change made the probe cheaper.
+
+This section used to say the probe got cheaper despite one more atomic per event
+(committing `seq`; see "The commit store"), and called that unexplained. It was the
+measurement bug above.
 
 ## Findings along the way
 

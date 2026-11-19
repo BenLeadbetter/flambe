@@ -22,7 +22,7 @@ shape.
 **1 — the only realtime code in the project.** `push_event` claims a ring slot
 with one `g_atomic_int_add`, writes 24 bytes into preallocated memory, and reads
 `CLOCK_UPTIME_RAW` off the arm64 commpage. Multi-producer, wait-free, no lock, no
-allocation, no syscall, ~32 ns per boundary. Nothing may be added here that
+allocation, no syscall, ~60 ns per boundary. Nothing may be added here that
 allocates, takes a lock, calls into JavaScript, or can block: any of them puts
 the profile in reach of lying about the thing it is measuring. The rings are
 fixed (instrumentation 2^18 × 24 B = 6 MiB; samples 4096 × 528 B ≈ 2.1 MiB) and
@@ -91,4 +91,4 @@ flags and counters and **not** for the ring records. The fix is a commit marker
 written last with a release barrier and a drain that stops at the first
 uncommitted slot; it is not free, because tcc has no atomic builtins (which is
 why `g_atomic_int_add` is used and `g_atomic_int_get` is not) so the barrier
-needs inline asm on the 32 ns path.
+needs inline asm on the ~60 ns path.

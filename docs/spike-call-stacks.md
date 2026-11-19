@@ -61,12 +61,13 @@ would carry: 24-byte event records plus stack records.
 ### The shipped probe costs ~65 ns a boundary, not 12
 
 The bare probe adds 125–145 ns per call, about 65 ns per boundary. That agrees with M0's
-84 ns. It does not agree with the 12 ns in `docs/spike-shared-memory.md`, and the
-difference is a measurement bug in `m1-measure`, not a faster probe. Its per-boundary
-run reads the target's first counter line as soon as the probes are attached. The
-target publishes that line every 100 ms, so the line can come from before the probes
-were attached. The window then includes unprobed time. With a 300 ms wait before the
-first reading, the same example measures **64 ns**. This also explains that write-up's
+84 ns. It does not agree with the 12 ns that `docs/spike-shared-memory.md` quoted, and
+the difference was a measurement bug in `m1-measure` (issue #33, since fixed), not a
+faster probe. Its per-boundary run read the target's first counter line as soon as the
+probes were attached. The
+target publishes that line every 100 ms, so the line could come from before the probes
+were attached, and the window then included unprobed time. With a 300 ms wait before
+the first reading, the same example measured **64 ns**; fixed, it measures 62 ns. This also explains that write-up's
 "the probe got cheaper — not explained".
 
 So the budget below is relative to ~130 ns per call, not ~25 ns.
