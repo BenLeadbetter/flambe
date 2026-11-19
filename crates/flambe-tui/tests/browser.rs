@@ -12,7 +12,7 @@ use flambe_aquisition::{FunctionEntry, FunctionList, ProbeId};
 use flambe_tui::Component;
 use flambe_tui::browser::{BrowserAction, Mark, Props, Row, Rows, Status, SymbolBrowser, View};
 use ratatui::buffer::Buffer;
-use ratatui::style::Modifier;
+use ratatui::style::{Color, Modifier};
 use rpds::HashTrieMapSync;
 use uniflow::{Read, Write};
 
@@ -92,6 +92,22 @@ fn marked(names: &[&str], selected: Option<u64>, probes: &[(u64, Probe)]) -> Pro
 /// [`marked`], all off.
 fn listing(names: &[&str], selected: Option<u64>) -> Props {
     marked(names, selected, &[])
+}
+
+/// Moving the selection to `address`, dropping any range.
+fn select(address: u64) -> Option<BrowserAction> {
+    Some(BrowserAction::Select {
+        address,
+        extend: false,
+    })
+}
+
+/// Moving the selection to `address`, extending the range.
+fn extend(address: u64) -> Option<BrowserAction> {
+    Some(BrowserAction::Select {
+        address,
+        extend: true,
+    })
 }
 
 fn key(props: &Props, code: KeyCode) -> Option<BrowserAction> {
@@ -217,18 +233,12 @@ fn with_the_focus_its_frame_is_drawn_in_the_accent_colour() {
 #[test]
 fn up_and_down_select_by_address_and_stop_at_the_ends() {
     let props = listing(&["a", "b", "c"], Some(2));
-    assert_eq!(key(&props, KeyCode::Down), Some(BrowserAction::Select(3)));
-    assert_eq!(
-        key(&props, KeyCode::Char('j')),
-        Some(BrowserAction::Select(3))
-    );
-    assert_eq!(key(&props, KeyCode::Up), Some(BrowserAction::Select(1)));
-    assert_eq!(
-        key(&props, KeyCode::Char('k')),
-        Some(BrowserAction::Select(1))
-    );
-    assert_eq!(key(&props, KeyCode::Home), Some(BrowserAction::Select(1)));
-    assert_eq!(key(&props, KeyCode::End), Some(BrowserAction::Select(3)));
+    assert_eq!(key(&props, KeyCode::Down), select(3));
+    assert_eq!(key(&props, KeyCode::Char('j')), select(3));
+    assert_eq!(key(&props, KeyCode::Up), select(1));
+    assert_eq!(key(&props, KeyCode::Char('k')), select(1));
+    assert_eq!(key(&props, KeyCode::Home), select(1));
+    assert_eq!(key(&props, KeyCode::End), select(3));
 
     let at_end = listing(&["a", "b", "c"], Some(3));
     assert_eq!(key(&at_end, KeyCode::Down), None, "already at the end");
@@ -237,8 +247,8 @@ fn up_and_down_select_by_address_and_stop_at_the_ends() {
 #[test]
 fn with_nothing_selected_down_takes_the_first_and_up_the_last() {
     let props = listing(&["a", "b", "c"], None);
-    assert_eq!(key(&props, KeyCode::Down), Some(BrowserAction::Select(1)));
-    assert_eq!(key(&props, KeyCode::Up), Some(BrowserAction::Select(3)));
+    assert_eq!(key(&props, KeyCode::Down), select(1));
+    assert_eq!(key(&props, KeyCode::Up), select(3));
     assert_eq!(key(&listing(&[], None), KeyCode::Down), None);
 }
 
@@ -252,7 +262,7 @@ fn page_keys_move_by_the_rows_last_drawn() {
         ..View::default()
     };
     let page = |code| SymbolBrowser::on_key(&props, &view, press(code, KeyModifiers::NONE));
-    assert_eq!(page(KeyCode::PageDown), Some(BrowserAction::Select(11)));
+    assert_eq!(page(KeyCode::PageDown), select(11));
     assert_eq!(page(KeyCode::PageUp), None, "already at the top");
 }
 
@@ -273,6 +283,116 @@ fn i_instruments_or_uninstruments_the_selected_function_by_address() {
         assert_eq!(key(&props, KeyCode::Char('i')), None, "{pending:?}");
     }
     assert_eq!(key(&listing(&["a"], None), KeyCode::Char('i')), None);
+}
+
+#[test]
+fn shift_and_one_row_extends_the_range_and_any_other_move_drops_it() {
+    let props = listing(&["a", "b", "c"], Some(2));
+    let shifted =
+        |code| SymbolBrowser::on_key(&props, &View::default(), press(code, KeyModifiers::SHIFT));
+    assert_eq!(shifted(KeyCode::Down), extend(3));
+    assert_eq!(shifted(KeyCode::Up), extend(1));
+    assert_eq!(key(&props, KeyCode::Char('J')), extend(3));
+    assert_eq!(key(&props, KeyCode::Char('K')), extend(1));
+
+    // A page, or the whole list, is never taken in one key.
+    assert_eq!(shifted(KeyCode::Home), select(1));
+    assert_eq!(shifted(KeyCode::End), select(3));
+    let tall = View {
+        height: 10,
+        ..View::default()
+    };
+    assert_eq!(
+        SymbolBrowser::on_key(&props, &tall, press(KeyCode::PageDown, KeyModifiers::SHIFT)),
+        select(3)
+    );
+
+    // While typing a filter, `J` and `K` are text.
+    let editing = Props {
+        editing: true,
+        ..props.clone()
+    };
+    assert_eq!(
+        key(&editing, KeyCode::Char('J')),
+        Some(BrowserAction::SetFilter("J".into()))
+    );
+}
+
+#[test]
+fn the_range_is_the_rows_from_the_anchor_to_the_selection_in_order() {
+    let props = Props {
+        anchor: Some(3),
+        ..listing(&["a", "b", "c", "d"], Some(1))
+    };
+    assert_eq!(props.range(), Some(0..=2));
+    let one = Props {
+        anchor: Some(2),
+        ..listing(&["a", "b"], Some(2))
+    };
+    assert_eq!(one.range(), Some(1..=1), "the anchor row alone");
+    assert_eq!(listing(&["a"], Some(1)).range(), None, "no anchor");
+    let unlisted = Props {
+        anchor: Some(9),
+        ..listing(&["a"], Some(1))
+    };
+    assert_eq!(unlisted.range(), None, "an anchor that is not listed");
+
+    let props = SymbolBrowser::props(&Model {
+        browser: flambe_app::Browser {
+            anchor: Some(0x10),
+            ..model("", Some(0x30), &[]).browser
+        },
+        ..model("", Some(0x30), &[])
+    });
+    assert_eq!(props.anchor, Some(0x10), "selected from the model");
+    assert_eq!(props.range(), Some(0..=1));
+}
+
+#[test]
+fn i_on_a_range_instruments_what_is_off_or_else_uninstruments_it_all() {
+    let names = ["a", "b", "c"];
+    let range = |probes: &[(u64, Probe)]| {
+        let props = Props {
+            anchor: Some(1),
+            ..marked(&names, Some(3), probes)
+        };
+        key(&props, KeyCode::Char('i'))
+    };
+    let on = Probe::On(ProbeId(0));
+    assert_eq!(
+        range(&[]),
+        Some(BrowserAction::InstrumentAll(vec![1, 2, 3])),
+        "all off"
+    );
+    assert_eq!(
+        range(&[(2, on)]),
+        Some(BrowserAction::InstrumentAll(vec![1, 3])),
+        "mixed: the ones that are off"
+    );
+    assert_eq!(
+        range(&[(1, on), (2, on), (3, on)]),
+        Some(BrowserAction::UninstrumentAll(vec![1, 2, 3])),
+        "all on"
+    );
+    assert_eq!(
+        range(&[(1, on), (2, on), (3, Probe::Removing(ProbeId(0)))]),
+        Some(BrowserAction::UninstrumentAll(vec![1, 2])),
+        "one on its way out is skipped"
+    );
+    assert_eq!(
+        range(&[(1, on), (2, on), (3, Probe::Adding)]),
+        None,
+        "one still on its way in"
+    );
+    assert_eq!(
+        range(&[
+            (1, Probe::Adding),
+            (2, Probe::Removing(ProbeId(0))),
+            (3, Probe::Removing(ProbeId(1)))
+        ]),
+        None,
+        "nothing settled to change"
+    );
 }
 
 #[test]
@@ -343,8 +463,14 @@ fn keys_it_does_not_own_pass_through() {
 #[test]
 fn its_actions_are_intents_that_name_their_function() {
     assert_eq!(
-        Intent::from(BrowserAction::Select(7)),
-        Intent::SelectFunction { address: 7 }
+        Intent::from(BrowserAction::Select {
+            address: 7,
+            extend: true
+        }),
+        Intent::SelectFunction {
+            address: 7,
+            extend: true
+        }
     );
     assert_eq!(
         Intent::from(BrowserAction::Instrument(7)),
@@ -353,6 +479,18 @@ fn its_actions_are_intents_that_name_their_function() {
     assert_eq!(
         Intent::from(BrowserAction::Uninstrument(7)),
         Intent::Uninstrument { address: 7 }
+    );
+    assert_eq!(
+        Intent::from(BrowserAction::InstrumentAll(vec![7, 8])),
+        Intent::InstrumentAll {
+            addresses: vec![7, 8]
+        }
+    );
+    assert_eq!(
+        Intent::from(BrowserAction::UninstrumentAll(vec![7, 8])),
+        Intent::UninstrumentAll {
+            addresses: vec![7, 8]
+        }
     );
     assert_eq!(
         Intent::from(BrowserAction::SetFilter("x".into())),
@@ -382,6 +520,24 @@ fn rows_show_an_x_for_each_instrumented_function_and_the_selection_reversed() {
     assert!(!drawn[(3, 3)].modifier.contains(Modifier::REVERSED));
     // Box, filter line and column header leave four rows of list.
     assert_eq!(view.height, 4);
+}
+
+#[test]
+fn a_range_is_shaded_and_counted() {
+    let props = Props {
+        anchor: Some(1),
+        ..listing(&["a", "b", "c"], Some(2))
+    };
+    let (drawn, _) = draw(&props, 40, 8);
+    let text = text(&drawn);
+    assert!(row(&drawn, 1).contains("3 of 3 · 2 selected"), "{text}");
+    // Rows 3, 4 and 5 are a, b and c: a is the anchor, b the selection.
+    assert_eq!(drawn[(3, 3)].bg, Color::DarkGray, "{text}");
+    assert!(drawn[(3, 4)].modifier.contains(Modifier::REVERSED));
+    assert_ne!(drawn[(3, 5)].bg, Color::DarkGray, "outside the range");
+
+    let (drawn, _) = draw(&listing(&["a", "b", "c"], Some(2)), 40, 8);
+    assert!(!row(&drawn, 1).contains("selected"), "no range");
 }
 
 #[test]
@@ -477,7 +633,13 @@ fn only_a_filter_changes_which_functions_the_rows_hold() {
     model.phase = flambe_app::Phase::Idle;
     let model = support::apply(
         model,
-        [Action::SelectFunction(0x20), Action::Instrument(0x20)],
+        [
+            Action::SelectFunction {
+                address: 0x20,
+                extend: false,
+            },
+            Action::Instrument(0x20),
+        ],
     );
     state.set(model.clone());
     assert!(changed() > 0);
@@ -496,7 +658,13 @@ fn mounted_a_page_key_reads_the_last_draw_and_typing_filters_the_list() {
     // Box, filter line and column header leave two rows of list.
     ui.draw(40, 6);
     assert!(ui.press(KeyCode::PageDown));
-    assert_eq!(ui.settle(), [Action::SelectFunction(0x20)]);
+    assert_eq!(
+        ui.settle(),
+        [Action::SelectFunction {
+            address: 0x20,
+            extend: false
+        }]
+    );
     assert_eq!(ui.props().selected_index(), Some(2));
 
     assert!(ui.press(KeyCode::Char('/')));
@@ -515,4 +683,30 @@ fn mounted_a_page_key_reads_the_last_draw_and_typing_filters_the_list() {
     let props = ui.props();
     assert_eq!(props.rows.len(), 1, "only update_nodes holds `no`");
     assert_eq!(props.selected, Some(0x30), "the selection moved to it");
+}
+
+#[test]
+fn mounted_a_range_is_extended_toggled_as_one_batch_and_dropped_by_a_filter() {
+    let mut start = model("", Some(0x10), &[]);
+    start.phase = flambe_app::Phase::Idle;
+    let ui = Harness::<SymbolBrowser>::new(start);
+    ui.draw(40, 8);
+    for _ in 0..2 {
+        assert!(ui.press(KeyCode::Char('J')));
+        ui.settle();
+    }
+    assert_eq!(ui.model().browser.anchor, Some(0x10));
+    assert_eq!(ui.props().range(), Some(0..=2));
+
+    assert!(ui.press(KeyCode::Char('i')));
+    assert_eq!(
+        ui.settle(),
+        [Action::InstrumentAll([0x10, 0x30, 0x20].into())],
+        "list order: render_frame, update_nodes, update_scene"
+    );
+
+    // The filter changes underneath, and the range goes with it.
+    ui.apply([Action::SetFilter("update".into())]);
+    assert_eq!(ui.props().anchor, None);
+    assert_eq!(ui.props().range(), None);
 }

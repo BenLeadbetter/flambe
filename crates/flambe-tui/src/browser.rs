@@ -7,6 +7,7 @@
 //! hold a row each. They hold [`Rows`], an index into the function list, and
 //! a draw builds only the rows that fit on screen.
 
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -15,7 +16,7 @@ use flambe_app::{Functions, Intent, Model, Pane, Probe};
 use flambe_aquisition::FunctionList;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style, Stylize};
+use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use rpds::HashTrieMapSync;
@@ -69,6 +70,8 @@ pub struct Props {
     /// filter showed, or the first of what this one does.
     pub pending: bool,
     pub selected: Option<u64>,
+    /// Where a range of selected functions began.
+    pub anchor: Option<u64>,
     /// How many functions there are before filtering.
     pub total: usize,
 }
@@ -77,6 +80,14 @@ impl Props {
     /// The selected row's index in [`Props::rows`].
     pub fn selected_index(&self) -> Option<usize> {
         self.rows.position(self.selected?)
+    }
+
+    /// The rows from the anchor to the selected one, in order: the functions
+    /// `i` acts on together. `None` with no range, or with an end not listed.
+    pub fn range(&self) -> Option<RangeInclusive<usize>> {
+        let anchor = self.rows.position(self.anchor?)?;
+        let selected = self.selected_index()?;
+        Some(anchor.min(selected)..=anchor.max(selected))
     }
 }
 
@@ -156,9 +167,15 @@ pub struct View {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BrowserAction {
-    Select(u64),
+    /// With `extend`, from the range's anchor to here.
+    Select {
+        address: u64,
+        extend: bool,
+    },
     Instrument(u64),
     Uninstrument(u64),
+    InstrumentAll(Vec<u64>),
+    UninstrumentAll(Vec<u64>),
     SetFilter(Arc<str>),
     EditFilter(bool),
 }
@@ -166,9 +183,11 @@ pub enum BrowserAction {
 impl From<BrowserAction> for Intent {
     fn from(action: BrowserAction) -> Intent {
         match action {
-            BrowserAction::Select(address) => Intent::SelectFunction { address },
+            BrowserAction::Select { address, extend } => Intent::SelectFunction { address, extend },
             BrowserAction::Instrument(address) => Intent::Instrument { address },
             BrowserAction::Uninstrument(address) => Intent::Uninstrument { address },
+            BrowserAction::InstrumentAll(addresses) => Intent::InstrumentAll { addresses },
+            BrowserAction::UninstrumentAll(addresses) => Intent::UninstrumentAll { addresses },
             BrowserAction::SetFilter(text) => Intent::SetFilter {
                 text: text.to_string(),
             },
@@ -193,6 +212,7 @@ impl Component for SymbolBrowser {
             editing: browser.editing,
             focused: model.focus == Pane::Browser,
             selected: browser.selected,
+            anchor: browser.anchor,
             ..Props::default()
         };
         match &model.functions {
@@ -235,19 +255,26 @@ impl Component for SymbolBrowser {
             match key.code {
                 KeyCode::Char('/') => return Some(BrowserAction::EditFilter(true)),
                 KeyCode::Char('i') => return toggle(props),
-                KeyCode::Char('j') => return step(props, 1),
-                KeyCode::Char('k') => return step(props, -1),
+                KeyCode::Char('j') => return step(props).down().exec(),
+                KeyCode::Char('k') => return step(props).up().exec(),
+                KeyCode::Char('J') => return step(props).down().extend().exec(),
+                KeyCode::Char('K') => return step(props).up().extend().exec(),
                 _ => {}
             }
         }
+        // NOTE: only a one-row move extends a range, so a batch is always
+        // picked a row at a time: no key takes a page or the whole list.
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         let page = i64::from(view.height.max(1));
         match key.code {
-            KeyCode::Down => step(props, 1),
-            KeyCode::Up => step(props, -1),
-            KeyCode::PageDown => step(props, page),
-            KeyCode::PageUp => step(props, -page),
-            KeyCode::Home => step(props, i64::MIN),
-            KeyCode::End => step(props, i64::MAX),
+            KeyCode::Down if shift => step(props).down().extend().exec(),
+            KeyCode::Up if shift => step(props).up().extend().exec(),
+            KeyCode::Down => step(props).down().exec(),
+            KeyCode::Up => step(props).up().exec(),
+            KeyCode::PageDown => step(props).down_by(page).exec(),
+            KeyCode::PageUp => step(props).up_by(page).exec(),
+            KeyCode::Home => step(props).top().exec(),
+            KeyCode::End => step(props).bottom().exec(),
             _ => None,
         }
     }
@@ -318,33 +345,122 @@ fn edit(props: &Props, key: KeyEvent) -> Option<BrowserAction> {
     }
 }
 
-/// Select the row `by` rows from the selected one, stopping at the ends. With
-/// nothing selected, moving down selects the first row and up the last.
-fn step(props: &Props, by: i64) -> Option<BrowserAction> {
-    let last = props.rows.len().checked_sub(1)?;
-    let next = match props.selected_index() {
-        Some(here) => (here as i64).saturating_add(by).clamp(0, last as i64) as usize,
-        None if by < 0 => last,
-        None => 0,
-    };
-    if Some(next) == props.selected_index() {
-        return None;
+/// A move of the selection, built from [`Stepper`]'s methods and taken with
+/// [`Stepper::exec`].
+fn step(props: &Props) -> Stepper<'_> {
+    Stepper {
+        props,
+        by: 0,
+        extend: false,
     }
-    props
-        .rows
-        .get(next)
-        .map(|row| BrowserAction::Select(row.address))
+}
+
+/// A move of the selection by some rows, stopping at the ends. With nothing
+/// selected, moving down selects the first row and up the last.
+#[must_use]
+struct Stepper<'a> {
+    props: &'a Props,
+    by: i64,
+    extend: bool,
+}
+
+impl Stepper<'_> {
+    fn down(self) -> Self {
+        self.down_by(1)
+    }
+
+    fn up(self) -> Self {
+        self.up_by(1)
+    }
+
+    fn down_by(self, rows: i64) -> Self {
+        Self { by: rows, ..self }
+    }
+
+    fn up_by(self, rows: i64) -> Self {
+        Self { by: -rows, ..self }
+    }
+
+    fn top(self) -> Self {
+        Self {
+            by: i64::MIN,
+            ..self
+        }
+    }
+
+    fn bottom(self) -> Self {
+        Self {
+            by: i64::MAX,
+            ..self
+        }
+    }
+
+    /// Grow or shrink the range to the row moved to. Without this, the move
+    /// drops the range.
+    fn extend(self) -> Self {
+        Self {
+            extend: true,
+            ..self
+        }
+    }
+
+    /// The selection of the row moved to, or `None` if the move goes nowhere.
+    fn exec(self) -> Option<BrowserAction> {
+        let Self { props, by, extend } = self;
+        let last = props.rows.len().checked_sub(1)?;
+        let next = match props.selected_index() {
+            Some(here) => (here as i64).saturating_add(by).clamp(0, last as i64) as usize,
+            None if by < 0 => last,
+            None => 0,
+        };
+        if Some(next) == props.selected_index() {
+            return None;
+        }
+        props.rows.get(next).map(|row| BrowserAction::Select {
+            address: row.address,
+            extend,
+        })
+    }
 }
 
 /// `i`: instrument the selected function, or uninstrument it. Nothing while a
-/// change to it is already on its way.
+/// change to it is already on its way. With a range, the same for all of it:
+/// see [`toggle_range`].
 fn toggle(props: &Props) -> Option<BrowserAction> {
+    if let Some(range) = props.range() {
+        return toggle_range(props, range);
+    }
     let row = props.rows.get(props.selected_index()?)?;
     match row.mark {
         Mark::Off => Some(BrowserAction::Instrument(row.address)),
         Mark::On => Some(BrowserAction::Uninstrument(row.address)),
         Mark::Adding | Mark::Removing => None,
     }
+}
+
+/// `i` on a range: instrument every function in it that is not instrumented.
+/// If all of them are, uninstrument them all, so a second `i` undoes the first.
+///
+/// A function on its way in counts as instrumented, but the range is left alone
+/// until it lands: uninstrumenting the rest meanwhile would leave it mixed. One
+/// on its way out is skipped.
+fn toggle_range(props: &Props, range: RangeInclusive<usize>) -> Option<BrowserAction> {
+    // NOTE: a walk over the range, which was picked a row at a time.
+    let rows: Vec<Row> = range.filter_map(|index| props.rows.get(index)).collect();
+    let marked = |mark| {
+        rows.iter()
+            .filter(move |row| row.mark == mark)
+            .map(|row| row.address)
+    };
+    let off: Vec<u64> = marked(Mark::Off).collect();
+    if !off.is_empty() {
+        return Some(BrowserAction::InstrumentAll(off));
+    }
+    if marked(Mark::Adding).next().is_some() {
+        return None;
+    }
+    let on: Vec<u64> = marked(Mark::On).collect();
+    (!on.is_empty()).then_some(BrowserAction::UninstrumentAll(on))
 }
 
 fn filter_line(props: &Props) -> Line<'static> {
@@ -357,6 +473,9 @@ fn filter_line(props: &Props) -> Line<'static> {
         // filter is still running.
         let more = if props.pending { "…" } else { "" };
         spans.push(Span::raw(format!("   {}{more} of {}", props.rows.len(), props.total)).dim());
+        if let Some(range) = props.range() {
+            spans.push(Span::raw(format!(" · {} selected", range.count())).dim());
+        }
     }
     Line::from(spans)
 }
@@ -378,10 +497,12 @@ fn draw_rows(props: &Props, view: &mut View, frame: &mut Frame, area: Rect) {
     view.top = view.top.min(props.rows.len().saturating_sub(height));
 
     let selected = props.selected;
+    let range = props.range();
     let lines: Vec<Line> = props
         .rows
         .window(view.top, height)
-        .map(|row| {
+        .zip(view.top..)
+        .map(|(row, index)| {
             let mark = match row.mark {
                 Mark::Off => " ",
                 Mark::Adding => "+",
@@ -391,6 +512,9 @@ fn draw_rows(props: &Props, view: &mut View, frame: &mut Frame, area: Rect) {
             let line = Line::from(format!(" {mark}  {}", row.name));
             if Some(row.address) == selected {
                 line.style(Style::default().add_modifier(Modifier::REVERSED))
+            } else if range.as_ref().is_some_and(|range| range.contains(&index)) {
+                // NOTE: shaded as the timeline shades its selection.
+                line.style(Style::default().bg(Color::DarkGray))
             } else {
                 line
             }

@@ -51,11 +51,10 @@ pub enum Command {
         filter: Arc<str>,
         within: Shown,
     },
-    Instrument(u64),
-    Uninstrument {
-        address: u64,
-        probe: ProbeId,
-    },
+    /// Instrument these functions, in order: one, or a batch.
+    Instrument(Vec<u64>),
+    /// Remove these probes, each with its function's address, in order.
+    Uninstrument(Vec<(u64, ProbeId)>),
 }
 
 /// The pure reducer.
@@ -216,6 +215,9 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
         }
         Action::SetFilter(text) => {
             model.browser.filter = text;
+            // NOTE: a range is taken from the rows listed, and these are about
+            // to change under it.
+            model.browser.anchor = None;
             filter(&mut model)
         }
         Action::Filtered {
@@ -238,21 +240,22 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
             }
             None
         }
-        Action::SelectFunction(address) => {
-            model.browser.selected = Some(address);
+        Action::SelectFunction { address, extend } => {
+            let browser = &mut model.browser;
+            // NOTE: the first extending move starts the range where the
+            // selection was.
+            browser.anchor = if extend {
+                browser.anchor.or(browser.selected)
+            } else {
+                None
+            };
+            browser.selected = Some(address);
             None
         }
-        Action::Instrument(address) => instrument(&mut model, address),
-        Action::Uninstrument(address) => match model.instrumented.get(&address) {
-            Some(&Probe::On(probe)) => {
-                model
-                    .instrumented
-                    .insert_mut(address, Probe::Removing(probe));
-                Some(Command::Uninstrument { address, probe })
-            }
-            // Not instrumented, or already on its way in or out.
-            _ => None,
-        },
+        Action::Instrument(address) => instrument(&mut model, &[address]),
+        Action::InstrumentAll(addresses) => instrument(&mut model, &addresses),
+        Action::Uninstrument(address) => uninstrument(&mut model, &[address]),
+        Action::UninstrumentAll(addresses) => uninstrument(&mut model, &addresses),
         Action::Instrumented { address, probe } => {
             if model.instrumented.get(&address) == Some(&Probe::Adding) {
                 model.instrumented.insert_mut(address, Probe::On(probe));
@@ -323,6 +326,7 @@ fn forget_target(model: &mut Model) {
     model.functions = Functions::NotLoaded;
     model.instrumented = Default::default();
     model.browser.selected = None;
+    model.browser.anchor = None;
     model.browser.editing = false;
     model.browser.shown = Shown::All;
     model.browser.shown_for = Arc::clone(&model.browser.filter);
@@ -395,20 +399,43 @@ fn reselect(model: &mut Model) {
     }
     let first = browser.shown.entry(0, functions.len());
     model.browser.selected = first.map(|entry| functions.entries()[entry].address);
+    model.browser.anchor = None;
 }
 
-fn instrument(model: &mut Model, address: u64) -> Option<Command> {
-    match model.phase {
-        Phase::Detached | Phase::Attaching { .. } | Phase::Detaching => {
-            model.notice = Some(Notice::warning("not attached to a process"));
-            None
-        }
-        _ if model.instrumented.contains_key(&address) => None,
-        _ => {
+/// Add these functions to the instrumented set, as one command. Those already
+/// in it, or on their way in or out, are left alone.
+fn instrument(model: &mut Model, addresses: &[u64]) -> Option<Command> {
+    if matches!(
+        model.phase,
+        Phase::Detached | Phase::Attaching { .. } | Phase::Detaching
+    ) {
+        model.notice = Some(Notice::warning("not attached to a process"));
+        return None;
+    }
+    let mut adding = Vec::new();
+    for &address in addresses {
+        // NOTE: this also skips an address the batch names twice.
+        if !model.instrumented.contains_key(&address) {
             model.instrumented.insert_mut(address, Probe::Adding);
-            Some(Command::Instrument(address))
+            adding.push(address);
         }
     }
+    (!adding.is_empty()).then_some(Command::Instrument(adding))
+}
+
+/// Take these functions out of the instrumented set, as one command. Those not
+/// in it, or on their way in or out, are left alone.
+fn uninstrument(model: &mut Model, addresses: &[u64]) -> Option<Command> {
+    let mut removing = Vec::new();
+    for &address in addresses {
+        if let Some(&Probe::On(probe)) = model.instrumented.get(&address) {
+            model
+                .instrumented
+                .insert_mut(address, Probe::Removing(probe));
+            removing.push((address, probe));
+        }
+    }
+    (!removing.is_empty()).then_some(Command::Uninstrument(removing))
 }
 
 fn detach(model: &mut Model) -> Option<Command> {
@@ -479,25 +506,32 @@ pub fn effect(command: Command) -> Effect<Action, Deps> {
                 filter,
                 within,
             } => scan(ctx, ticket, functions, filter, within).await,
-            Command::Instrument(address) => {
-                ctx.dispatch(match acquisition.instrument(address).await {
-                    Ok(probe) => Action::Instrumented { address, probe },
-                    Err(failure) => instrument_failed(failure, |message| {
-                        Action::InstrumentFailed { address, message }
-                    }),
-                })
+            // NOTE: a batch goes one function at a time, and each is answered
+            // as it lands. So its rows turn on one by one, and one that fails
+            // leaves the rest to go on.
+            Command::Instrument(addresses) => {
+                for address in addresses {
+                    ctx.dispatch(match acquisition.instrument(address).await {
+                        Ok(probe) => Action::Instrumented { address, probe },
+                        Err(failure) => instrument_failed(failure, |message| {
+                            Action::InstrumentFailed { address, message }
+                        }),
+                    })
+                }
             }
-            Command::Uninstrument { address, probe } => {
-                ctx.dispatch(match acquisition.uninstrument(probe).await {
-                    Ok(()) => Action::Uninstrumented { address },
-                    Err(failure) => {
-                        instrument_failed(failure, |message| Action::UninstrumentFailed {
-                            address,
-                            probe,
-                            message,
-                        })
-                    }
-                })
+            Command::Uninstrument(probes) => {
+                for (address, probe) in probes {
+                    ctx.dispatch(match acquisition.uninstrument(probe).await {
+                        Ok(()) => Action::Uninstrumented { address },
+                        Err(failure) => {
+                            instrument_failed(failure, |message| Action::UninstrumentFailed {
+                                address,
+                                probe,
+                                message,
+                            })
+                        }
+                    })
+                }
             }
         }
     })

@@ -681,7 +681,13 @@ fn a_filter_kept_from_before_is_scanned_for_when_the_functions_arrive() {
 
 #[test]
 fn the_filter_keeps_a_visible_selection_and_moves_a_hidden_one() {
-    let (model, _) = run(browsing(), [Action::SelectFunction(0x20)]);
+    let (model, _) = run(
+        browsing(),
+        [Action::SelectFunction {
+            address: 0x20,
+            extend: false,
+        }],
+    );
     let model = filtered(model, "update");
     assert_eq!(model.browser.selected, Some(0x20), "still shown, so kept");
 
@@ -695,7 +701,13 @@ fn the_filter_keeps_a_visible_selection_and_moves_a_hidden_one() {
 
 #[test]
 fn first_matches_do_not_move_a_selection_the_filter_shows() {
-    let (model, _) = run(browsing(), [Action::SelectFunction(0x20)]);
+    let (model, _) = run(
+        browsing(),
+        [Action::SelectFunction {
+            address: 0x20,
+            extend: false,
+        }],
+    );
     let (model, commands) = run(model, [Action::SetFilter("update".into())]);
     assert_eq!(commands.len(), 1);
     // Only update_nodes so far; update_scene, the selection, is to come.
@@ -720,7 +732,7 @@ fn editing_the_filter_is_a_flag_in_the_model() {
 #[test]
 fn instrumenting_is_pending_until_the_target_answers() {
     let (model, commands) = run(browsing(), [Action::Instrument(0x20)]);
-    assert_eq!(commands, [Command::Instrument(0x20)]);
+    assert_eq!(commands, [Command::Instrument(vec![0x20])]);
     assert_eq!(model.instrumented.get(&0x20), Some(&Probe::Adding));
 
     // Asking again while it is on its way in does not ask twice.
@@ -737,13 +749,7 @@ fn instrumenting_is_pending_until_the_target_answers() {
     assert_eq!(model.instrumented.get(&0x20), Some(&Probe::On(ProbeId(3))));
 
     let (model, commands) = run(model, [Action::Uninstrument(0x20)]);
-    assert_eq!(
-        commands,
-        [Command::Uninstrument {
-            address: 0x20,
-            probe: ProbeId(3)
-        }]
-    );
+    assert_eq!(commands, [Command::Uninstrument(vec![(0x20, ProbeId(3))])]);
     assert_eq!(
         model.instrumented.get(&0x20),
         Some(&Probe::Removing(ProbeId(3)))
@@ -814,7 +820,11 @@ fn instrumenting_while_recording_is_allowed() {
     );
     assert_eq!(
         commands,
-        [Command::Start, Command::Poll, Command::Instrument(0x20)]
+        [
+            Command::Start,
+            Command::Poll,
+            Command::Instrument(vec![0x20])
+        ]
     );
 }
 
@@ -841,4 +851,103 @@ fn losing_the_target_forgets_its_functions_and_probes_but_not_the_filter() {
     assert_eq!(&*model.browser.filter, "update");
     assert_eq!(model.browser.shown, Shown::All);
     assert!(!model.browser.pending(), "nothing is being scanned");
+}
+
+#[test]
+fn extending_the_selection_anchors_a_range_where_it_was() {
+    let select = |address, extend| Action::SelectFunction { address, extend };
+    let (model, _) = run(browsing(), [select(0x10, false), select(0x30, true)]);
+    assert_eq!(model.browser.anchor, Some(0x10));
+    assert_eq!(model.browser.selected, Some(0x30));
+
+    // Extending again keeps where the range began.
+    let (model, _) = run(model, [select(0x20, true)]);
+    assert_eq!(model.browser.anchor, Some(0x10));
+
+    // A move that does not extend drops the range.
+    let (dropped, _) = run(model.clone(), [select(0x30, false)]);
+    assert_eq!(dropped.browser.anchor, None);
+
+    // So does a new filter, which changes the rows the range is taken from.
+    let (filtered, _) = run(model.clone(), [Action::SetFilter("update".into())]);
+    assert_eq!(filtered.browser.anchor, None);
+
+    // And so does losing the target.
+    let (gone, _) = run(model, [Action::Detach, Action::Detached]);
+    assert_eq!(gone.browser.anchor, None);
+}
+
+#[test]
+fn a_batch_is_one_command_for_what_is_not_already_on_its_way() {
+    let (model, _) = run(browsing(), [Action::Instrument(0x20)]);
+    let (model, commands) = run(
+        model,
+        [Action::InstrumentAll([0x10, 0x20, 0x30, 0x10].into())],
+    );
+    assert_eq!(
+        commands,
+        [Command::Instrument(vec![0x10, 0x30])],
+        "0x20 is on its way in, and 0x10 is named twice"
+    );
+    for address in [0x10, 0x20, 0x30] {
+        assert_eq!(
+            model.instrumented.get(&address),
+            Some(&Probe::Adding),
+            "{address:#x}"
+        );
+    }
+
+    // One of the batch fails: only it is rolled back.
+    let (model, _) = run(
+        model,
+        [
+            Action::Instrumented {
+                address: 0x10,
+                probe: ProbeId(1),
+            },
+            Action::InstrumentFailed {
+                address: 0x30,
+                message: "no".into(),
+            },
+            Action::Instrumented {
+                address: 0x20,
+                probe: ProbeId(2),
+            },
+        ],
+    );
+    assert_eq!(model.instrumented.get(&0x10), Some(&Probe::On(ProbeId(1))));
+    assert_eq!(model.instrumented.get(&0x30), None);
+    assert_eq!(
+        model.notice.as_ref().map(|n| n.severity),
+        Some(Severity::Error)
+    );
+
+    let (model, commands) = run(model, [Action::UninstrumentAll([0x10, 0x20, 0x30].into())]);
+    assert_eq!(
+        commands,
+        [Command::Uninstrument(vec![
+            (0x10, ProbeId(1)),
+            (0x20, ProbeId(2))
+        ])],
+        "0x30 is not instrumented"
+    );
+    assert_eq!(
+        model.instrumented.get(&0x10),
+        Some(&Probe::Removing(ProbeId(1)))
+    );
+    assert_eq!(
+        model.instrumented.get(&0x20),
+        Some(&Probe::Removing(ProbeId(2)))
+    );
+}
+
+#[test]
+fn a_batch_with_nothing_to_change_asks_for_nothing() {
+    let (_, commands) = run(browsing(), [Action::InstrumentAll([].into())]);
+    assert!(commands.is_empty());
+    let (_, commands) = run(browsing(), [Action::UninstrumentAll([0x10, 0x20].into())]);
+    assert!(commands.is_empty());
+    let (model, commands) = run(Model::default(), [Action::InstrumentAll([0x10].into())]);
+    assert!(commands.is_empty());
+    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Warning));
 }

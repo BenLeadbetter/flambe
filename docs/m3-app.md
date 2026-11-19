@@ -673,6 +673,28 @@ or removes the selected function on the live target.
 - **While the filter is being edited, the browser gets every key first.** So `q`,
   `space` and `/` are text, while `ctrl-c` still quits.
 
+**Later, a range (issue #7, M4).** Shift+↑/↓, or `J`/`K`, extends the selection to a
+range of rows, and `i` toggles the whole range as one batch.
+
+- **The range is two addresses in the model.** `Browser::anchor` is where it began, and
+  `selected` is its other end. `SelectFunction { extend: true }` keeps the anchor (or
+  sets it to the selection), and any other move drops it. So does a new filter, since
+  the range is taken from the rows listed. Both ends are found by binary search, so a
+  range costs the same on any size of target.
+- **Only a one-row move extends.** Shift with PageDown, Home or End moves without
+  extending, so a batch is always picked a row at a time. There is no "select all
+  matching": instrumenting a whole module is off-thesis.
+- **`i` instruments what is off, or if nothing is, removes it all.** So a second `i`
+  undoes the first. A function on its way in counts as on, and while one is still on
+  its way in the range is left alone, so a mixed range never comes out half removed.
+  One on its way out is skipped.
+- **A batch is one intent and one command, and each function is answered on its own.**
+  `InstrumentAll { addresses }` and `UninstrumentAll { addresses }` become one
+  `Command::Instrument` or `Command::Uninstrument`. Its effect asks the target one
+  function at a time and dispatches the existing per-function `Instrumented` or
+  `InstrumentFailed`. So the rows turn on one by one, and a function that fails is
+  rolled back on its own.
+
 **How big the list gets.** Measured on 2026-11-15 on a build of Mixxx, a C++ and Qt
 application: 741,381 functions, whose demangled names come to 130 MB.
 

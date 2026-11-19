@@ -368,6 +368,93 @@ async fn a_function_chosen_in_the_browser_is_traced_until_it_is_taken_out() {
     assert!(status.success(), "{status}");
 }
 
+/// Issue #7: several functions instrumented as one batch, then taken out as
+/// one. Asserted on the model only.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_of_functions_is_traced_until_it_is_taken_out_together() {
+    let (_target, pid) = start_demo_target(&[]);
+    let socket = std::env::temp_dir().join(format!("fl-e2e-batch-{}.sock", std::process::id()));
+    let mut flambe = Reap(
+        Command::new(env!("CARGO_BIN_EXE_flambe"))
+            .args(["serve", "--attach", &pid.to_string(), "--socket"])
+            .arg(&socket)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("flambe serve"),
+    );
+    let mut client = Client::connect(&socket, TIMEOUT).await.expect("connect");
+    client
+        .wait_until(TIMEOUT, |m| m["functions"]["Loaded"].is_object())
+        .await
+        .unwrap();
+
+    // Each function's address, as the filter selects it.
+    let mut addresses = Vec::new();
+    for name in ["flambe_probe_a", "flambe_probe_b"] {
+        client
+            .intent(Intent::SetFilter { text: name.into() })
+            .await
+            .unwrap();
+        let model = client
+            .wait_until(TIMEOUT, |m| {
+                m["browser"]["shown_for"] == name && m["browser"]["partial"] == false
+            })
+            .await
+            .unwrap();
+        let address = model["browser"]["selected"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("the filter selects {name}: {model}"));
+        addresses.push(address);
+    }
+
+    client
+        .intent(Intent::InstrumentAll {
+            addresses: addresses.clone(),
+        })
+        .await
+        .unwrap();
+    let keys: Vec<String> = addresses.iter().map(u64::to_string).collect();
+    let model = client
+        .wait_until(TIMEOUT, |m| {
+            keys.iter().all(|key| m["instrumented"][key]["On"].is_u64()) || m["notice"].is_object()
+        })
+        .await
+        .unwrap();
+    assert!(model["notice"].is_null(), "{model}");
+
+    let capture = record(&mut client, |m| {
+        m["capture"]["counts"]["function_enters"].as_u64() > Some(100)
+    })
+    .await;
+    assert_eq!(capture["capture"]["counts"]["samples"], 0, "{capture}");
+
+    client
+        .intent(Intent::UninstrumentAll { addresses })
+        .await
+        .unwrap();
+    client
+        .wait_until(TIMEOUT, |m| m["instrumented"] == serde_json::json!({}))
+        .await
+        .unwrap();
+    let capture = record(&mut client, |m| {
+        m["capture"]["duration_ns"].as_u64() > Some(500_000_000)
+    })
+    .await;
+    assert_eq!(
+        capture["capture"]["counts"]["function_enters"], 0,
+        "{capture}"
+    );
+
+    client.intent(Intent::Quit).await.unwrap();
+    drop(client);
+    let status = tokio::task::spawn_blocking(move || flambe.0.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(status.success(), "{status}");
+}
+
 /// Record until `enough`, freeze, and return the model with the frozen capture.
 async fn record(client: &mut Client, enough: impl Fn(&Value) -> bool) -> Value {
     client.intent(Intent::ToggleRecording).await.unwrap();

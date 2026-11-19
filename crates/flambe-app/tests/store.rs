@@ -237,6 +237,52 @@ async fn attaching_reads_the_functions_and_i_instruments_one_on_the_session() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_batch_puts_a_probe_on_each_function_and_takes_them_all_off() {
+    start_executor();
+    let acquisition = Acquisition::spawn(Arc::new(|_pid| {
+        Ok(session_with(support::three_states(), 0))
+    }))
+    .expect("acquisition thread");
+    let mut deps = Deps::new(acquisition);
+    let addresses = [BASE + 0x1000, BASE + 0x2000, BASE + 0x3000];
+    deps.functions = Arc::new(move |module| {
+        let entries = addresses
+            .iter()
+            .enumerate()
+            .map(|(i, &address)| FunctionEntry {
+                name: format!("f{i}").into(),
+                address,
+            });
+        Ok(FunctionList::new(module.name.clone(), entries.collect()))
+    });
+    let store = store(deps);
+
+    store.dispatch(Action::Attach(4242));
+    wait_until(&store, "the functions", |m| {
+        matches!(m.functions, Functions::Loaded(_))
+    })
+    .await;
+
+    store.dispatch(Action::InstrumentAll(addresses.into()));
+    let model = wait_until(&store, "every probe", |m| {
+        addresses
+            .iter()
+            .all(|address| matches!(m.instrumented.get(address), Some(Probe::On(_))))
+    })
+    .await;
+    assert!(model.notice.is_none(), "{:?}", model.notice);
+
+    store.dispatch(Action::UninstrumentAll(addresses.into()));
+    wait_until(&store, "every probe to come off", |m| {
+        m.instrumented.is_empty()
+    })
+    .await;
+
+    store.dispatch(Action::Quit);
+    wait_until(&store, "the quit", Model::finished).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_filter_is_scanned_off_the_store_and_its_answer_arrives_in_two_parts() {
     start_executor();
     let acquisition = Acquisition::spawn(Arc::new(|_pid| {

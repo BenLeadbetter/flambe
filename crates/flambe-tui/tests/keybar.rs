@@ -87,7 +87,7 @@ fn the_bar_lists_what_the_keys_do_now() {
     });
     assert!(
         attached.starts_with(
-            "[space] record  [/] filter  [jk] function  [i] instrument  [T] timeline  [q] quit"
+            "[space] record  [/] filter  [jk] function  [JK] range  [i] instrument  [T] timeline  [q] quit"
         ),
         "{attached}"
     );

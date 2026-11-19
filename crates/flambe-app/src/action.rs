@@ -51,12 +51,23 @@ pub enum Action {
     /// functions it shows arrive later, as [`Action::Filtered`].
     SetFilter(Arc<str>),
     EditFilter(bool),
-    /// Select a function in the symbol browser, by address.
-    SelectFunction(u64),
+    /// Select a function in the symbol browser, by address. With `extend`,
+    /// the selection is a range from where it was to here: see
+    /// [`Browser::anchor`](crate::Browser::anchor).
+    SelectFunction {
+        address: u64,
+        extend: bool,
+    },
     /// Add the function at this address to the instrumented set.
     Instrument(u64),
     /// Remove the function at this address from the instrumented set.
     Uninstrument(u64),
+    /// Add the functions at these addresses to the instrumented set, as one
+    /// batch.
+    InstrumentAll(Arc<[u64]>),
+    /// Remove the functions at these addresses from the instrumented set, as
+    /// one batch.
+    UninstrumentAll(Arc<[u64]>),
     Quit,
 
     // From acquisition.

@@ -102,7 +102,12 @@ pub fn line(props: &Props) -> Line<'static> {
     match props.focus {
         Pane::Browser => {
             if props.attached {
-                keys.extend(["[/] filter", "[jk] function", "[i] instrument"]);
+                keys.extend([
+                    "[/] filter",
+                    "[jk] function",
+                    "[JK] range",
+                    "[i] instrument",
+                ]);
             }
             keys.push("[T] timeline");
         }

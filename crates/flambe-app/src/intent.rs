@@ -51,6 +51,21 @@
 //!     viewport: Viewport::Fit,
 //! });
 //!
+//! // A range of functions: select one, extend to another, then instrument
+//! // both as one batch. `extend` may be left out, and is then false.
+//! assert_eq!(
+//!     Action::from(parse(r#"{"SelectFunction":{"address":16}}"#)?),
+//!     Action::SelectFunction { address: 16, extend: false }
+//! );
+//! assert_eq!(
+//!     Action::from(parse(r#"{"SelectFunction":{"address":32,"extend":true}}"#)?),
+//!     Action::SelectFunction { address: 32, extend: true }
+//! );
+//! assert_eq!(
+//!     Action::from(parse(r#"{"InstrumentAll":{"addresses":[16,32]}}"#)?),
+//!     Action::InstrumentAll([16, 32].into())
+//! );
+//!
 //! // `Detached` is an action, but only an effect produces it. It is not an
 //! // intent, so no client can forge it.
 //! assert!(parse(r#""Detached""#).is_err());
@@ -107,13 +122,28 @@ pub enum Intent {
     /// Start (`on: true`) or stop typing into the symbol browser's filter.
     EditFilter { on: bool },
     /// Select the function at `address` in the symbol browser. The model's
-    /// `browser.selected` is the address of the selected function.
-    SelectFunction { address: u64 },
+    /// `browser.selected` is the address of the selected function. With
+    /// `extend: true` the selection becomes a range of the functions listed,
+    /// from `browser.anchor` (where the range began: the selected function,
+    /// when there was no range) to `address`. Without it, the range is
+    /// dropped. A new filter drops it too.
+    SelectFunction {
+        address: u64,
+        #[serde(default)]
+        extend: bool,
+    },
     /// Add the function at `address` to the instrumented set on the live
     /// target. Its calls appear in captures recorded from then on.
     Instrument { address: u64 },
     /// Remove the function at `address` from the instrumented set.
     Uninstrument { address: u64 },
+    /// Add every function in `addresses` to the instrumented set, as one
+    /// batch. Each is added as `Instrument` would add it: those already in the
+    /// set, or on their way in or out, are left as they are.
+    InstrumentAll { addresses: Vec<u64> },
+    /// Remove every function in `addresses` from the instrumented set, as one
+    /// batch. Those not in it, or on their way in or out, are left as they are.
+    UninstrumentAll { addresses: Vec<u64> },
     /// Detach and exit.
     Quit,
 }
@@ -145,9 +175,13 @@ impl From<Intent> for Action {
             Intent::SetViewport { viewport } => Action::SetViewport(viewport),
             Intent::SetFilter { text } => Action::SetFilter(text.into()),
             Intent::EditFilter { on } => Action::EditFilter(on),
-            Intent::SelectFunction { address } => Action::SelectFunction(address),
+            Intent::SelectFunction { address, extend } => {
+                Action::SelectFunction { address, extend }
+            }
             Intent::Instrument { address } => Action::Instrument(address),
             Intent::Uninstrument { address } => Action::Uninstrument(address),
+            Intent::InstrumentAll { addresses } => Action::InstrumentAll(addresses.into()),
+            Intent::UninstrumentAll { addresses } => Action::UninstrumentAll(addresses.into()),
             Intent::Quit => Action::Quit,
         }
     }

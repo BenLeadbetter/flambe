@@ -21,6 +21,11 @@ pub struct Browser {
     /// The selected function, by address. An address rather than a row, so
     /// it survives the filter changing around it.
     pub selected: Option<u64>,
+    /// Where a range of selected functions began, by address. The range is
+    /// the rows listed from here to [`selected`](Browser::selected), and the
+    /// instrumented set can be changed for all of it at once. `None` is no
+    /// range: only the selected function.
+    pub anchor: Option<u64>,
     /// Keys are going into the filter.
     pub editing: bool,
     /// The functions listed. Serialises as a count, or `"all"`.
