@@ -451,44 +451,95 @@ impl Resolved {
         }
     }
 
-    /// Where to scroll to bring a call from `from` to `to` into view, or `None`
-    /// if some of it is already in view, the lead included. It scrolls only as
-    /// far as it must, and leaves a few columns between the call and the edge.
+    /// Where to scroll to show as much of a call from `from` to `to` as the
+    /// view can, or `None` if it already does. It scrolls only as far as it
+    /// must, never changes the zoom, and places the call on the widest
+    /// gutter's track, so the lead can only show more of it.
+    ///
+    /// A call that fits is shown whole, with a few columns between it and the
+    /// edge where there is room. A call wider than the track fills it: one
+    /// ahead of the view starts at the track's first column, and one behind
+    /// ends at its last.
     ///
     /// ```
     /// use std::time::Duration;
     /// use flambe_app::viewport::{Resolved, Viewport};
     ///
     /// let ms = Duration::from_millis;
+    /// let at = |start| Some(Viewport::At { start, per_column: ms(10) });
+    /// // Columns 100–199.
     /// let view = Resolved { start: ms(1_000), per_column: ms(10), columns: 100, lead: 0 };
     /// assert_eq!(view.reveal((ms(1_500), ms(1_510))), None, "in view");
-    /// assert_eq!(view.reveal((ms(900), ms(1_200))), None, "partly in view");
-    /// // Ahead: it lands four columns short of the right edge.
-    /// assert_eq!(
-    ///     view.reveal((ms(2_500), ms(2_510))),
-    ///     Some(Viewport::At { start: ms(1_550), per_column: ms(10) })
-    /// );
-    /// // Behind: four columns from the left edge.
-    /// assert_eq!(
-    ///     view.reveal((ms(300), ms(310))),
-    ///     Some(Viewport::At { start: ms(260), per_column: ms(10) })
-    /// );
-    /// // Ten columns along, a call in the lead is in view.
+    /// assert_eq!(view.reveal((ms(1_000), ms(1_999))), None, "in view, edge to edge");
+    ///
+    /// // Ahead, or running off the right edge: its end, column 260, lands
+    /// // four columns short of the right edge.
+    /// assert_eq!(view.reveal((ms(2_500), ms(2_600))), at(ms(1_650)));
+    /// assert_eq!(view.reveal((ms(1_900), ms(2_600))), at(ms(1_650)), "partly in view");
+    /// // Behind, or running off the left edge: its start, column 30, lands
+    /// // four columns from the left edge.
+    /// assert_eq!(view.reveal((ms(300), ms(310))), at(ms(260)));
+    /// assert_eq!(view.reveal((ms(300), ms(1_200))), at(ms(260)), "partly in view");
+    ///
+    /// // 96 columns leave room for a margin of two either side.
+    /// assert_eq!(view.reveal((ms(2_000), ms(2_959))), at(ms(1_980)));
+    /// ```
+    ///
+    /// Wider than the track:
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use flambe_app::viewport::{Resolved, Viewport};
+    ///
+    /// let ms = Duration::from_millis;
+    /// let at = |start| Some(Viewport::At { start, per_column: ms(10) });
+    /// let view = Resolved { start: ms(1_000), per_column: ms(10), columns: 100, lead: 0 };
+    /// // Starting in view or ahead of it: it starts at the left edge.
+    /// assert_eq!(view.reveal((ms(1_500), ms(5_000))), at(ms(1_500)));
+    /// assert_eq!(view.reveal((ms(3_000), ms(5_000))), at(ms(3_000)));
+    /// // Behind, or ending in view: it ends at the right edge.
+    /// assert_eq!(view.reveal((ms(0), ms(1_500))), at(ms(510)));
+    /// // Already filling the view.
+    /// assert_eq!(view.reveal((ms(500), ms(5_000))), None);
+    /// ```
+    ///
+    /// The lead counts as in view:
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use flambe_app::viewport::Resolved;
+    ///
+    /// let ms = Duration::from_millis;
+    /// // Ten columns along, ten of the gutter's columns show 0–100 ms.
     /// let along = Resolved { start: ms(100), per_column: ms(10), columns: 100, lead: 0 }.led(18);
     /// assert_eq!(along.reveal((ms(30), ms(40))), None, "in the lead");
     /// ```
     pub fn reveal(&self, (from, to): (Duration, Duration)) -> Option<Viewport> {
-        if from < self.end() && to >= self.first() {
+        if from >= self.first() && to < self.end() {
             return None;
         }
         let w = nanos(self.per_column);
         let cols = u128::from(self.columns.max(1));
-        let margin = 4.min(cols / 4);
-        let column = nanos(from) / w;
-        let first = if from >= self.end() {
-            (column + margin + 1).saturating_sub(cols)
+        let here = nanos(self.start) / w;
+        // NOTE: columns on the grid, both inclusive.
+        let (head, tail) = (nanos(from) / w, nanos(to) / w);
+        let wide = tail - head + 1;
+        let first = if wide <= cols {
+            // NOTE: the margin shrinks to what the call leaves of the track,
+            // so a call that fits is always shown whole.
+            let margin = 4.min(cols / 4).min((cols - wide) / 2);
+            if tail >= here + cols {
+                (tail + margin + 1).saturating_sub(cols)
+            } else {
+                head.saturating_sub(margin)
+            }
+        } else if head > here {
+            head
+        } else if tail + 1 < here + cols {
+            tail + 1 - cols
         } else {
-            column.saturating_sub(margin)
+            // NOTE: it already fills the track; scrolling would show no more.
+            return None;
         };
         Some(Viewport::At {
             start: from_nanos(first * w),

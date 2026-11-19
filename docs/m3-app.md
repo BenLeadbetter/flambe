@@ -105,6 +105,11 @@ the keys pick a call there.
   in it. So crossing the view is at most a press a column. The grid is the view's
   (column `k` is `[k·w, (k+1)·w)` from the capture's start), and it runs on past the
   screen's edge, so a step off the edge still lands and `reveal` scrolls to it.
+- **`reveal` shows as much of the call as fits**, scrolling no further than it must and
+  never zooming. A call that fits is shown whole, with up to four columns of margin; one
+  wider than the track fills it, starting at its left edge when the call is ahead of the
+  view and ending at its right edge when it is behind. Only a call already whole in view,
+  or already filling the track, does not scroll (issue #3).
 - **The trade-off.** The calls that start in the same column as another are passed over.
   You reach them by zooming in until each has a column of its own, and from then on a
   step is one call. Without a draw to step on, as for a component tested from props

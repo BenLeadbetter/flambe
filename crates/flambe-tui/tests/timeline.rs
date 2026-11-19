@@ -795,6 +795,51 @@ fn walking_onto_a_call_off_screen_scrolls_to_it() {
     );
 }
 
+/// [`called`] with the timeline focused, a call selected and the view at
+/// `viewport`, mounted and drawn at [`WIDE`]: 50 columns of track.
+fn mounted_at(selected: CallRef, viewport: Viewport) -> Harness<Timeline> {
+    let model = apply(
+        called(),
+        [Action::Focus(Pane::Timeline), Action::SetViewport(viewport)],
+    );
+    let ui = Harness::<Timeline>::new(select(model, selected));
+    ui.draw(WIDE, 12);
+    ui
+}
+
+#[test]
+fn selecting_a_call_that_runs_off_the_edge_scrolls_it_whole_into_view() {
+    // 0–249 ms at 5 ms a column. 0x40, 200–400 ms, is columns 40–80: it
+    // starts in view and runs off the right edge.
+    let ui = mounted_at(call(259, 0, 0), at_ms(0, 5));
+    assert!(ui.press(KeyCode::Char('j')));
+    // NOTE: its 41 columns fit in the 50 with four to spare either side, so
+    // its end lands four short of the right edge: the view starts at column
+    // 35, 175 ms.
+    assert_eq!(
+        ui.sent(),
+        [Action::SelectCall {
+            call: Some(call(259, 1, 0)),
+            viewport: Some(at_ms(175, 5)),
+        }]
+    );
+}
+
+#[test]
+fn selecting_a_call_wider_than_the_view_scrolls_its_start_to_the_left_edge() {
+    // 0–499 ms at 10 ms a column. 0x20, 100–600 ms, is columns 10–60: 51
+    // columns, one more than the track holds.
+    let ui = mounted_at(call(259, 1, 0), at_ms(0, 10));
+    assert!(ui.press(KeyCode::Char('k')));
+    assert_eq!(
+        ui.sent(),
+        [Action::SelectCall {
+            call: Some(call(259, 0, 0)),
+            viewport: Some(at_ms(100, 10)),
+        }]
+    );
+}
+
 /// Recording, focused on the timeline, with thread states up to `last` ms.
 fn recording_to(last: u64) -> Model {
     use RunState::Running;
