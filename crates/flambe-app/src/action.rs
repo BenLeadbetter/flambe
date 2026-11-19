@@ -50,6 +50,9 @@ pub enum Action {
     /// The symbol browser's filter. See [`crate::browser::visible`]. The
     /// functions it shows arrive later, as [`Action::Filtered`].
     SetFilter(Arc<str>),
+    /// List only the functions in the instrumented set, or all of them. It
+    /// combines with the text filter, and needs no scan.
+    FilterInstrumented(bool),
     EditFilter(bool),
     /// Select a function in the symbol browser, by address. With `extend`,
     /// the selection is a range from where it was to here: see

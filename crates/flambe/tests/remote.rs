@@ -301,6 +301,18 @@ async fn a_function_chosen_in_the_browser_is_traced_until_it_is_taken_out() {
         .unwrap();
     assert!(model["notice"].is_null(), "{model}");
 
+    // Issue #31: listing only the instrumented set lists it, at once.
+    client
+        .intent(Intent::FilterInstrumented { on: true })
+        .await
+        .unwrap();
+    let model = client
+        .wait_until(TIMEOUT, |m| m["browser"]["only_instrumented"] == true)
+        .await
+        .unwrap();
+    assert_eq!(model["browser"]["shown"], 1, "{model}");
+    assert_eq!(model["browser"]["selected"], address, "{model}");
+
     // Its calls are recorded, and nothing is sampled.
     let capture = record(&mut client, |m| {
         m["capture"]["counts"]["function_enters"].as_u64() > Some(100)
@@ -346,10 +358,11 @@ async fn a_function_chosen_in_the_browser_is_traced_until_it_is_taken_out() {
         .intent(Intent::Uninstrument { address })
         .await
         .unwrap();
-    client
+    let model = client
         .wait_until(TIMEOUT, |m| m["instrumented"] == serde_json::json!({}))
         .await
         .unwrap();
+    assert_eq!(model["browser"]["shown"], 0, "and leaves the list: {model}");
     let capture = record(&mut client, |m| {
         m["capture"]["duration_ns"].as_u64() > Some(500_000_000)
     })

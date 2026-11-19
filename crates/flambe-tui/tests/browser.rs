@@ -192,7 +192,48 @@ fn a_filter_whose_scan_has_not_answered_is_pending_over_the_old_rows() {
     assert_eq!(props.rows, SymbolBrowser::props(&settled).rows);
 }
 
+/// [`model`], listing only the instrumented set, as the reducer leaves it.
+fn only_instrumented(filter: &str, probes: &[(u64, Probe)]) -> Model {
+    let model = model(filter, None, probes);
+    support::apply(model, [Action::FilterInstrumented(true)])
+}
+
+#[test]
+fn with_only_the_instrumented_set_on_only_it_is_listed() {
+    let probes = [(0x20, Probe::On(ProbeId(0))), (0x10, Probe::Adding)];
+    let props = SymbolBrowser::props(&only_instrumented("", &probes));
+    assert!(props.only_instrumented);
+    assert!(!props.pending);
+    let names: Vec<_> = props.rows.window(0, 10).map(|row| row.name).collect();
+    assert_eq!(
+        names,
+        [Arc::from("render_frame"), Arc::from("update_scene")]
+    );
+    assert_eq!(props.total, 3, "the count is still of every function");
+
+    let props = SymbolBrowser::props(&model("", None, &probes));
+    assert!(!props.only_instrumented);
+    assert_eq!(props.rows.len(), 3);
+}
+
 // ── on_key ───────────────────────────────────────────────────────────────────
+
+#[test]
+fn capital_i_lists_only_the_instrumented_set_or_everything_again() {
+    let props = listing(&["a"], Some(1));
+    assert_eq!(
+        key(&props, KeyCode::Char('I')),
+        Some(BrowserAction::FilterInstrumented(true))
+    );
+    let on = Props {
+        only_instrumented: true,
+        ..props
+    };
+    assert_eq!(
+        key(&on, KeyCode::Char('I')),
+        Some(BrowserAction::FilterInstrumented(false))
+    );
+}
 
 #[test]
 fn without_the_focus_no_key_is_taken_unless_the_filter_is_being_typed_into() {
@@ -204,6 +245,7 @@ fn without_the_focus_no_key_is_taken_unless_the_filter_is_being_typed_into() {
         KeyCode::Down,
         KeyCode::Char('j'),
         KeyCode::Char('i'),
+        KeyCode::Char('I'),
         KeyCode::Char('/'),
     ] {
         assert_eq!(key(&props, code), None, "{code:?}");
@@ -410,7 +452,7 @@ fn slash_starts_editing_and_then_keys_go_into_the_filter() {
     };
     let typed = |code| key(&editing, code);
     // Every plain character is text while editing, the app's own keys too.
-    for c in ['d', 'q', ' ', 'i', 'j', '/'] {
+    for c in ['d', 'q', ' ', 'i', 'I', 'j', '/'] {
         assert_eq!(
             typed(KeyCode::Char(c)),
             Some(BrowserAction::SetFilter(format!("up{c}").into()))
@@ -500,9 +542,57 @@ fn its_actions_are_intents_that_name_their_function() {
         Intent::from(BrowserAction::EditFilter(true)),
         Intent::EditFilter { on: true }
     );
+    assert_eq!(
+        Intent::from(BrowserAction::FilterInstrumented(true)),
+        Intent::FilterInstrumented { on: true }
+    );
 }
 
 // ── render ───────────────────────────────────────────────────────────────────
+
+#[test]
+fn the_filter_line_says_only_the_instrumented_set_is_listed() {
+    let probes = [(0x20, Probe::On(ProbeId(0)))];
+    let (drawn, _) = draw(
+        &SymbolBrowser::props(&only_instrumented("upd", &probes)),
+        50,
+        8,
+    );
+    let line = row(&drawn, 1);
+    assert!(line.contains("/ upd   instrumented   1 of 3"), "{line}");
+    let at = line.find("instrumented").expect("the tag") as u16;
+    assert_eq!(drawn[(at, 1)].fg, flambe_tui::timeline::FOCUS);
+    assert!(
+        row(&drawn, 3).contains(" X  update_scene"),
+        "{}",
+        text(&drawn)
+    );
+
+    let (drawn, _) = draw(&SymbolBrowser::props(&model("upd", None, &probes)), 50, 8);
+    assert!(!row(&drawn, 1).contains("instrumented"), "{}", text(&drawn));
+}
+
+#[test]
+fn an_empty_list_of_the_instrumented_set_says_why() {
+    let (drawn, _) = draw(&SymbolBrowser::props(&only_instrumented("", &[])), 50, 8);
+    assert!(
+        text(&drawn).contains("Nothing is instrumented."),
+        "{}",
+        text(&drawn)
+    );
+
+    let probes = [(0x10, Probe::On(ProbeId(0)))];
+    let (drawn, _) = draw(
+        &SymbolBrowser::props(&only_instrumented("upd", &probes)),
+        50,
+        8,
+    );
+    assert!(
+        text(&drawn).contains("No instrumented function matches \"upd\"."),
+        "{}",
+        text(&drawn)
+    );
+}
 
 #[test]
 fn rows_show_an_x_for_each_instrumented_function_and_the_selection_reversed() {

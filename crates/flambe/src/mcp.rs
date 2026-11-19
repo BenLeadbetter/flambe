@@ -77,7 +77,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "The whole application model as JSON: phase, target process, the capture's summary (event counts, threads, duration, dropped events), the pane with the key `focus`, the `selected` call in the flame chart (`thread`, `depth`, `index`), the symbol browser (`functions` count, `browser.filter`, `browser.selected` address, and `browser.shown`, how many functions are listed or `\"all\"`; a filter is applied in the background, and has settled when `browser.shown_for` equals `browser.filter` and `browser.partial` is false), the instrumented set keyed by function address, and any notice."
+        description = "The whole application model as JSON: phase, target process, the capture's summary (event counts, threads, duration, dropped events), the pane with the key `focus`, the `selected` call in the flame chart (`thread`, `depth`, `index`), the symbol browser (`functions` count, `browser.filter`, `browser.only_instrumented` (only the instrumented set is listed), `browser.selected` address, and `browser.shown`, how many functions are listed or `\"all\"`; a filter is applied in the background, and has settled when `browser.shown_for` equals `browser.filter` and `browser.partial` is false), the instrumented set keyed by function address, and any notice."
     )]
     async fn state(&self) -> Result<String, String> {
         let mut client = self.client.lock().await;

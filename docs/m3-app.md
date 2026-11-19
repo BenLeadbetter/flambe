@@ -688,6 +688,23 @@ range of rows, and `i` toggles the whole range as one batch.
   undoes the first. A function on its way in counts as on, and while one is still on
   its way in the range is left alone, so a mixed range never comes out half removed.
   One on its way out is skipped.
+
+**Later, the instrumented filter (issue #31, M4).** `I` lists only the functions in the
+instrumented set, combined with the text filter. It is `FilterInstrumented { on }`, and
+the filter line says `instrumented` while it is on.
+
+- **No scan.** The set is a handful of functions, so the reducer finds them by binary
+  search and lists them at once (`browser::instrumented`). `Browser::shown_only_instrumented`
+  records which mode `shown` answers, as `shown_for` records which text it answers.
+  Turning the mode off with text set therefore scans the whole list: the instrumented
+  rows are not a superset of anything.
+- **The list follows the set.** A function stays listed, marked `-`, while it is on its
+  way out, and leaves once it is out. If the selected function leaves, the selection
+  goes to the row that takes its place, not to the top as it does for a new filter.
+  So pressing `i` again and again takes the functions out one at a time, from the
+  cursor down. A range whose anchor leaves is dropped.
+- **The mode is the user's.** Like the text, it is kept across a detach, so the next
+  target lists its own instrumented set, which starts empty.
 - **A batch is one intent and one command, and each function is answered on its own.**
   `InstrumentAll { addresses }` and `UninstrumentAll { addresses }` become one
   `Command::Instrument` or `Command::Uninstrument`. Its effect asks the target one

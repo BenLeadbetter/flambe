@@ -220,6 +220,13 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
             model.browser.anchor = None;
             filter(&mut model)
         }
+        Action::FilterInstrumented(on) => {
+            model.browser.only_instrumented = on;
+            // NOTE: as for a new filter, the rows are about to change under a
+            // range.
+            model.browser.anchor = None;
+            filter(&mut model)
+        }
         Action::Filtered {
             scan,
             filter,
@@ -252,8 +259,16 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
             browser.selected = Some(address);
             None
         }
-        Action::Instrument(address) => instrument(&mut model, &[address]),
-        Action::InstrumentAll(addresses) => instrument(&mut model, &addresses),
+        Action::Instrument(address) => {
+            let command = instrument(&mut model, &[address]);
+            relist(&mut model);
+            command
+        }
+        Action::InstrumentAll(addresses) => {
+            let command = instrument(&mut model, &addresses);
+            relist(&mut model);
+            command
+        }
         Action::Uninstrument(address) => uninstrument(&mut model, &[address]),
         Action::UninstrumentAll(addresses) => uninstrument(&mut model, &addresses),
         Action::Instrumented { address, probe } => {
@@ -265,12 +280,14 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
         Action::InstrumentFailed { address, message } => {
             if model.instrumented.get(&address) == Some(&Probe::Adding) {
                 model.instrumented.remove_mut(&address);
+                relist(&mut model);
             }
             model.notice = Some(Notice::error(message));
             None
         }
         Action::Uninstrumented { address } => {
             model.instrumented.remove_mut(&address);
+            relist(&mut model);
             None
         }
         Action::UninstrumentFailed {
@@ -319,8 +336,8 @@ fn set_viewport(model: &mut Model, viewport: Viewport) {
     }
 }
 
-/// The target is gone: its functions and its probes went with it. The filter
-/// is the user's, and stays.
+/// The target is gone: its functions and its probes went with it. The filter,
+/// and whether only the instrumented set is listed, are the user's, and stay.
 fn forget_target(model: &mut Model) {
     model.target = None;
     model.functions = Functions::NotLoaded;
@@ -330,15 +347,17 @@ fn forget_target(model: &mut Model) {
     model.browser.editing = false;
     model.browser.shown = Shown::All;
     model.browser.shown_for = Arc::clone(&model.browser.filter);
+    model.browser.shown_only_instrumented = model.browser.only_instrumented;
     model.browser.partial = false;
     model.browser.scan += 1;
 }
 
 /// The filter changed, or the list under it did: show what it shows.
 ///
-/// With no filter that is everything, at once. Otherwise it is a scan, which
-/// is the effect's work: the list goes on showing what it did until the answer
-/// arrives as [`Action::Filtered`].
+/// With no filter that is everything, at once, and with only the instrumented
+/// set it is a handful of functions, also at once. Otherwise it is a scan,
+/// which is the effect's work: the list goes on showing what it did until the
+/// answer arrives as [`Action::Filtered`].
 fn filter(model: &mut Model) -> Option<Command> {
     // NOTE: whatever happens next, an answer still on its way is to a
     // question no longer asked.
@@ -348,6 +367,11 @@ fn filter(model: &mut Model) -> Option<Command> {
         show(model, Shown::All, text, false);
         return None;
     };
+    if model.browser.only_instrumented {
+        let shown = browser::instrumented(&functions, model.instrumented.keys().copied(), &text);
+        show(model, shown, text, false);
+        return None;
+    }
     if text.is_empty() {
         show(model, Shown::All, text, false);
         return None;
@@ -356,8 +380,11 @@ fn filter(model: &mut Model) -> Option<Command> {
     if !browser.pending() {
         return None;
     }
-    // NOTE: only a whole answer can be searched in place of the list.
-    let narrows = !browser.partial && browser::narrows(&text, &browser.shown_for);
+    // NOTE: only a whole answer can be searched in place of the list, and
+    // one of only the instrumented set is not the whole of any text's.
+    let narrows = !browser.partial
+        && !browser.shown_only_instrumented
+        && browser::narrows(&text, &browser.shown_for);
     let within = if narrows {
         browser.shown.clone()
     } else {
@@ -373,11 +400,50 @@ fn filter(model: &mut Model) -> Option<Command> {
 
 /// List `shown`, the answer to `filter`, and keep the selection on a function
 /// the browser's filter shows.
+///
+/// `shown` answers the browser's [`only_instrumented`](crate::Browser::only_instrumented)
+/// as it is now: a scan's answer that does not is dropped before it gets here,
+/// since turning it on or off asks again.
 fn show(model: &mut Model, shown: Shown, filter: Arc<str>, partial: bool) {
     model.browser.shown = shown;
     model.browser.shown_for = filter;
+    model.browser.shown_only_instrumented = model.browser.only_instrumented;
     model.browser.partial = partial;
     reselect(model);
+}
+
+/// The instrumented set changed: if only it is listed, list it again.
+///
+/// The list moves under the selection, so a selection that leaves it goes to
+/// the row that takes its place, rather than to the top as for a new filter.
+fn relist(model: &mut Model) {
+    let browser = &model.browser;
+    if !browser.only_instrumented {
+        return;
+    }
+    let Some(functions) = model.functions.loaded().cloned() else {
+        return;
+    };
+    let listed = |shown: &Shown, address: Option<u64>| shown.row(functions.position(address?)?);
+    let was = listed(&browser.shown, browser.selected);
+    let shown = browser::instrumented(
+        &functions,
+        model.instrumented.keys().copied(),
+        &browser.filter,
+    );
+    let browser = &mut model.browser;
+    if listed(&shown, browser.anchor).is_none() {
+        browser.anchor = None;
+    }
+    if listed(&shown, browser.selected).is_none() {
+        let last = shown.len(functions.len()).saturating_sub(1);
+        let row = was.map_or(0, |was| was.min(last));
+        browser.selected = shown
+            .entry(row, functions.len())
+            .map(|entry| functions.entries()[entry].address);
+        browser.anchor = None;
+    }
+    browser.shown = shown;
 }
 
 /// Keep the selection if the filter shows it; otherwise select the first
@@ -390,10 +456,12 @@ fn reselect(model: &mut Model) {
     };
     // NOTE: asked of the function, not of the list. The first matches of a
     // scan need not hold a selection that the whole answer will.
-    let kept = browser
-        .selected
-        .and_then(|address| functions.position(address))
-        .is_some_and(|entry| browser::shows(&functions.entries()[entry], &browser.filter));
+    let kept = browser.selected.is_some_and(|address| {
+        let shown = functions
+            .position(address)
+            .is_some_and(|entry| browser::shows(&functions.entries()[entry], &browser.filter));
+        shown && (!browser.only_instrumented || model.instrumented.contains_key(&address))
+    });
     if kept {
         return;
     }

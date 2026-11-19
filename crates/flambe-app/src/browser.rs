@@ -18,6 +18,9 @@ use serde::Serialize;
 pub struct Browser {
     /// Shown are the functions whose name contains this, ignoring ASCII case.
     pub filter: Arc<str>,
+    /// Shown are only the functions in the instrumented set. The list follows
+    /// the set: a function leaves it once it is out of the set.
+    pub only_instrumented: bool,
     /// The selected function, by address. An address rather than a row, so
     /// it survives the filter changing around it.
     pub selected: Option<u64>,
@@ -33,6 +36,9 @@ pub struct Browser {
     /// The filter [`shown`](Browser::shown) answers. It trails
     /// [`filter`](Browser::filter) while a scan is running.
     pub shown_for: Arc<str>,
+    /// [`shown`](Browser::shown) answers
+    /// [`only_instrumented`](Browser::only_instrumented) on.
+    pub shown_only_instrumented: bool,
     /// `shown` is only the first matches for `shown_for`, from a scan that is
     /// still running.
     pub partial: bool,
@@ -55,9 +61,17 @@ impl Browser {
     /// browser.shown_for = "upd".into();
     /// browser.partial = true;
     /// assert!(browser.pending(), "only the first matches have arrived");
+    ///
+    /// browser.partial = false;
+    /// browser.only_instrumented = true;
+    /// assert!(browser.pending(), "the list is not yet only the instrumented");
+    /// browser.shown_only_instrumented = true;
+    /// assert!(!browser.pending());
     /// ```
     pub fn pending(&self) -> bool {
-        self.partial || self.shown_for != self.filter
+        self.partial
+            || self.shown_for != self.filter
+            || self.shown_only_instrumented != self.only_instrumented
     }
 }
 
@@ -259,6 +273,49 @@ pub fn scan_rows(
 /// ```
 pub fn narrows(new: &str, old: &str) -> bool {
     contains_ignore_ascii_case(new, old)
+}
+
+/// The functions at these addresses that `filter` shows: what the browser
+/// lists with only the instrumented set on.
+///
+/// No scan: the instrumented set is a handful of functions, and each is found
+/// by binary search. An address not in the list is skipped.
+///
+/// ```
+/// use flambe_app::browser::{Shown, instrumented};
+/// use flambe_aquisition::{FunctionEntry, FunctionList};
+///
+/// let entry = |name: &str, address| FunctionEntry { name: name.into(), address };
+/// let list = FunctionList::new(
+///     "demo".into(),
+///     vec![entry("renderFrame", 1), entry("updateScene", 2), entry("update_nodes", 3)],
+/// );
+/// let rows = |shown: Shown| {
+///     (0..shown.len(list.len()))
+///         .map(|row| shown.entry(row, list.len()).unwrap())
+///         .collect::<Vec<_>>()
+/// };
+///
+/// assert_eq!(rows(instrumented(&list, [3, 1], "")), [0, 2], "in list order");
+/// assert_eq!(rows(instrumented(&list, [3, 1], "UPDATE")), [2], "and filtered");
+/// assert_eq!(rows(instrumented(&list, [9], "")), [] as [usize; 0], "not listed");
+/// assert!(instrumented(&list, [], "").is_empty(list.len()));
+/// ```
+pub fn instrumented(
+    functions: &FunctionList,
+    addresses: impl IntoIterator<Item = u64>,
+    filter: &str,
+) -> Shown {
+    let entries = functions.entries();
+    let mut matches: Vec<u32> = addresses
+        .into_iter()
+        .filter_map(|address| functions.position(address))
+        .filter(|&entry| shows(&entries[entry], filter))
+        .map(|entry| entry as u32)
+        .collect();
+    matches.sort_unstable();
+    matches.dedup();
+    Shown::from(matches)
 }
 
 /// Whether `filter` shows this function.

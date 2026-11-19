@@ -1,5 +1,6 @@
 //! The symbol browser: every function in the target's executable, filtered as
-//! you type, with an `X` beside the ones in the instrumented set.
+//! you type, with an `X` beside the ones in the instrumented set. `I` lists
+//! only those.
 //!
 //! The first of the two ways to choose what to instrument (docs/design.md §5).
 //!
@@ -61,6 +62,8 @@ pub struct Props {
     /// The executable the functions are from.
     pub module: Option<Arc<str>>,
     pub filter: Arc<str>,
+    /// Only the instrumented set is listed.
+    pub only_instrumented: bool,
     pub editing: bool,
     /// The keys come here.
     pub focused: bool,
@@ -177,6 +180,7 @@ pub enum BrowserAction {
     InstrumentAll(Vec<u64>),
     UninstrumentAll(Vec<u64>),
     SetFilter(Arc<str>),
+    FilterInstrumented(bool),
     EditFilter(bool),
 }
 
@@ -191,6 +195,7 @@ impl From<BrowserAction> for Intent {
             BrowserAction::SetFilter(text) => Intent::SetFilter {
                 text: text.to_string(),
             },
+            BrowserAction::FilterInstrumented(on) => Intent::FilterInstrumented { on },
             BrowserAction::EditFilter(on) => Intent::EditFilter { on },
         }
     }
@@ -209,6 +214,7 @@ impl Component for SymbolBrowser {
         let browser = &model.browser;
         let base = Props {
             filter: Arc::clone(&browser.filter),
+            only_instrumented: browser.only_instrumented,
             editing: browser.editing,
             focused: model.focus == Pane::Browser,
             selected: browser.selected,
@@ -254,6 +260,9 @@ impl Component for SymbolBrowser {
         } else {
             match key.code {
                 KeyCode::Char('/') => return Some(BrowserAction::EditFilter(true)),
+                KeyCode::Char('I') => {
+                    return Some(BrowserAction::FilterInstrumented(!props.only_instrumented));
+                }
                 KeyCode::Char('i') => return toggle(props),
                 KeyCode::Char('j') => return step(props).down().exec(),
                 KeyCode::Char('k') => return step(props).up().exec(),
@@ -304,6 +313,13 @@ impl Component for SymbolBrowser {
             }
             Status::Loaded if props.rows.is_empty() && props.pending => {
                 Some("searching…".to_string())
+            }
+            Status::Loaded if props.rows.is_empty() && props.only_instrumented => {
+                Some(if props.filter.is_empty() {
+                    "Nothing is instrumented.".to_string()
+                } else {
+                    format!("No instrumented function matches \"{}\".", props.filter)
+                })
             }
             Status::Loaded if props.rows.is_empty() => {
                 Some(format!("No function matches \"{}\".", props.filter))
@@ -467,6 +483,10 @@ fn filter_line(props: &Props) -> Line<'static> {
     let mut spans = vec![Span::raw("/ ").dim(), Span::raw(props.filter.to_string())];
     if props.editing {
         spans.push(Span::raw(" ").reversed());
+    }
+    if props.only_instrumented {
+        spans.push(Span::raw("   "));
+        spans.push(Span::raw("instrumented").fg(FOCUS));
     }
     if props.status == Status::Loaded {
         // NOTE: the ellipsis says the count is not settled: a scan for the

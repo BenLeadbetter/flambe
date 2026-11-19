@@ -951,3 +951,195 @@ fn a_batch_with_nothing_to_change_asks_for_nothing() {
     assert!(commands.is_empty());
     assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Warning));
 }
+
+// ── Listing only the instrumented set ────────────────────────────────────────
+
+/// `browsing`, with these functions instrumented and on the target.
+fn instrumented(addresses: &[u64]) -> Model {
+    let (model, _) = run(browsing(), [Action::InstrumentAll(addresses.into())]);
+    let landed = addresses.iter().map(|&address| Action::Instrumented {
+        address,
+        probe: ProbeId(address as u32),
+    });
+    run(model, landed).0
+}
+
+/// Turn listing only the instrumented set on or off.
+fn only_instrumented(model: Model, on: bool) -> (Model, Vec<Command>) {
+    run(model, [Action::FilterInstrumented(on)])
+}
+
+#[test]
+fn only_the_instrumented_set_is_listed_at_once() {
+    let (model, commands) = only_instrumented(instrumented(&[0x20, 0x10]), true);
+    assert_eq!(commands, [], "no scan");
+    assert!(model.browser.only_instrumented);
+    assert!(!model.browser.pending());
+    assert_eq!(listed(&model), ["render_frame", "update_scene"]);
+
+    let (model, commands) = only_instrumented(model, false);
+    assert_eq!(commands, []);
+    assert!(!model.browser.pending());
+    assert_eq!(listed(&model).len(), 3);
+}
+
+#[test]
+fn nothing_instrumented_lists_nothing() {
+    let (model, _) = only_instrumented(browsing(), true);
+    assert_eq!(listed(&model), [] as [&str; 0]);
+    assert_eq!(model.browser.selected, None);
+}
+
+#[test]
+fn it_combines_with_the_text_filter_either_way_round() {
+    let (model, _) = only_instrumented(instrumented(&[0x10, 0x20]), true);
+    let (model, commands) = run(model, [Action::SetFilter("update".into())]);
+    assert_eq!(commands, [], "still no scan");
+    assert_eq!(listed(&model), ["update_scene"]);
+    assert_eq!(model.browser.selected, Some(0x20));
+
+    let model = filtered(instrumented(&[0x10, 0x20]), "update");
+    let (model, commands) = only_instrumented(model, true);
+    assert_eq!(commands, []);
+    assert_eq!(listed(&model), ["update_scene"]);
+}
+
+#[test]
+fn turning_it_off_scans_the_whole_list_for_the_text() {
+    let model = filtered(instrumented(&[0x20]), "update");
+    let (model, _) = only_instrumented(model, true);
+    let (model, commands) = only_instrumented(model, false);
+    let [Command::Filter { filter, within, .. }] = commands.as_slice() else {
+        panic!("one scan: {commands:?}");
+    };
+    assert_eq!(&**filter, "update");
+    assert_eq!(*within, Shown::All, "the instrumented rows hold too few");
+    assert!(model.browser.pending());
+    assert_eq!(listed(&model), ["update_scene"], "until the scan answers");
+
+    let (model, _) = run(model, [answer(&commands[0], true)]);
+    assert_eq!(listed(&model), ["update_nodes", "update_scene"]);
+}
+
+#[test]
+fn a_scan_overtaken_by_it_is_dropped() {
+    let (model, commands) = run(instrumented(&[0x20]), [Action::SetFilter("update".into())]);
+    let (model, _) = only_instrumented(model, true);
+    let (model, _) = run(model, [answer(&commands[0], true)]);
+    assert_eq!(listed(&model), ["update_scene"]);
+}
+
+#[test]
+fn the_list_follows_the_instrumented_set() {
+    let (model, _) = only_instrumented(instrumented(&[0x10]), true);
+    let (model, _) = run(model, [Action::Instrument(0x30)]);
+    assert_eq!(
+        listed(&model),
+        ["render_frame", "update_nodes"],
+        "listed as it is asked for"
+    );
+
+    let (model, _) = run(
+        model,
+        [Action::InstrumentFailed {
+            address: 0x30,
+            message: "no".into(),
+        }],
+    );
+    assert_eq!(listed(&model), ["render_frame"]);
+}
+
+#[test]
+fn an_uninstrumented_function_leaves_and_the_selection_takes_the_next_row() {
+    let (model, _) = only_instrumented(instrumented(&[0x10, 0x20, 0x30]), true);
+    let (model, _) = run(
+        model,
+        [Action::SelectFunction {
+            address: 0x30,
+            extend: false,
+        }],
+    );
+
+    let (model, _) = run(model, [Action::Uninstrument(0x30)]);
+    assert_eq!(listed(&model).len(), 3, "listed while it is on its way out");
+    assert_eq!(model.browser.selected, Some(0x30));
+
+    let (model, _) = run(model, [Action::Uninstrumented { address: 0x30 }]);
+    assert_eq!(listed(&model), ["render_frame", "update_scene"]);
+    assert_eq!(
+        model.browser.selected,
+        Some(0x20),
+        "update_scene took update_nodes' row"
+    );
+
+    let (model, _) = run(
+        model,
+        [
+            Action::Uninstrument(0x20),
+            Action::Uninstrumented { address: 0x20 },
+        ],
+    );
+    assert_eq!(
+        model.browser.selected,
+        Some(0x10),
+        "from the last row, the one above"
+    );
+
+    let (model, _) = run(
+        model,
+        [
+            Action::Uninstrument(0x10),
+            Action::Uninstrumented { address: 0x10 },
+        ],
+    );
+    assert_eq!(model.browser.selected, None);
+}
+
+#[test]
+fn a_range_whose_anchor_leaves_is_dropped() {
+    let (model, _) = only_instrumented(instrumented(&[0x10, 0x20, 0x30]), true);
+    let (model, _) = run(
+        model,
+        [
+            Action::SelectFunction {
+                address: 0x10,
+                extend: false,
+            },
+            Action::SelectFunction {
+                address: 0x30,
+                extend: true,
+            },
+        ],
+    );
+    assert_eq!(model.browser.anchor, Some(0x10));
+    let (model, _) = run(
+        model,
+        [
+            Action::Uninstrument(0x10),
+            Action::Uninstrumented { address: 0x10 },
+        ],
+    );
+    assert_eq!(model.browser.anchor, None);
+    assert_eq!(model.browser.selected, Some(0x30));
+}
+
+#[test]
+fn listing_only_the_instrumented_set_outlives_the_target() {
+    let (model, _) = only_instrumented(instrumented(&[0x10]), true);
+    let (model, _) = run(model, [Action::Detach, Action::Detached]);
+    assert!(model.browser.only_instrumented);
+    assert!(!model.browser.pending());
+
+    let session = support::session();
+    let (model, commands) = run(
+        model,
+        [
+            Action::Attach(session.pid()),
+            Action::Attached(support::target(&session)),
+            Action::FunctionsLoaded(Ok(functions())),
+        ],
+    );
+    assert!(!commands.iter().any(|c| matches!(c, Command::Filter { .. })));
+    assert!(!model.browser.pending());
+    assert_eq!(listed(&model), [] as [&str; 0], "the probes went with it");
+}

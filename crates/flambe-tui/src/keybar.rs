@@ -104,6 +104,7 @@ pub fn line(props: &Props) -> Line<'static> {
             if props.attached {
                 keys.extend([
                     "[/] filter",
+                    "[I] instrumented",
                     "[jk] function",
                     "[JK] range",
                     "[i] instrument",

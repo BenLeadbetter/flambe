@@ -115,10 +115,18 @@ pub enum Intent {
     SetViewport { viewport: Viewport },
     /// Show only the functions whose name contains `text`, ignoring case, in
     /// the symbol browser. The selection moves to the first one shown if the
-    /// selected function is filtered out. The list is filtered in the
-    /// background: it has settled when the model's `browser.shown_for` is
-    /// `text` and `browser.partial` is false.
+    /// selected function is filtered out. It combines with
+    /// `FilterInstrumented`. The list is filtered in the background: it has
+    /// settled when the model's `browser.shown_for` is `text` and
+    /// `browser.partial` is false.
     SetFilter { text: String },
+    /// List only the functions in the instrumented set (`on: true`) in the
+    /// symbol browser, or all of them again. It combines with `SetFilter`: with
+    /// both, the instrumented functions whose name contains the text. The
+    /// model's `browser.only_instrumented` is what was set. With it on, the
+    /// list settles at once, and follows the set: a function leaves it when it
+    /// has been uninstrumented.
+    FilterInstrumented { on: bool },
     /// Start (`on: true`) or stop typing into the symbol browser's filter.
     EditFilter { on: bool },
     /// Select the function at `address` in the symbol browser. The model's
@@ -174,6 +182,7 @@ impl From<Intent> for Action {
             },
             Intent::SetViewport { viewport } => Action::SetViewport(viewport),
             Intent::SetFilter { text } => Action::SetFilter(text.into()),
+            Intent::FilterInstrumented { on } => Action::FilterInstrumented(on),
             Intent::EditFilter { on } => Action::EditFilter(on),
             Intent::SelectFunction { address, extend } => {
                 Action::SelectFunction { address, extend }
