@@ -24,8 +24,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rpds::{RedBlackTreeMapSync, VectorSync};
+use rpds::{HashTrieMapSync, RedBlackTreeMapSync, VectorSync};
 
+use crate::callers::{Caller, Callers, StackRef};
 use crate::callindex::{CallIndex, CallMatcher};
 use crate::calls::calls;
 use crate::clock::{DurationNanos, Nanos};
@@ -133,6 +134,8 @@ pub struct Capture {
     dropped: u64,
     calls: CallIndex,
     states: StateIndex,
+    stacks: HashTrieMapSync<StackRef, StackId>,
+    callers: Callers,
 }
 
 /// Identity comparison, on purpose. See the module docs: a derived `PartialEq`
@@ -298,7 +301,6 @@ impl Capture {
             .unwrap_or("<unknown>")
     }
 
-    /// The frames of a stack, leaf first.
     /// Every instrumented call, matched as it was recorded.
     pub fn calls(&self) -> &CallIndex {
         &self.calls
@@ -309,8 +311,65 @@ impl Capture {
         &self.states
     }
 
+    /// The frames of a stack, leaf first.
     pub fn stack_frames(&self, id: StackId) -> impl Iterator<Item = FuncId> + '_ {
         self.tables.stacks.frames_leaf_first(id)
+    }
+
+    /// The stack a call was made from (its [`Slot::stack`](crate::Slot)), as
+    /// its callers, leaf first.
+    ///
+    /// `None` until the capture freezes, which is when stacks are interned, and
+    /// for a stack that was not captured whole.
+    pub fn stack(&self, stack: StackRef) -> Option<StackId> {
+        self.stacks.get(&stack).copied()
+    }
+
+    /// How `func` was reached in this capture, most common stack first. Empty
+    /// until the capture freezes. See [`crate::callers`].
+    ///
+    /// ```
+    /// use flambe_aquisition::FunctionSpec;
+    /// use flambe_aquisition::testing::{BASE, Scripted, session_with};
+    ///
+    /// let enter = |timestamp, stack| Scripted::EnterFrom { probe: 0, thread: 259, timestamp, stack };
+    /// let script = vec![
+    ///     // Stack 1 is two callers, out to the thread's entry. Stack 2 is one
+    ///     // more, nested in a call made from stack 1. Stack 3 never arrives.
+    ///     Scripted::Stack { id: 1, parent: 0, thread: 259, frames: vec![BASE + 0x210, BASE + 0x310] },
+    ///     Scripted::Stack { id: 2, parent: 1, thread: 259, frames: vec![BASE + 0x410] },
+    ///     enter(1_000, 1), Scripted::Exit(0, 259, 1_100),
+    ///     enter(2_000, 1), Scripted::Exit(0, 259, 2_100),
+    ///     enter(3_000, 2), Scripted::Exit(0, 259, 3_100),
+    ///     enter(4_000, 3), Scripted::Exit(0, 259, 4_100),
+    /// ];
+    /// let mut session = session_with(script, 0);
+    /// session.instrument(&FunctionSpec::Address(BASE + 0x100))?;
+    /// session.start_capture()?;
+    /// let capture = session.freeze()?;
+    ///
+    /// let func = capture.meta().instrumented[0];
+    /// let callers: Vec<_> = capture
+    ///     .callers(func)
+    ///     .iter()
+    ///     .map(|caller| {
+    ///         let frames = caller.stack.map(|stack| {
+    ///             capture.stack_frames(stack).map(|f| capture.function_name(f)).collect::<Vec<_>>()
+    ///         });
+    ///         (frames, caller.calls)
+    ///     })
+    ///     .collect();
+    /// // NOTE: the module has no symbols, so a frame is named by where it is:
+    /// // a byte before its return address, which is inside the call.
+    /// assert_eq!(callers, [
+    ///     (Some(vec!["fake+0x20f", "fake+0x30f"]), 2),
+    ///     (Some(vec!["fake+0x40f", "fake+0x20f", "fake+0x30f"]), 1),
+    ///     (None, 1),
+    /// ]);
+    /// # Ok::<_, Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn callers(&self, func: FuncId) -> &[Caller] {
+        self.callers.of(func)
     }
 
     /// Whether recording has finished.
@@ -338,6 +397,8 @@ pub struct Recorder {
     states: StateFiler,
     /// Names given to threads no event has come from yet, for when one does.
     unseen_names: BTreeMap<ThreadId, Symbol>,
+    stacks: HashTrieMapSync<StackRef, StackId>,
+    callers: Callers,
 }
 
 impl Recorder {
@@ -354,6 +415,8 @@ impl Recorder {
             matcher: CallMatcher::default(),
             states: StateFiler::default(),
             unseen_names: BTreeMap::new(),
+            stacks: HashTrieMapSync::new_sync(),
+            callers: Callers::default(),
         }
     }
 
@@ -380,13 +443,33 @@ impl Recorder {
 
     /// Append one event. This is the hot path — no logging, no allocation.
     pub fn push(&mut self, event: Event) {
+        self.push_with_stack(event, None);
+    }
+
+    /// Append one event, which if it is an entry was made from `stack`.
+    ///
+    /// NOTE: the stack goes to the call, not to the event log. A call is what
+    /// a stack is asked of, and the log's rows stay as they are.
+    pub fn push_with_stack(&mut self, event: Event, stack: Option<StackRef>) {
         if self.tail.len() >= CHUNK_ROWS {
             self.seal();
         }
         self.observe_thread(event.thread, event.timestamp);
-        self.matcher.push(&event);
+        self.matcher.push(&event, stack);
         self.states.push(&event);
         self.tail.push(event);
+    }
+
+    /// Every call matched so far, as a snapshot would hold them.
+    pub fn calls(&self) -> CallIndex {
+        self.matcher.index()
+    }
+
+    /// The interned stacks of the capture's calls, and how each function was
+    /// reached. Set as the capture freezes.
+    pub fn set_stacks(&mut self, stacks: HashTrieMapSync<StackRef, StackId>, callers: Callers) {
+        self.stacks = stacks;
+        self.callers = callers;
     }
 
     /// Record that the backend lost `n` events before we could drain them.
@@ -508,6 +591,8 @@ impl Recorder {
             dropped: self.dropped,
             calls: self.matcher.index(),
             states: self.states.index(),
+            stacks: self.stacks.clone(),
+            callers: self.callers.clone(),
         })
     }
 

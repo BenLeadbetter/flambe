@@ -438,6 +438,100 @@ session drop passed. `churning_probes_on_a_hot_target_does_not_crash_it` and
 No new permission: `thread_suspend`, `thread_get_state` and `thread_resume` are
 calls the target makes against its own task, as the M1 sampler's were.
 
+### Stacks at probe entry (issue #6)
+
+The call-stack tab shows how an instrumented call was reached, callers nobody
+instrumented included. So at each entry the probe takes the stack the call was
+made from. This is the design [spike-call-stacks.md](spike-call-stacks.md)
+settled on, built on the tcc CModule. The precompiled probe it recommends is a
+separate step.
+
+**What the probe does.** At entry it walks the frame-pointer chain from the
+caller outwards, at most 64 frames, and stops at the nearest instrumented caller.
+Frida swapped that caller's return address for its trampoline, so the walk never
+reads a trampoline. Each thread keeps:
+
+- a table of the stacks it has sent (1,024 entries, keyed by a hash of the frames
+  and the parent);
+- the instrumented calls it is inside.
+
+A stack is sent the first time a thread reaches it. After that the entry record
+carries only the stack's id, in the upper 31 bits of `kind`.
+
+**Ids are unique for the session, not per thread.** They come from one atomic add.
+A CModule has no compare-and-swap, but it does have an add. So a call in one
+capture can refer to a stack sent during an earlier one, and the reuse of a Mach
+thread port cannot mix two threads' stacks up. Id 0 means "no stack". The probe
+gives it when ids run out, or when the call is 64 instrumented calls deep.
+
+**The stacks ring is a third ring of the same 24-byte records** (`ring::VERSION`
+2). A stack of n frames takes n + 1 records in consecutive slots:
+
+- a head record, which holds the frame count and the parent's id;
+- one record per frame, which names the stack and its index in it.
+
+So the ring's reader, lap handling and drop accounting apply unchanged. The host
+(`backends/frida/stacks.rs`) throws away any stack with a record missing or out of
+place. It never delivers a short stack as a whole one.
+
+**A lost stack is sent again.** The probe's table believes every stack it sent
+arrived. So when the host throws a stack away, or is lapped on that ring, it bumps
+an `epoch` word in the ring's header. A table entry from an older epoch counts as
+a miss, and the stack is sent again. Over RPC the agent bumps the epoch itself.
+
+**Stacks are interned when the capture freezes.** A call's stack may arrive in an
+earlier drain than the call, or a later one. The reader stops at the first
+uncommitted slot, and that slot may be another thread's half-written stack. So the
+session keeps every stack sent, and each call (`Slot::stack`) holds the probe's
+id. At freeze, the session interns each stack's chain of parents, outermost first,
+into the capture's `StackTable`. It names each frame a byte before its return
+address, inside the call. It also counts how each function was reached
+(`Capture::callers`). A stack whose frames, or whose parent's, never arrived is
+"not captured" (`IngestStats::calls_without_stack`). It is never cut short.
+
+**Measured.** Integration target, release build, Apple M3 Pro. `m1-measure` gives
+the per-boundary probe cost with b and c instrumented:
+
+| run | `main` | with stacks |
+| --- | -----: | ----------: |
+| 1   |  61 ns |       66 ns |
+| 2   |  68 ns |       62 ns |
+
+In this shape the walks are short. c's walk stops at b after one frame, and b's
+reaches `main` in about three. So the stack costs less than the run-to-run noise,
+about ±4 ns.
+
+The spike measured deeper walks under tcc at about 5.5 ns a frame, and those
+numbers still stand. The precompiled probe is what makes deep stacks cheap.
+`shared_rings_carry_a_busy_target_without_dropping_anything` still carries every
+event with stacks on.
+
+**Correct on the integration target.** With only c instrumented and `--detour` on
+(c reached through b and through `flambe_detour`), a 600 ms capture shows four
+distinct stacks: two paths on each of two threads. Every call of c has its stack.
+The two paths' counts match b's own count per thread exactly, and no frame is
+unmapped. `tests/acquisition.rs` asserts this, and that a stack stopped at an
+instrumented b reads as b joined to one of b's own stacks.
+
+**Known gaps:**
+
+- **Shared-cache frames are named approximately.** A frame in a library that lives
+  only in the dyld shared cache is named by the agent's fallback. That fallback
+  takes the nearest symbol it can enumerate, and the cache's local symbols are
+  stripped. So the worker thread's outermost frames read `_pthread_cond_wait`,
+  `pthread_cond_broadcast` instead of `_pthread_start`, `thread_start`. This is an
+  existing limit of remote symbolication, not of the walk.
+- **A thread's state is freed when the thread exits.** When the agent unloads, the
+  thread key is deleted first, because its destructor is in the CModule. The state
+  of threads still running is then left behind.
+- **Untested:** real programs' numbers of distinct stacks, so whether 1,024 entries
+  per thread is enough; code without frame pointers, where the walk ends early,
+  safely; and arm64e (issue #30).
+
+No new permission. The walk reads only the thread's own stack, and the new calls
+(`pthread_key_create`, `pthread_getspecific`, `pthread_get_stackaddr_np`) are calls
+the target makes on itself.
+
 ## Design decisions this milestone fixed
 
 **Normalisation happens at the backend boundary.** `ClockOffset` and

@@ -13,6 +13,7 @@
 //! ```text
 //! header  0 magic u32   4 version u32   8 capacity u32   12 record_size u32
 //!        16 head u64 (atomic: slots ever reserved)
+//!        24 epoch u32 (bumped by the reader when it loses records)
 //! record  0 tag u32   4 value u32   8 thread u32   12 seq u32   16 ts u64
 //! ```
 //!
@@ -39,6 +40,15 @@
 //!
 //! A record that is dropped is counted, never hidden. A capture that lost
 //! events has to say so.
+//!
+//! # The epoch
+//!
+//! Most writers forget a record once it is committed. The stack writer does
+//! not: it sends each stack once and from then on refers to it by id (see
+//! `backends/frida/stacks.rs`). A stack lost to a lapped ring would leave every
+//! later reference to it pointing at nothing. So the reader bumps the header's
+//! `epoch` whenever it loses records ([`RingReader::bump_epoch`]), and a writer
+//! that remembers what it sent sends it again once the epoch has moved on.
 
 use std::io;
 use std::sync::Arc;
@@ -47,7 +57,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 use super::SharedRegion;
 
 pub const MAGIC: u32 = u32::from_le_bytes(*b"FLRB");
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 pub const HEADER_SIZE: usize = 64;
 pub const RECORD_SIZE: usize = 24;
 
@@ -56,6 +66,7 @@ const HEADER_VERSION: usize = 4;
 const HEADER_CAPACITY: usize = 8;
 const HEADER_RECORD_SIZE: usize = 12;
 const HEADER_HEAD: usize = 16;
+const HEADER_EPOCH: usize = 24;
 
 const RECORD_TAG: usize = 0;
 const RECORD_VALUE: usize = 4;
@@ -140,6 +151,7 @@ pub fn init(region: &SharedRegion, layout: RingLayout) -> io::Result<()> {
             .add(HEADER_RECORD_SIZE)
             .cast::<u32>()
             .write_volatile(RECORD_SIZE as u32);
+        AtomicU32::from_ptr(header.add(HEADER_EPOCH).cast()).store(0, Ordering::Release);
         AtomicU64::from_ptr(header.add(HEADER_HEAD).cast()).store(0, Ordering::Release);
     }
     Ok(())
@@ -294,6 +306,18 @@ impl RingReader {
         report
     }
 
+    /// Tell the ring's writers that records were lost, so that one which
+    /// remembers what it sent sends it again. See the module docs.
+    pub fn bump_epoch(&self) {
+        self.epoch().fetch_add(1, Ordering::Release);
+    }
+
+    fn epoch(&self) -> &AtomicU32 {
+        // SAFETY: inside the mapping and 4-aligned (see `header`), and writers
+        // only ever read it. The mapping lives as long as `self`.
+        unsafe { AtomicU32::from_ptr(self.header_ptr().add(HEADER_EPOCH).cast()) }
+    }
+
     fn header(&self) -> (u32, u32, u32, u32) {
         let header = self.header_ptr();
         // SAFETY: `check_bounds` put the header inside the mapping, aligned.
@@ -364,6 +388,20 @@ pub(crate) mod writer {
                     .write_volatile(record.timestamp);
                 AtomicU32::from_ptr(slot.add(RECORD_SEQ).cast())
                     .store((n + 1) as u32, Ordering::Release);
+            }
+        }
+
+        /// The epoch as a writer reads it.
+        pub fn epoch(&self) -> u32 {
+            // SAFETY: as in `RingReader::epoch`.
+            unsafe {
+                AtomicU32::from_ptr(
+                    self.region
+                        .as_ptr()
+                        .add(self.layout.offset + HEADER_EPOCH)
+                        .cast(),
+                )
+                .load(Ordering::Acquire)
             }
         }
 
@@ -506,6 +544,15 @@ mod tests {
         let mut out = Vec::new();
         reader.read(&mut out, Uncommitted::Wait);
         assert_eq!(out, vec![record(2)]);
+    }
+
+    #[test]
+    fn a_bumped_epoch_is_seen_by_the_writers() {
+        let (writer, reader) = ring(16);
+        assert_eq!(writer.epoch(), 0);
+        reader.bump_epoch();
+        reader.bump_epoch();
+        assert_eq!(writer.epoch(), 2);
     }
 
     #[test]

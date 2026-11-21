@@ -20,6 +20,7 @@
 
 use std::sync::Arc;
 
+use crate::callers::StackRef;
 use crate::clock::Nanos;
 use crate::cost::ProbeCost;
 use crate::event::RunState;
@@ -123,6 +124,10 @@ pub enum RawEvent<'a> {
         probe: ProbeId,
         thread: ThreadId,
         timestamp: Nanos,
+        /// The stack the call was made from, if the probe took one. Its frames
+        /// come in a [`RawEvent::Stack`], perhaps in an earlier drain or a
+        /// later one: see [`crate::callers`].
+        stack: Option<StackRef>,
     },
     Exit {
         probe: ProbeId,
@@ -150,6 +155,19 @@ pub enum RawEvent<'a> {
     /// The name a thread has given itself, reported when it is first seen and
     /// whenever it changes. Rare: a control event, not per-sample data.
     ThreadName { thread: ThreadId, name: &'a str },
+    /// A stack a probe took at a function's entry, sent once and referred to
+    /// by `id` from then on.
+    ///
+    /// `frames` are return addresses, **leaf first**: the first is in the
+    /// function that made the call. They run out to the thread's entry point,
+    /// or, when `parent` is set, to the instrumented call this one is nested
+    /// in, whose own stack is the rest. Rare: once per distinct stack.
+    Stack {
+        id: StackRef,
+        parent: Option<StackRef>,
+        thread: ThreadId,
+        frames: &'a [u64],
+    },
 }
 
 /// Where drained events go. Implemented by the recorder side; the backend only

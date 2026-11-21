@@ -12,11 +12,13 @@
 //!   the instrumented calls be drawn against each other;
 //! * the thread-state poll reads run state without disturbing the thread;
 //! * the host resolves the target's own symbols from disk;
-//! * the instrumented set can change while the target runs.
+//! * the instrumented set can change while the target runs;
+//! * each instrumented call carries the stack it was made from, uninstrumented
+//!   callers included.
 //!
 //! NOTE: the agent no longer samples stacks (docs/design.md, 2026-11-13), so no
-//! capture here holds an `EventKind::Sample`. The M1 tests of the unwinder were
-//! removed with it; M4's call-stack tab brings a walker back with its own.
+//! capture here holds an `EventKind::Sample`. The stacks it takes are the
+//! probe's, at each instrumented function's entry (docs/spike-call-stacks.md).
 
 mod support;
 
@@ -26,7 +28,7 @@ use std::time::Duration;
 
 use flambe_aquisition::frida::{FridaBackend, Transport};
 use flambe_aquisition::{
-    Capture, EventKind, FunctionSpec, ProbeId, Session, Window, capture::function_stats,
+    Capture, EventKind, FuncId, FunctionSpec, ProbeId, Session, Window, capture::function_stats,
     read_functions,
 };
 
@@ -63,6 +65,48 @@ fn names_of(capture: &Capture, kind: fn(&EventKind) -> bool) -> BTreeSet<String>
             _ => None,
         })
         .collect()
+}
+
+/// The function named `name` in `capture`.
+fn function(capture: &Capture, name: &str) -> FuncId {
+    capture
+        .tables()
+        .functions
+        .iter()
+        .find(|(id, _)| capture.function_name(*id) == name)
+        .unwrap_or_else(|| panic!("no {name} in the capture"))
+        .0
+}
+
+/// How `name` was reached: each stack's callers by name, leaf first, with its
+/// count of calls, or `None` for calls whose stack was not captured.
+fn callers(capture: &Capture, name: &str) -> Vec<(Option<Vec<String>>, u64)> {
+    capture
+        .callers(function(capture, name))
+        .iter()
+        .map(|caller| {
+            let frames = caller.stack.map(|stack| {
+                capture
+                    .stack_frames(stack)
+                    .map(|f| capture.function_name(f).to_string())
+                    .collect()
+            });
+            (frames, caller.calls)
+        })
+        .collect()
+}
+
+/// The calls of `name` made from stacks whose callers begin with `leaf`.
+fn calls_from(callers: &[(Option<Vec<String>>, u64)], leaf: &[&str]) -> u64 {
+    callers
+        .iter()
+        .filter(|(frames, _)| {
+            frames.as_ref().is_some_and(|f| {
+                f.len() >= leaf.len() && f.iter().zip(leaf).all(|(frame, name)| frame == name)
+            })
+        })
+        .map(|(_, calls)| calls)
+        .sum()
 }
 
 fn is_instrumentation(kind: &EventKind) -> bool {
@@ -284,6 +328,139 @@ fn the_host_resolves_the_targets_own_symbols_from_disk() {
     assert_eq!(c.address, address);
 }
 
+/// The call-stack tab's question: how was this function reached? Only c is
+/// instrumented, and it is reached two ways, so its stacks must name the
+/// callers nobody instrumented.
+#[test]
+fn each_call_carries_the_stack_it_was_made_from() {
+    let _guard = serialised();
+    let target = skip_if_unbuildable!(Target::launch_with(&["--detour"]));
+    let mut session = Session::attach(target.pid).expect("attach");
+    session
+        .instrument(&FunctionSpec::Name("flambe_probe_c".into()))
+        .expect("instrument c");
+
+    // NOTE: twice, because a probe sends a stack once per thread and refers to
+    // it by id from then on, so the second capture's calls name stacks that
+    // were sent during the first.
+    for n in 0..2 {
+        let capture = record(&mut session, Duration::from_millis(600));
+        let capture = capture.as_ref();
+        let c = callers(capture, "flambe_probe_c");
+
+        assert!(
+            c.iter().all(|(frames, _)| frames.is_some()),
+            "capture {n}: every call's stack is captured: {c:#?}"
+        );
+        assert_eq!(session.stats().calls_without_stack, 0, "capture {n}");
+        let through_b = calls_from(&c, &["flambe_probe_b", "flambe_probe_a"]);
+        let through_detour = calls_from(&c, &["flambe_detour"]);
+        assert!(through_b > 10, "capture {n}: through b: {c:#?}");
+        assert!(
+            through_detour > 10,
+            "capture {n}: through the detour: {c:#?}"
+        );
+        // NOTE: the loops take each way once, so the two are about even.
+        assert!(
+            through_b.abs_diff(through_detour) * 4 < through_b + through_detour,
+            "capture {n}: {through_b} through b, {through_detour} through the detour"
+        );
+        let total: u64 = c.iter().map(|(_, calls)| calls).sum();
+        assert_eq!(
+            total,
+            through_b + through_detour,
+            "capture {n}: no other way to c: {c:#?}"
+        );
+
+        let named: BTreeSet<&str> = c
+            .iter()
+            .flat_map(|(frames, _)| frames.iter().flatten())
+            .map(String::as_str)
+            .collect();
+        for placeholder in ["<unmapped>", "<probe trampoline>", "<unknown>"] {
+            assert!(
+                !named.contains(placeholder),
+                "capture {n}: {placeholder} in {named:?}"
+            );
+        }
+        assert_eq!(session.stats().unmapped_frames, 0, "capture {n}");
+
+        // Every whole call of c names its stack.
+        let index = capture.calls();
+        for (thread, calls) in index.threads() {
+            for slot in calls.rows().flat_map(|row| row.iter()) {
+                if slot.open.left {
+                    continue;
+                }
+                let stack = slot
+                    .stack
+                    .expect("a call entered in the capture has a stack");
+                assert!(
+                    capture.stack(stack).is_some(),
+                    "capture {n}: thread {thread}: {stack:?} was not interned"
+                );
+            }
+        }
+
+        // A frame is a function the symbol browser lists, at the address it
+        // instruments: the tab instruments a caller by it.
+        let main = session.main_module().expect("a main module");
+        let listed = read_functions(&main).expect("the executable is on disk");
+        let detour = function(capture, "flambe_detour");
+        let address = capture.function(detour).and_then(|f| f.address);
+        let entry = listed
+            .entries()
+            .iter()
+            .find(|f| &*f.name == "flambe_detour")
+            .expect("the browser lists the detour");
+        assert_eq!(address, Some(entry.address), "capture {n}");
+    }
+}
+
+/// With b instrumented as well as c, the probe stops c's walk at b: past b,
+/// Frida swapped the return address for its trampoline. c's stack is then b
+/// joined to b's own, and must read as if the walk had gone straight through.
+#[test]
+fn a_stack_stopped_at_an_instrumented_caller_is_joined_to_its_stack() {
+    let _guard = serialised();
+    let target = skip_if_unbuildable!(Target::launch_with(&["--detour"]));
+    let mut session = Session::attach(target.pid).expect("attach");
+    for name in ["flambe_probe_b", "flambe_probe_c"] {
+        session
+            .instrument(&FunctionSpec::Name(name.into()))
+            .unwrap_or_else(|e| panic!("instrumenting {name}: {e}"));
+    }
+    let capture = record(&mut session, Duration::from_millis(600));
+
+    let b = callers(&capture, "flambe_probe_b");
+    let c = callers(&capture, "flambe_probe_c");
+    for (frames, _) in b.iter().chain(&c) {
+        let frames = frames.as_ref().expect("every stack is captured");
+        assert!(
+            !frames.iter().any(|f| f.starts_with('<')),
+            "no placeholder frame: {frames:?}"
+        );
+    }
+    assert!(calls_from(&c, &["flambe_detour"]) > 10, "{c:#?}");
+
+    // c through b is b, then exactly one of b's own stacks.
+    let b_stacks: Vec<&Vec<String>> = b.iter().filter_map(|(f, _)| f.as_ref()).collect();
+    let mut joined = 0;
+    for (frames, calls) in &c {
+        let frames = frames.as_ref().expect("captured");
+        if frames.first().map(String::as_str) != Some("flambe_probe_b") {
+            continue;
+        }
+        assert!(
+            b_stacks.iter().any(|s| s[..] == frames[1..]),
+            "c's stack {frames:?} is b and one of b's stacks: {b_stacks:#?}"
+        );
+        joined += calls;
+    }
+    assert!(joined > 10, "c was reached through b: {c:#?}");
+    assert_eq!(session.stats().calls_without_stack, 0);
+}
+
 #[test]
 fn a_spinning_thread_polls_as_running() {
     let _guard = serialised();
@@ -478,6 +655,12 @@ fn without_shared_memory_events_still_arrive_over_rpc() {
         3,
         "all three functions arrive over RPC"
     );
+    let c = callers(&capture, "flambe_probe_c");
+    assert!(
+        calls_from(&c, &["flambe_probe_b", "flambe_probe_a"]) > 10,
+        "stacks arrive over RPC too: {c:#?}"
+    );
+    assert!(c.iter().all(|(frames, _)| frames.is_some()), "{c:#?}");
 }
 
 /// A thread's own name (`pthread_setname_np`) reaches the capture, by either

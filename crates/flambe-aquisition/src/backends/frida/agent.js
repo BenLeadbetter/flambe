@@ -4,7 +4,8 @@
 // event stream and puts them on one clock:
 //
 //   * instrumentation -- Interceptor probes whose body is compiled C, writing
-//     entry/return records into a ring buffer;
+//     entry/return records into a ring buffer, and at each entry the stack the
+//     call was made from into a third (see take_stack());
 //   * thread states   -- a native thread inside the target that polls each of
 //     the target's threads for its run state into a second ring buffer. It
 //     never suspends a thread and never walks a stack: the views draw
@@ -35,13 +36,15 @@
 
 const CLOCK_UPTIME_RAW = 8;
 
-// The two rings -- instrumentation events and thread states -- are laid out by
-// the host (`shared/ring.rs` is the contract) in memory it shares with us, and
-// read by the host where they lie: no event crosses the RPC boundary. `setup`
-// is told where they are. Each is a 64-byte header, then fixed 24-byte records:
+// The three rings -- instrumentation events, thread states and stacks -- are
+// laid out by the host (`shared/ring.rs` is the contract) in memory it shares
+// with us, and read by the host where they lie: no event crosses the RPC
+// boundary. `setup` is told where they are. Each is a 64-byte header, then
+// fixed 24-byte records:
 //
 //   header  0 magic u32   4 version u32   8 capacity u32   12 record_size u32
 //          16 head u64 (atomic: slots ever reserved)
+//          24 epoch u32 (bumped by the reader when it loses records)
 //   record  0 tag u32   4 value u32   8 thread u32   12 seq u32   16 ts u64
 //
 // A writer reserves slot n by bumping `head`, fills the record in, and only
@@ -49,9 +52,10 @@ const CLOCK_UPTIME_RAW = 8;
 // record is whole. Fixed-size slots, so a wrap is an integer comparison and is
 // reported as dropped rather than hidden.
 const RING_MAGIC = 0x42524c46;  // "FLRB", little-endian
-const RING_VERSION = 1;
+const RING_VERSION = 2;
 const HEADER_SIZE = 64;
 const HEAD_OFFSET = 16;
+const EPOCH_OFFSET = 24;
 const REC_SIZE = 24;
 const SEQ_OFFSET = 12;
 
@@ -86,6 +90,12 @@ let phead = null;
 let pcap = 0;
 let preadCursor = 0;
 
+let srecords = null;
+let shead = null;
+let sepoch = null;
+let scap = 0;
+let sreadCursor = 0;
+
 let denyList = null;
 let denyCount = null;
 let pollerStop = null;
@@ -103,7 +113,7 @@ let unreportedNames = {};
 let t0 = null;
 let natives = {};
 
-function cSource(icapacity, pcapacity) {
+function cSource(icapacity, pcapacity, scapacity, maxFrames) {
   return `
 #include <gum/guminterceptor.h>
 
@@ -111,6 +121,8 @@ function cSource(icapacity, pcapacity) {
 #define IMASK (ICAPACITY - 1)
 #define PCAPACITY ${pcapacity}
 #define PMASK (PCAPACITY - 1)
+#define SCAPACITY ${scapacity}
+#define SMASK (SCAPACITY - 1)
 #define MAX_DENY ${MAX_DENY}
 #define CLOCK_UPTIME_RAW ${CLOCK_UPTIME_RAW}
 
@@ -131,8 +143,16 @@ function cSource(icapacity, pcapacity) {
 #define QUIESCE_ATTEMPTS 1000
 #define QUIESCE_STEP_US 20
 
+/* See take_stack(). */
+#define MAX_FRAMES ${maxFrames}
+#define MAX_OPEN 64
+#define SEEN_BITS 10
+#define SEEN (1 << SEEN_BITS)
+#define SEEN_SHIFT (64 - SEEN_BITS)
+#define MAX_STACK_ID 0x7fffffff
+
 typedef struct {
-  guint32 kind;      /* 0 = enter, 1 = leave */
+  guint32 kind;      /* bit 0: 0 = enter, 1 = leave; an entry's others: its stack id */
   guint32 index;     /* which instrumented function */
   guint32 thread;    /* Mach thread port */
   volatile gint seq; /* slot + 1 once the record is whole; see commit() */
@@ -146,6 +166,39 @@ typedef struct {
   volatile gint seq;
   guint64 ts;
 } PRec;
+
+/* One record of a stack: see push_stack(). */
+typedef struct {
+  guint32 tag;       /* (stack id << 1) | 0 for the head, | 1 for a frame */
+  guint32 value;     /* the head's frame count, a frame's index */
+  guint32 thread;
+  volatile gint seq;
+  guint64 ts;        /* the head's parent stack id, a frame's return address */
+} SRec;
+
+/* A stack this thread has sent, and under which of the ring's epochs. */
+typedef struct {
+  guint64 hash;
+  guint32 id;
+  guint32 epoch;
+} Seen;
+
+/* An instrumented call this thread has entered and not yet left. */
+typedef struct {
+  gsize entry_sp;
+  gsize entry_fp;
+  guint32 id;
+  guint32 pad;
+} Open;
+
+/* One thread's state: see tls_get(). */
+typedef struct {
+  gsize stack_top;
+  guint32 depth;
+  guint32 pad;
+  Open open[MAX_OPEN];
+  Seen seen[SEEN];
+} Tls;
 
 typedef struct {
   gint32 user_time[2];
@@ -162,6 +215,11 @@ extern IRec irecords[];
 extern volatile gssize ihead;
 extern PRec precords[];
 extern volatile gssize phead;
+extern SRec srecords[];
+extern volatile gssize shead;
+extern volatile guint32 stacks_epoch;
+extern volatile gint next_stack_id;
+extern gulong tls_key;
 extern guint32 deny_list[];
 extern gint deny_count;
 extern gint poller_stop;
@@ -183,6 +241,12 @@ extern int thread_suspend (guint thread);
 extern int thread_resume (guint thread);
 extern int thread_get_state (guint thread, int flavor, void * state,
                              guint * count);
+extern int pthread_key_create (gulong * key, void (* destructor) (gpointer));
+extern int pthread_key_delete (gulong key);
+extern gpointer pthread_getspecific (gulong key);
+extern int pthread_setspecific (gulong key, gpointer value);
+extern gpointer pthread_self (void);
+extern gpointer pthread_get_stackaddr_np (gpointer thread);
 
 void flambe_resume (guint * held, gint n);
 
@@ -225,9 +289,15 @@ flag_set (volatile gint * p, gint value)
  * name, which would expand to compiler builtins that tcc does not have.
  */
 static gssize
+reserve_n (volatile gssize * head, gssize n)
+{
+  return (gssize) (g_atomic_pointer_add) (head, n);
+}
+
+static gssize
 reserve (volatile gssize * head)
 {
-  return (gssize) (g_atomic_pointer_add) (head, 1);
+  return reserve_n (head, 1);
 }
 
 /*
@@ -261,8 +331,285 @@ push_event (guint32 kind, GumInvocationContext * ic)
   commit (&r->seq, slot);
 }
 
-void onEnter (GumInvocationContext * ic) { push_event (0, ic); }
-void onLeave (GumInvocationContext * ic) { push_event (1, ic); }
+/* ------------------------------------------------------------------ stacks */
+
+/*
+ * At each entry the probe takes the stack the call was made from, so the host
+ * can show how a call was reached, uninstrumented callers and all
+ * (docs/spike-call-stacks.md). It walks the frame-pointer chain only up to the
+ * nearest instrumented caller, and names the stack with an id. It sends a
+ * stack's frames the first time this thread reaches it, and from then on only
+ * its id, in the entry record's kind. A stack stopped at an instrumented caller
+ * names that call's stack as its parent, and the host joins them up.
+ */
+
+static void
+tls_free (gpointer data)
+{
+  g_free (data);
+}
+
+/*
+ * This thread's state: where its stack ends, the stacks it has sent, and the
+ * instrumented calls it is inside. NULL if it cannot be had.
+ *
+ * NOTE: g_malloc0 is Frida's own heap, not the target's malloc, so a probe on
+ * malloc cannot re-enter here. The key's destructor frees it as the thread
+ * exits; see flambe_stacks_init().
+ */
+static Tls *
+tls_get (void)
+{
+  Tls * t = pthread_getspecific (tls_key);
+
+  if (t == NULL)
+  {
+    t = g_malloc0 (sizeof (Tls));
+    if (t == NULL)
+      return NULL;
+    t->stack_top = (gsize) pthread_get_stackaddr_np (pthread_self ());
+    if (pthread_setspecific (tls_key, t) != 0)
+    {
+      g_free (t);
+      return NULL;
+    }
+  }
+  return t;
+}
+
+/*
+ * NOTE: a macro, not a function: tcc does not inline, and a call per frame was
+ * a third of the walk in the spike.
+ */
+#define MIX(h, v) do { (h) ^= (v); (h) *= 0x9E3779B97F4A7C15ULL; (h) ^= (h) >> 29; } while (0)
+
+/*
+ * Walk the frame-pointer chain from the probed function's caller outwards,
+ * into frames, and hash what it finds into *hash. Returns how many frames.
+ *
+ * At entry the probed function has not run its prologue, so the saved
+ * registers are its caller's: lr is the return address into the caller, and
+ * fp is the caller's frame record, a {caller's fp, return address} pair. Each
+ * further frame is two loads. A record is only read if it lies on this
+ * thread's stack, above the one before it, so a broken chain ends the walk
+ * rather than faulting.
+ *
+ * With stop_fp, the walk ends at the frame record whose saved fp is stop_fp.
+ * That record belongs to the enclosing instrumented call, and Frida replaced
+ * its return address with its own on-leave trampoline, so the return address
+ * in it is no caller at all.
+ */
+static guint
+walk (GumCpuContext * cpu, gsize top, gsize stop_fp, gsize * frames, guint64 * hash)
+{
+  guint64 h = *hash;
+  gsize floor = cpu->sp;
+  gsize f = cpu->fp;
+  guint n = 1;
+
+  frames[0] = cpu->lr & PC_MASK;
+  MIX (h, frames[0]);
+
+  while ((f & 7) == 0 && f >= floor && f + 16 <= top && n != MAX_FRAMES)
+  {
+    gsize * record = (gsize *) f;
+    gsize next = record[0];
+
+    if (stop_fp != 0 && next == stop_fp)
+      break;
+    /* The outermost record, the thread's entry point, returns to nothing. */
+    if (record[1] == 0)
+      break;
+    frames[n] = record[1] & PC_MASK;
+    MIX (h, frames[n]);
+    n++;
+    floor = f + 16;
+    f = next;
+  }
+
+  *hash = h;
+  return n;
+}
+
+/*
+ * A new stack id, unique across every thread, or 0 once they have run out.
+ *
+ * NOTE: a CModule has an atomic add but no compare-and-swap, which is why the
+ * table of sent stacks is per thread, and why ids come from an add.
+ */
+static guint32
+new_stack_id (void)
+{
+  gint id = g_atomic_int_add (&next_stack_id, 1) + 1;
+
+  if (id <= 0 || (guint32) id > MAX_STACK_ID)
+    return 0;
+  return (guint32) id;
+}
+
+/*
+ * Send a stack: a head record, then a record per frame, in slots reserved
+ * together so no other thread's records come between. Each frame record
+ * names its stack and its place in it, so the host can tell a stack it has
+ * whole from one it lost a record of (backends/frida/stacks.rs).
+ */
+static void
+push_stack (guint32 thread, guint32 id, guint32 parent, const gsize * frames, guint n)
+{
+  gssize first = reserve_n (&shead, (gssize) n + 1);
+  SRec * r = &srecords[first & SMASK];
+  guint i;
+
+  r->tag = id << 1;
+  r->value = n;
+  r->thread = thread;
+  r->ts = parent;
+  commit (&r->seq, first);
+  for (i = 0; i != n; i++)
+  {
+    gssize slot = first + 1 + i;
+
+    r = &srecords[slot & SMASK];
+    r->tag = (id << 1) | 1;
+    r->value = i;
+    r->thread = thread;
+    r->ts = frames[i];
+    commit (&r->seq, slot);
+  }
+}
+
+/*
+ * Forget the calls this thread has returned from: they entered at or below
+ * where the stack pointer is now. Lazily, by stack pointer, so a call whose
+ * probe came off before it returned is forgotten all the same.
+ */
+static guint32
+unwind_open (Tls * t, gsize sp)
+{
+  guint32 d = t->depth;
+
+  while (d != 0 && t->open[d - 1].entry_sp <= sp)
+    d--;
+  return d;
+}
+
+/*
+ * The id of the stack this call was made from, sending it first if this
+ * thread has not, or has not since the host lost some (the ring's epoch moved
+ * on). 0 for none: then the host says the stack was not captured, and never
+ * shows a wrong one.
+ */
+static guint32
+take_stack (GumInvocationContext * ic, Tls * t)
+{
+  GumCpuContext * cpu = ic->cpu_context;
+  guint32 d = unwind_open (t, cpu->sp);
+  guint32 epoch = stacks_epoch;
+  guint32 parent = 0;
+  gsize stop_fp = 0;
+  gsize frames[MAX_FRAMES];
+  guint64 hash = 0;
+  guint32 id = 0;
+  guint n;
+  Seen * seen;
+  Open * o;
+
+  /*
+   * Too deep in instrumented calls to remember the one to stop at, so a walk
+   * would run into a trampoline: no stack.
+   */
+  if (d == MAX_OPEN)
+  {
+    t->depth = d;
+    return 0;
+  }
+  if (d != 0)
+  {
+    parent = t->open[d - 1].id;
+    stop_fp = t->open[d - 1].entry_fp;
+  }
+
+  /* Inside a call with no stack, the rest of this one is not known either. */
+  if (d == 0 || parent != 0)
+  {
+    /* The parent is part of what the stack is, so it is part of the hash. */
+    MIX (hash, parent);
+    n = walk (cpu, t->stack_top, stop_fp, frames, &hash);
+    /* 0 marks an empty entry in the table. */
+    if (hash == 0)
+      hash = 1;
+
+    seen = &t->seen[(hash * 0x9E3779B97F4A7C15ULL) >> SEEN_SHIFT];
+    if (seen->hash == hash && seen->epoch == epoch)
+    {
+      id = seen->id;
+    }
+    else
+    {
+      id = new_stack_id ();
+      if (id != 0)
+      {
+        seen->hash = hash;
+        seen->id = id;
+        seen->epoch = epoch;
+        push_stack (gum_invocation_context_get_thread_id (ic), id, parent, frames, n);
+      }
+    }
+  }
+
+  o = &t->open[d];
+  o->entry_sp = cpu->sp;
+  o->entry_fp = cpu->fp;
+  o->id = id;
+  t->depth = d + 1;
+  return id;
+}
+
+void
+onEnter (GumInvocationContext * ic)
+{
+  Tls * t = tls_get ();
+  guint32 id = t == NULL ? 0 : take_stack (ic, t);
+
+  push_event (id << 1, ic);
+}
+
+void
+onLeave (GumInvocationContext * ic)
+{
+  /*
+   * NOTE: the function has returned, so sp is back where it was at entry and
+   * the call's own entry unwinds with the rest.
+   */
+  Tls * t = pthread_getspecific (tls_key);
+
+  if (t != NULL)
+    t->depth = unwind_open (t, ic->cpu_context->sp);
+  push_event (1, ic);
+}
+
+/*
+ * The thread key behind tls_get(), whose destructor frees a thread's state as
+ * it exits. Returns pthread_key_create's result.
+ */
+gint
+flambe_stacks_init (void)
+{
+  return pthread_key_create (&tls_key, tls_free);
+}
+
+/*
+ * Delete the key before the CModule goes: its destructor is in the CModule,
+ * and a thread exiting afterwards would call into freed code.
+ *
+ * NOTE: the state of threads still running is left behind, as it must be: it
+ * cannot be freed from here while they might be reading it.
+ */
+void
+flambe_stacks_fini (void)
+{
+  pthread_key_delete (tls_key);
+}
 
 /* ------------------------------------------------------------------ poller */
 
@@ -556,6 +903,8 @@ const NATIVE_SYMBOLS = [
   'clock_gettime_nsec_np', 'mach_task_self', 'mach_thread_self', 'task_threads',
   'thread_info', 'mach_port_deallocate', 'vm_deallocate', 'pthread_create',
   'usleep', 'thread_suspend', 'thread_resume', 'thread_get_state',
+  'pthread_key_create', 'pthread_key_delete', 'pthread_getspecific',
+  'pthread_setspecific', 'pthread_self', 'pthread_get_stackaddr_np',
 ];
 
 // Per-module symbol tables, read in-process and cached: enumerating a module's
@@ -770,6 +1119,23 @@ function drainStates(limit) {
   return { flat: flat, dropped: r.dropped, pending: r.pending };
 }
 
+function drainStacks(limit) {
+  // Flat quads of the records as they lie: [tag, value, thread, ts]. A stack
+  // record's ts is an id or an address, below 2^47, so a double holds it.
+  const flat = [];
+  const r = drainRing(srecords, shead, scap, sreadCursor, limit, function (rec) {
+    flat.push(rec.readU32(),
+              rec.add(4).readU32(),
+              rec.add(8).readU32(),
+              rec.add(16).readU64().toNumber());
+  });
+  sreadCursor = r.cursor;
+  // NOTE: what the host's reader does with shared rings: the probes send
+  // again what they sent before a loss. See take_stack().
+  if (r.dropped > 0) sepoch.writeU32(sepoch.readU32() + 1);
+  return { flat: flat, dropped: r.dropped, pending: r.pending };
+}
+
 /*
  * Map the region the host created, by name. The one part of the agent that is
  * per platform.
@@ -820,6 +1186,7 @@ function writeHeader(header, capacity) {
   header.add(8).writeU32(capacity);
   header.add(12).writeU32(REC_SIZE);
   header.add(HEAD_OFFSET).writeU64(0);
+  header.add(EPOCH_OFFSET).writeU32(0);
 }
 
 function checkHeader(header, capacity) {
@@ -834,6 +1201,7 @@ function checkHeader(header, capacity) {
 function setup(layout) {
   const iring = layout.rings[0];
   const pring = layout.rings[1];
+  const sring = layout.rings[2];
   let base = null;
   let fallback = null;
   if (layout.name !== null) {
@@ -841,6 +1209,7 @@ function setup(layout) {
       base = openRegion(layout.name, layout.size);
       checkHeader(base.add(iring.offset), iring.capacity);
       checkHeader(base.add(pring.offset), pring.capacity);
+      checkHeader(base.add(sring.offset), sring.capacity);
       transport = 'shm';
     } catch (e) {
       // NOTE: a mapping that failed its header check is left mapped; it is
@@ -858,6 +1227,7 @@ function setup(layout) {
     base = mapPages(layout.size, MAP_PRIVATE_ANON, -1);
     writeHeader(base.add(iring.offset), iring.capacity);
     writeHeader(base.add(pring.offset), pring.capacity);
+    writeHeader(base.add(sring.offset), sring.capacity);
     transport = 'rpc';
   }
   // NOTE: a shared region is never unmapped. Unmapping it under a probe
@@ -869,6 +1239,10 @@ function setup(layout) {
   phead = base.add(pring.offset + HEAD_OFFSET);
   precords = base.add(pring.offset + HEADER_SIZE);
   pcap = pring.capacity;
+  shead = base.add(sring.offset + HEAD_OFFSET);
+  sepoch = base.add(sring.offset + EPOCH_OFFSET);
+  srecords = base.add(sring.offset + HEADER_SIZE);
+  scap = sring.capacity;
 
   denyList = Memory.alloc(MAX_DENY * 4);
   denyCount = Memory.alloc(4);
@@ -883,6 +1257,9 @@ function setup(layout) {
   letGo = Memory.alloc(MAX_HELD * 4);
   intervalUs = Memory.alloc(4);
   intervalUs.writeS32(1000);
+  const nextStackId = Memory.alloc(4);
+  nextStackId.writeS32(0);
+  const tlsKey = Memory.alloc(8);
 
   // tcc resolves gum's symbols on its own but not libSystem's, so every
   // native entry point the probe and the poller use is handed to it here.
@@ -893,6 +1270,8 @@ function setup(layout) {
     poller_stop: pollerStop, poller_running: pollerRunning,
     poller_thread: pollerThread, let_go: letGo,
     interval_us: intervalUs,
+    srecords: srecords, shead: shead, stacks_epoch: sepoch,
+    next_stack_id: nextStackId, tls_key: tlsKey,
   };
   const missing = [];
   for (const name of NATIVE_SYMBOLS) {
@@ -915,7 +1294,12 @@ function setup(layout) {
     clock: new NativeFunction(symbols.clock_gettime_nsec_np, 'uint64', ['int']),
   };
 
-  cm = new CModule(cSource(icap, pcap), symbols);
+  cm = new CModule(cSource(icap, pcap, scap, layout.maxFrames), symbols);
+  // NOTE: before any probe is attached, as every probe reads the key.
+  if (new NativeFunction(cm.flambe_stacks_init, 'int', [])() !== 0) {
+    throw new Error('pthread_key_create failed');
+  }
+  natives.stacksFini = new NativeFunction(cm.flambe_stacks_fini, 'void', []);
   natives.quiesce = new NativeFunction(cm.flambe_quiesce, 'int',
     ['pointer', 'int', 'pointer', 'int', 'pointer', 'int']);
   natives.resume = new NativeFunction(cm.flambe_resume, 'void', ['pointer', 'int']);
@@ -942,7 +1326,7 @@ function setup(layout) {
 rpc.exports = {
   /*
    * `layout` is where the host put the rings: {name, size, rings: [{offset,
-   * capacity}, {offset, capacity}]}, instrumentation then thread states. With
+   * capacity} x 3], maxFrames}, instrumentation, thread states, then stacks. With
    * a name, the rings are in shared memory the host already initialised; with
    * none, or if the region cannot be opened, they are laid out the same way in
    * memory of our own and `drain` carries them across.
@@ -1099,16 +1483,20 @@ rpc.exports = {
   dispose: function () {
     if (cm === null) return;
     stopPoller();
-    if (probes.size === 0) return;
-    try {
-      whileQuiesced(Array.from(probes.keys()), function () {
-        for (const probe of probes.values()) probe.listener.detach();
-        Interceptor.flush();
-      });
-      probes.clear();
-    } catch (e) {
-      // NOTE: nothing to report to; the unload detaches what is left.
+    if (probes.size !== 0) {
+      try {
+        whileQuiesced(Array.from(probes.keys()), function () {
+          for (const probe of probes.values()) probe.listener.detach();
+          Interceptor.flush();
+        });
+        probes.clear();
+      } catch (e) {
+        // NOTE: nothing to report to; the unload detaches what is left.
+      }
     }
+    // NOTE: last, once no probe reads the key, and whether or not the probes
+    // came off: the key's destructor goes with the CModule either way.
+    natives.stacksFini();
   },
 
   /*
@@ -1131,6 +1519,7 @@ rpc.exports = {
     refreshDenyList();
     const events = drainInstrumentation(cap);
     const states = drainStates(cap);
+    const stacks = drainStacks(cap);
     return {
       names: probeNames,
       quads: events.quads,
@@ -1139,6 +1528,7 @@ rpc.exports = {
       states: states.flat,
       statesDropped: states.dropped,
       statesPending: states.pending,
+      stacks: stacks.flat,
       threadNames: threadNames(),
     };
   },
@@ -1148,6 +1538,7 @@ rpc.exports = {
       transport: transport,
       instrumentationWritten: ihead === null ? 0 : ihead.readU64().toNumber(),
       statesWritten: phead === null ? 0 : phead.readU64().toNumber(),
+      stackRecordsWritten: shead === null ? 0 : shead.readU64().toNumber(),
       polling: pollerRunning !== null && pollerRunning.readS32() !== 0,
       probes: probeNames.length,
       denied: denyCount === null ? 0 : denyCount.readS32(),

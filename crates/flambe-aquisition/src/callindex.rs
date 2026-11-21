@@ -39,6 +39,7 @@ use std::sync::Arc;
 
 use rpds::{RedBlackTreeMapSync, VectorSync};
 
+use crate::callers::StackRef;
 use crate::calls::Open;
 use crate::clock::Nanos;
 use crate::event::{Event, EventKind};
@@ -53,6 +54,10 @@ use crate::thread::ThreadId;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Slot {
     pub func: FuncId,
+    /// The stack the call was made from, as the probe named it at entry. `None`
+    /// when the entry was not seen, or came with no stack. See
+    /// [`Capture::stack`](crate::Capture::stack).
+    pub stack: Option<StackRef>,
     pub start: Nanos,
     pub end: Nanos,
     pub open: Open,
@@ -229,10 +234,10 @@ impl ThreadCalls {
 /// assert_eq!(rows, [
 ///     // A was filed after B, a level below it, and B did not move.
 ///     vec![
-///         Slot { func: a, start: 0, end: 300, open: left },
-///         Slot { func: c, start: 400, end: u64::MAX, open: right },
+///         Slot { func: a, stack: None, start: 0, end: 300, open: left },
+///         Slot { func: c, stack: None, start: 400, end: u64::MAX, open: right },
 ///     ],
-///     vec![Slot { func: b, start: 100, end: 200, open: Open::default() }],
+///     vec![Slot { func: b, stack: None, start: 100, end: 200, open: Open::default() }],
 /// ]);
 /// ```
 #[derive(Debug, Clone, Default)]
@@ -245,6 +250,11 @@ impl CallIndex {
         self.threads.get(&thread)
     }
 
+    /// Every thread that made a call, in id order.
+    pub fn threads(&self) -> impl Iterator<Item = (ThreadId, &ThreadCalls)> {
+        self.threads.iter().map(|(&id, calls)| (id, calls))
+    }
+
     /// Whether any thread has a call, whole or half-seen.
     pub fn is_empty(&self) -> bool {
         self.threads.values().all(|t| t.rows.is_empty())
@@ -255,6 +265,7 @@ impl CallIndex {
 #[derive(Debug, Clone, Copy)]
 struct Frame {
     func: FuncId,
+    stack: Option<StackRef>,
     start: Nanos,
     level: i32,
 }
@@ -286,13 +297,14 @@ impl ThreadMatch {
         &mut self.rows[index]
     }
 
-    fn enter(&mut self, func: FuncId, at: Nanos) {
+    fn enter(&mut self, func: FuncId, stack: Option<StackRef>, at: Nanos) {
         let level = self.stack.last().map_or(self.base, |f| f.level + 1);
         // NOTE: the row is made at entry so a call still open at a snapshot
         // has one to be drawn in.
         self.row(level);
         self.stack.push(Frame {
             func,
+            stack,
             start: at,
             level,
         });
@@ -323,6 +335,7 @@ impl ThreadMatch {
             let abandoned = index > position || !returning;
             self.row(frame.level).push(Slot {
                 func: frame.func,
+                stack: frame.stack,
                 start: frame.start,
                 end: at,
                 open: Open {
@@ -335,6 +348,7 @@ impl ThreadMatch {
         if let Some(level) = seed {
             self.row(level).push(Slot {
                 func,
+                stack: None,
                 start: 0,
                 end: at,
                 open: Open {
@@ -353,6 +367,7 @@ impl ThreadMatch {
             let frame = self.stack.get(usize::try_from(level - bottom).ok()?)?;
             Some(Slot {
                 func: frame.func,
+                stack: frame.stack,
                 start: frame.start,
                 end: Nanos::MAX,
                 open: Open {
@@ -381,8 +396,9 @@ pub(crate) struct CallMatcher {
 }
 
 impl CallMatcher {
-    /// Match one event. Anything but an entry or a return is ignored.
-    pub(crate) fn push(&mut self, event: &Event) {
+    /// Match one event, an entry made from `stack` if it is one. Anything but
+    /// an entry or a return is ignored.
+    pub(crate) fn push(&mut self, event: &Event, stack: Option<StackRef>) {
         let (func, enter) = match event.kind {
             EventKind::FunctionEnter(func) => (func, true),
             EventKind::FunctionExit(func) => (func, false),
@@ -397,7 +413,7 @@ impl CallMatcher {
         };
         thread.last = at;
         if enter {
-            thread.enter(func, at);
+            thread.enter(func, stack, at);
         } else {
             thread.exit(func, at);
         }

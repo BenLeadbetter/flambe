@@ -21,7 +21,8 @@ use crate::backend::{
     InstrumentedFunction, ProbeId, RawEvent, Result, SchedulingFidelity,
 };
 use crate::{
-    Module, ModuleMap, ProbeCost, ResolvedFrame, RunState, Session, ThreadId, ThreadIdSpace,
+    Module, ModuleMap, ProbeCost, ResolvedFrame, RunState, Session, StackRef, ThreadId,
+    ThreadIdSpace,
 };
 
 /// Base of the fake target's only module.
@@ -36,6 +37,21 @@ pub const PID: u32 = 4242;
 pub enum Scripted {
     Enter(u32, u32, u64),
     Exit(u32, u32, u64),
+    /// An entry made from the stack the probe calls `stack`.
+    EnterFrom {
+        probe: u32,
+        thread: u32,
+        timestamp: u64,
+        stack: u32,
+    },
+    /// A stack, as a probe sends it: return addresses leaf first, out to the
+    /// stack `parent` if it is not 0. See [`RawEvent::Stack`].
+    Stack {
+        id: u32,
+        parent: u32,
+        thread: u32,
+        frames: Vec<u64>,
+    },
     Sample {
         thread: u32,
         timestamp: u64,
@@ -188,7 +204,35 @@ impl Backend for FakeBackend {
                     probe: ProbeId(*probe),
                     thread: ThreadId(*thread),
                     timestamp: *timestamp,
+                    stack: None,
                 }),
+                Scripted::EnterFrom {
+                    probe,
+                    thread,
+                    timestamp,
+                    stack,
+                } => sink.accept(RawEvent::Enter {
+                    probe: ProbeId(*probe),
+                    thread: ThreadId(*thread),
+                    timestamp: *timestamp,
+                    stack: StackRef::new(*stack),
+                }),
+                Scripted::Stack {
+                    id,
+                    parent,
+                    thread,
+                    frames,
+                } => {
+                    let Some(id) = StackRef::new(*id) else {
+                        continue;
+                    };
+                    sink.accept(RawEvent::Stack {
+                        id,
+                        parent: StackRef::new(*parent),
+                        thread: ThreadId(*thread),
+                        frames,
+                    });
+                }
                 Scripted::Exit(probe, thread, timestamp) => sink.accept(RawEvent::Exit {
                     probe: ProbeId(*probe),
                     thread: ThreadId(*thread),

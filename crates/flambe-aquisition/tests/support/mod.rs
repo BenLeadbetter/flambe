@@ -32,7 +32,8 @@ impl Target {
     }
 
     /// As [`Target::launch`], passing `args` to the target: `--fast`, or
-    /// `--work N` for N iterations of work per leaf call.
+    /// `--work N` for N iterations of work per leaf call, and `--detour` for a
+    /// second caller of `flambe_probe_c`.
     pub fn launch_with(args: &[&str]) -> Result<Target, String> {
         let dir = std::env::temp_dir().join(format!("flambe-m1-{}", std::process::id()));
         std::fs::create_dir_all(&dir).map_err(|e| format!("temp dir: {e}"))?;

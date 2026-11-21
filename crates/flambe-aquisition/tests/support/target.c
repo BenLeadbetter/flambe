@@ -4,6 +4,11 @@
  *
  *   flambe_probe_a -> flambe_probe_b -> flambe_probe_c
  *
+ * and with `--detour`, a second way to the leaf as well, which the tests of
+ * the stacks taken at probe entry instrument nothing on:
+ *
+ *   flambe_detour -> flambe_probe_c
+ *
  * Compiled by the test at run time rather than checked in built, so the test
  * exercises the real thing -- attach to an unmodified, already-running process
  * -- on whatever machine it runs on.
@@ -39,6 +44,9 @@ static volatile unsigned long long calls_a, calls_b, calls_c;
  * which is the shape M0 used to get its 84 ns figure. */
 static int work_iterations = 20000;
 
+/* Whether each loop also takes the detour to the leaf. */
+static int detour;
+
 __attribute__((noinline)) void flambe_probe_c(void) {
   int i;
   calls_c++;
@@ -54,6 +62,12 @@ __attribute__((noinline)) void flambe_probe_b(void) {
 __attribute__((noinline)) void flambe_probe_a(void) {
   calls_a++;
   flambe_probe_b();
+}
+
+/* The second caller of the leaf, with `--detour`. Not named flambe_probe_*, so
+ * the tests that list those see the same three. */
+__attribute__((noinline)) void flambe_detour(void) {
+  flambe_probe_c();
 }
 
 /* Never instrumented by the test: it is the check that we get only what we ask
@@ -113,6 +127,8 @@ static void *worker(void *arg) {
   pthread_setname_np("flambe-worker");
   while (!stop_flag) {
     flambe_probe_a();
+    if (detour)
+      flambe_detour();
     flambe_never_instrumented();
   }
   return NULL;
@@ -127,6 +143,8 @@ int main(int argc, char **argv) {
       work_iterations = 0;
     else if (strcmp(argv[i], "--work") == 0 && i + 1 < argc)
       work_iterations = atoi(argv[++i]);
+    else if (strcmp(argv[i], "--detour") == 0)
+      detour = 1;
   }
 
   signal(SIGINT, on_signal);
@@ -140,6 +158,8 @@ int main(int argc, char **argv) {
   pthread_create(&t, NULL, worker, NULL);
   while (!stop_flag) {
     flambe_probe_a();
+    if (detour)
+      flambe_detour();
     flambe_never_instrumented();
     maybe_report();
     if (report_flag) {

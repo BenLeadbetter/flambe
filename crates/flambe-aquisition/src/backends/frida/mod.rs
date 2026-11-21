@@ -16,7 +16,9 @@
 //!
 //! # How events reach the host
 //!
-//! The agent writes events into two rings, instrumentation and thread states.
+//! The agent writes events into three rings: instrumentation, thread states,
+//! and the stacks its probes take at each instrumented function's entry
+//! ([`stacks`]).
 //! The host creates them in shared memory ([`crate::shared`]) and reads them
 //! where they lie, so no event crosses Frida's RPC boundary, and RPC is left
 //! for control. Before that, every event crossed it as a JSON number, and that
@@ -61,6 +63,8 @@
 //! call has been given up on, the close is skipped (see [`GAVE_UP`]), and this
 //! process's `frida-helper` may then outlive it.
 
+mod stacks;
+
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -76,6 +80,7 @@ use crate::backend::{
     AcquisitionError, Backend, BackendInfo, Capabilities, DrainReport, EventSink, FunctionSpec,
     InstrumentedFunction, ProbeId, RawEvent, Result, SchedulingFidelity,
 };
+use crate::callers::StackRef;
 use crate::clock::Nanos;
 use crate::cost::ProbeCost;
 use crate::event::RunState;
@@ -83,6 +88,7 @@ use crate::shared::SharedRegion;
 use crate::shared::ring::{self, Record, RingLayout, RingReader, Uncommitted};
 use crate::symbols::{Module, ModuleMap, ResolvedFrame, SymbolIndex};
 use crate::thread::{ThreadId, ThreadIdSpace};
+use stacks::StackAssembler;
 
 const AGENT: &str = include_str!("agent.js");
 
@@ -99,6 +105,11 @@ const INSTRUMENTATION_CAPACITY: u32 = 1 << 20;
 /// Thread-state ring: 2^14 records, 384 KiB. At 1 kHz over a dozen threads,
 /// over a second between drains.
 const STATE_CAPACITY: u32 = 1 << 14;
+
+/// Stacks ring: 2^16 records, 1.5 MiB. A stack is sent once per thread, so this
+/// carries a burst of new stacks, not a stream: a thousand stacks of 64 frames
+/// between two drains.
+const STACK_CAPACITY: u32 = 1 << 16;
 
 /// With shared rings no drain asks the agent for anything, so the list of
 /// Frida's own threads that the poller must skip is refreshed this often
@@ -119,6 +130,7 @@ pub enum Transport {
 struct SharedRings {
     events: RingReader,
     states: RingReader,
+    stacks: RingReader,
     /// Reused across reads so a read allocates nothing steady-state.
     records: Vec<Record>,
     deny_refreshed: Instant,
@@ -235,6 +247,8 @@ pub(crate) struct DrainBatch {
     /// `(kind, probe index, thread, timestamp)`.
     events: Vec<(u32, u32, u32, Nanos)>,
     states: Vec<StateRecord>,
+    /// The stacks ring's records, as they lie: see [`stacks`].
+    stacks: Vec<Record>,
     names: Vec<String>,
     thread_names: Vec<(ThreadId, String)>,
     events_dropped: u64,
@@ -254,6 +268,7 @@ impl DrainBatch {
     fn clear(&mut self) {
         self.events.clear();
         self.states.clear();
+        self.stacks.clear();
         self.names.clear();
         self.thread_names.clear();
         self.events_dropped = 0;
@@ -349,6 +364,10 @@ pub struct FridaBackend {
     wedged: Cell<bool>,
     /// Thread names the agent has reported and the sink has not been given.
     names: Vec<(ThreadId, String)>,
+    /// Stacks part way through being read, across reads of either transport.
+    assembler: StackAssembler,
+    /// Stacks the host could not read whole, this attachment.
+    stacks_lost: u64,
 }
 
 impl FridaBackend {
@@ -365,9 +384,10 @@ impl FridaBackend {
     /// Shared memory is only asked for: if it cannot be had, the backend falls
     /// back to RPC and logs why. [`FridaBackend::transport`] says what it got.
     pub fn attach_with(pid: u32, transport: Transport) -> Result<FridaBackend> {
-        let ([iring, pring], size) = ring::stack([INSTRUMENTATION_CAPACITY, STATE_CAPACITY]);
+        let ([iring, pring, sring], size) =
+            ring::stack([INSTRUMENTATION_CAPACITY, STATE_CAPACITY, STACK_CAPACITY]);
         let region = match transport {
-            Transport::SharedMemory => match shared_rings(size, [iring, pring]) {
+            Transport::SharedMemory => match shared_rings(size, [iring, pring, sring]) {
                 Ok(region) => Some(region),
                 Err(e) => {
                     warn!(
@@ -385,7 +405,9 @@ impl FridaBackend {
             "rings": [
                 { "offset": iring.offset, "capacity": iring.capacity },
                 { "offset": pring.offset, "capacity": pring.capacity },
+                { "offset": sring.offset, "capacity": sring.capacity },
             ],
+            "maxFrames": stacks::MAX_FRAMES,
         });
 
         let (request_tx, request_rx) = channel::<Request>();
@@ -407,7 +429,7 @@ impl FridaBackend {
         };
 
         let rings = match (region, agent.shared) {
-            (Some(region), true) => match read_rings(region, [iring, pring]) {
+            (Some(region), true) => match read_rings(region, [iring, pring, sring]) {
                 Ok(rings) => Some(rings),
                 Err(e) => {
                     // NOTE: the agent's rings are where they were; only the
@@ -465,6 +487,8 @@ impl FridaBackend {
             polling_requested: true,
             wedged: Cell::new(false),
             names: Vec::new(),
+            assembler: StackAssembler::default(),
+            stacks_lost: 0,
         })
     }
 
@@ -481,32 +505,23 @@ impl FridaBackend {
         }
     }
 
-    /// Read both shared rings into `sink`. Asks nothing of the target.
+    /// Read the shared rings into `sink`. Asks nothing of the target.
     fn read_shared(
         rings: &mut SharedRings,
+        assembler: &mut StackAssembler,
         sink: &mut dyn EventSink,
         uncommitted: Uncommitted,
-    ) -> DrainReport {
+    ) -> (DrainReport, u64) {
         let records = &mut rings.records;
         records.clear();
         let events = rings.events.read(records, uncommitted);
         for record in records.iter() {
-            let probe = ProbeId(record.value);
-            let thread = ThreadId(record.thread);
-            let timestamp = record.timestamp;
-            sink.accept(if record.tag == 0 {
-                RawEvent::Enter {
-                    probe,
-                    thread,
-                    timestamp,
-                }
-            } else {
-                RawEvent::Exit {
-                    probe,
-                    thread,
-                    timestamp,
-                }
-            });
+            sink.accept(instrumentation_event(
+                record.tag,
+                record.value,
+                record.thread,
+                record.timestamp,
+            ));
         }
 
         records.clear();
@@ -518,12 +533,32 @@ impl FridaBackend {
                 state: run_state(u64::from(record.tag)),
             });
         }
-        records.clear();
 
-        DrainReport {
-            events: events.read + states.read,
-            dropped: events.dropped + states.dropped,
+        // NOTE: a call's stack may come in this read or another, earlier or
+        // later; the session matches them up as the capture freezes.
+        records.clear();
+        let stacks = rings.stacks.read(records, uncommitted);
+        if stacks.dropped > 0 {
+            // NOTE: the ring drops from the front of what it read, so a stack
+            // carried over from the last read cannot be finished.
+            assembler.lost();
         }
+        for record in records.iter() {
+            assembler.push(record, sink);
+        }
+        records.clear();
+        let lost = assembler.take_discarded();
+        if stacks.dropped > 0 || lost > 0 {
+            rings.stacks.bump_epoch();
+        }
+
+        (
+            DrainReport {
+                events: events.read + states.read,
+                dropped: events.dropped + states.dropped,
+            },
+            lost,
+        )
     }
 
     /// The agent's `CLOCK_UPTIME_RAW` reading at load. Every timestamp the agent
@@ -679,7 +714,11 @@ impl Backend for FridaBackend {
         let reply = self.send_value(Command::RefreshDeny)?;
         thread_names(&reply, &mut self.names);
         self.started = false;
-        info!(pid = self.pid, "recording stopped");
+        info!(
+            pid = self.pid,
+            stacks_lost = self.stacks_lost,
+            "recording stopped"
+        );
         Ok(())
     }
 
@@ -740,7 +779,10 @@ impl Backend for FridaBackend {
             if refresh {
                 rings.deny_refreshed = Instant::now();
             }
-            return Ok(FridaBackend::read_shared(rings, sink, Uncommitted::Wait));
+            let (report, lost) =
+                FridaBackend::read_shared(rings, &mut self.assembler, sink, Uncommitted::Wait);
+            self.stacks_lost += lost;
+            return Ok(report);
         }
 
         let buffer = self.buffer.take().unwrap_or_default();
@@ -768,23 +810,16 @@ impl Backend for FridaBackend {
         };
 
         for &(kind, index, thread, timestamp) in &batch.events {
-            let probe = ProbeId(index);
-            let thread = ThreadId(thread);
-            sink.accept(if kind == 0 {
-                RawEvent::Enter {
-                    probe,
-                    thread,
-                    timestamp,
-                }
-            } else {
-                RawEvent::Exit {
-                    probe,
-                    thread,
-                    timestamp,
-                }
-            });
+            sink.accept(instrumentation_event(kind, index, thread, timestamp));
             report.events += 1;
         }
+
+        // NOTE: over RPC the agent bumps the epoch itself when the ring laps;
+        // a stack thrown away here is only counted.
+        for record in &batch.stacks {
+            self.assembler.push(record, sink);
+        }
+        self.stacks_lost += self.assembler.take_discarded();
 
         for record in &batch.states {
             sink.accept(RawEvent::ThreadState {
@@ -805,7 +840,12 @@ impl Backend for FridaBackend {
     fn final_events(&mut self, sink: &mut dyn EventSink) -> DrainReport {
         give_names(&mut self.names, sink);
         match &mut self.rings {
-            Some(rings) => FridaBackend::read_shared(rings, sink, Uncommitted::Drop),
+            Some(rings) => {
+                let (report, lost) =
+                    FridaBackend::read_shared(rings, &mut self.assembler, sink, Uncommitted::Drop);
+                self.stacks_lost += lost;
+                report
+            }
             None => DrainReport::default(),
         }
     }
@@ -1334,6 +1374,34 @@ fn give_names(names: &mut Vec<(ThreadId, String)>, sink: &mut dyn EventSink) {
     }
 }
 
+/// One record of the instrumentation ring, or of the RPC drain's copy of it.
+///
+/// `kind`'s bit 0 is 0 for an entry and 1 for a return. An entry's other bits
+/// are the id of the stack it was made from, 0 for none: see [`stacks`].
+fn instrumentation_event(
+    kind: u32,
+    index: u32,
+    thread: u32,
+    timestamp: Nanos,
+) -> RawEvent<'static> {
+    let probe = ProbeId(index);
+    let thread = ThreadId(thread);
+    if kind & 1 == 0 {
+        RawEvent::Enter {
+            probe,
+            thread,
+            timestamp,
+            stack: StackRef::new(kind >> 1),
+        }
+    } else {
+        RawEvent::Exit {
+            probe,
+            thread,
+            timestamp,
+        }
+    }
+}
+
 fn parse_drain(value: &Value, epoch: Nanos, batch: &mut DrainBatch) -> Result<()> {
     let protocol = |message: &str| AcquisitionError::Protocol {
         call: "drain".into(),
@@ -1406,11 +1474,32 @@ fn parse_drain(value: &Value, epoch: Nanos, batch: &mut DrainBatch) -> Result<()
             state,
         });
     }
+
+    // NOTE: quads of the stacks ring's records as they lie, with no epoch
+    // added: a stack record's `ts` is an id or an address, not a time. An
+    // agent from before stacks sends none.
+    let stacks = value
+        .get("stacks")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    if stacks.len() % 4 != 0 {
+        return Err(protocol("stack records are not a multiple of four"));
+    }
+    batch.stacks.reserve(stacks.len() / 4);
+    for quad in stacks.chunks_exact(4) {
+        let field = |i: usize| quad[i].as_u64().ok_or_else(|| protocol("bad stack record"));
+        batch.stacks.push(Record {
+            tag: field(0)? as u32,
+            value: field(1)? as u32,
+            thread: field(2)? as u32,
+            timestamp: field(3)?,
+        });
+    }
     Ok(())
 }
 
 /// A region holding rings laid out as `layout`, headers written.
-fn shared_rings(size: usize, layout: [RingLayout; 2]) -> std::io::Result<SharedRegion> {
+fn shared_rings(size: usize, layout: [RingLayout; 3]) -> std::io::Result<SharedRegion> {
     let region = SharedRegion::create(size)?;
     for ring in layout {
         ring::init(&region, ring)?;
@@ -1422,13 +1511,14 @@ fn shared_rings(size: usize, layout: [RingLayout; 2]) -> std::io::Result<SharedR
 /// both processes have the region now, and nothing else should open it.
 fn read_rings(
     mut region: SharedRegion,
-    [iring, pring]: [RingLayout; 2],
+    [iring, pring, sring]: [RingLayout; 3],
 ) -> std::io::Result<SharedRings> {
     region.unlink()?;
     let region = Arc::new(region);
     Ok(SharedRings {
         events: RingReader::new(region.clone(), iring)?,
-        states: RingReader::new(region, pring)?,
+        states: RingReader::new(region.clone(), pring)?,
+        stacks: RingReader::new(region, sring)?,
         records: Vec::with_capacity(INSTRUMENTATION_CAPACITY as usize),
         deny_refreshed: Instant::now(),
     })

@@ -21,10 +21,11 @@ use crate::backend::{
     AcquisitionError, Backend, BackendInfo, DrainReport, EventSink, FunctionSpec,
     InstrumentedFunction, ProbeId, RawEvent, Result,
 };
+use crate::callers::{Callers, StackRef};
 use crate::capture::{Capture, CaptureId, CaptureMeta, Recorder, RecorderCounters};
 use crate::clock::{self, Nanos};
 use crate::event::{Event, EventKind};
-use crate::intern::{FuncId, Function, Symbol};
+use crate::intern::{FuncId, Function, StackId, Symbol};
 use crate::symbols::{Module, ModuleMap, ResolvedFrame, SymbolIndex};
 use crate::thread::ThreadId;
 
@@ -46,6 +47,19 @@ pub struct IngestStats {
     pub remotely_named: u64,
     /// Instrumentation events referring to a probe we have no record of.
     pub orphan_probe_events: u64,
+    /// Stacks the probes have sent, this session.
+    pub stacks: u64,
+    /// Calls in the last frozen capture whose stack was not captured whole:
+    /// lost to a lapped ring, or never taken.
+    pub calls_without_stack: u64,
+}
+
+/// A stack as a probe sent it: see [`RawEvent::Stack`].
+#[derive(Debug)]
+struct ProbeStack {
+    parent: Option<StackRef>,
+    /// Return addresses, leaf first.
+    frames: Box<[u64]>,
 }
 
 /// An attachment to a process.
@@ -77,6 +91,11 @@ pub struct Session {
     /// Every thread name the backend has reported this session. The backend
     /// reports a name once, so each new capture is given them all.
     thread_names: HashMap<ThreadId, String>,
+    /// Every stack the probes have sent this session. A probe sends a stack
+    /// once and refers to it by id from then on, in this capture or a later
+    /// one, so these outlive captures. Interned into a capture's tables as it
+    /// freezes: see [`Session::freeze`].
+    stacks: HashMap<StackRef, ProbeStack>,
 }
 
 impl Session {
@@ -121,6 +140,7 @@ impl Session {
             stats: IngestStats::default(),
             recording: false,
             thread_names: HashMap::new(),
+            stacks: HashMap::new(),
         })
     }
 
@@ -292,7 +312,10 @@ impl Session {
         self.probe_functions.clear();
         self.unmapped = None;
         self.trampoline = None;
-        self.stats = IngestStats::default();
+        self.stats = IngestStats {
+            stacks: self.stats.stacks,
+            ..IngestStats::default()
+        };
         self.recording = true;
 
         // Re-establish the probe-to-function mapping against the new tables.
@@ -342,6 +365,7 @@ impl Session {
             trampoline: &mut self.trampoline,
             stats: &mut self.stats,
             thread_names: &mut self.thread_names,
+            stacks: &mut self.stacks,
             previous_frame_instrumented: false,
         };
         let report = read(self.backend.as_mut(), &mut ingest)?;
@@ -388,9 +412,14 @@ impl Session {
     }
 
     /// Stop recording and publish the final capture.
+    ///
+    /// This is when the stacks of the capture's calls are interned, from what
+    /// the probes sent (see [`crate::callers`]): every call's stack has arrived
+    /// by the last drain, which a drain during recording cannot promise.
     pub fn freeze(&mut self) -> Result<Arc<Capture>> {
         self.backend.stop()?;
         self.drain()?;
+        self.resolve_stacks();
         self.name_pending_frames();
         Ok(self.finish())
     }
@@ -421,7 +450,49 @@ impl Session {
                 "freezing without a final drain; events after the last poll are lost"
             );
         }
+        self.resolve_stacks();
         self.finish()
+    }
+
+    /// Intern the stack of every call in the capture, and count how each
+    /// function was reached.
+    ///
+    /// Costs a pass over the capture's calls, once, as it freezes.
+    fn resolve_stacks(&mut self) {
+        let calls = self.recorder.calls();
+        let mut counted: HashMap<(FuncId, Option<StackRef>), u64> = HashMap::new();
+        for (_, thread) in calls.threads() {
+            for row in thread.rows() {
+                for slot in row.iter() {
+                    // NOTE: a call already running when recording began was
+                    // entered unseen, so there is no stack of it to count.
+                    if slot.open.left {
+                        continue;
+                    }
+                    *counted.entry((slot.func, slot.stack)).or_default() += 1;
+                }
+            }
+        }
+
+        let mut interned: HashMap<StackRef, Option<StackId>> = HashMap::new();
+        let mut sink = self.sink();
+        let counted: Vec<(FuncId, Option<StackId>, u64)> = counted
+            .into_iter()
+            .map(|((func, stack), calls)| {
+                let stack = stack.and_then(|stack| sink.intern_stack(stack, &mut interned));
+                (func, stack, calls)
+            })
+            .collect();
+        self.stats.calls_without_stack = counted
+            .iter()
+            .filter(|(_, stack, _)| stack.is_none())
+            .map(|(_, _, calls)| calls)
+            .sum();
+        let stacks = interned
+            .into_iter()
+            .filter_map(|(stack, id)| Some((stack, id?)))
+            .collect();
+        self.recorder.set_stacks(stacks, Callers::new(counted));
     }
 
     fn finish(&mut self) -> Arc<Capture> {
@@ -447,8 +518,18 @@ impl Session {
             trampoline_frames = self.stats.trampoline_frames,
             unnamed_frames = self.stats.unnamed_frames,
             truncated_stacks = self.stats.truncated_stacks,
+            probe_stacks = self.stats.stacks,
+            calls_without_stack = self.stats.calls_without_stack,
             "capture frozen"
         );
+        if self.stats.stacks > 0 && self.stats.calls_without_stack > 0 {
+            warn!(
+                pid = self.pid,
+                capture = %capture.id(),
+                calls = self.stats.calls_without_stack,
+                "some calls' stacks were not captured; the call-stack tab says so for them"
+            );
+        }
         if counters.calls_out_of_order > 0 {
             warn!(
                 pid = self.pid,
@@ -482,7 +563,12 @@ impl Session {
     /// Intern the function containing `address`, resolving it if we have not
     /// seen it before.
     fn function_for(&mut self, address: u64) -> FuncId {
-        let mut ingest = Ingest {
+        self.sink().function_for(address)
+    }
+
+    /// The session, borrowed as a drain writes through it, with no drain.
+    fn sink(&mut self) -> Ingest<'_> {
+        Ingest {
             recorder: &mut self.recorder,
             symbols: &mut self.symbols,
             frames: &mut self.frames,
@@ -494,9 +580,9 @@ impl Session {
             trampoline: &mut self.trampoline,
             stats: &mut self.stats,
             thread_names: &mut self.thread_names,
+            stacks: &mut self.stacks,
             previous_frame_instrumented: false,
-        };
-        ingest.function_for(address)
+        }
     }
 }
 
@@ -516,6 +602,7 @@ struct Ingest<'a> {
     trampoline: &'a mut Option<FuncId>,
     stats: &'a mut IngestStats,
     thread_names: &'a mut HashMap<ThreadId, String>,
+    stacks: &'a mut HashMap<StackRef, ProbeStack>,
     /// Whether the previous (leaf-ward) frame of the stack being ingested was
     /// inside an instrumented function, or was itself a probe trampoline. See
     /// [`Ingest::frame_for`].
@@ -585,6 +672,77 @@ impl Ingest<'_> {
         id
     }
 
+    /// Intern the stack a probe sent as `stack`, and the stacks it is nested
+    /// in, into the capture's tables.
+    ///
+    /// `interned` holds what is done already, `None` for a stack that cannot
+    /// be: one whose frames, or whose parent's, never arrived. Such a stack is
+    /// not captured. It is never cut short and passed off as whole.
+    fn intern_stack(
+        &mut self,
+        stack: StackRef,
+        interned: &mut HashMap<StackRef, Option<StackId>>,
+    ) -> Option<StackId> {
+        // The chain from this stack out to one already interned, or to the
+        // thread's entry.
+        let mut chain = Vec::new();
+        let mut next = Some(stack);
+        let mut prefix = None;
+        while let Some(at) = next {
+            if let Some(&done) = interned.get(&at) {
+                prefix = done;
+                if done.is_none() {
+                    // NOTE: an ancestor was not captured, so neither is this.
+                    chain.iter().for_each(|&s| _ = interned.insert(s, None));
+                    return None;
+                }
+                break;
+            }
+            // NOTE: a stack's parent was entered first, so its id is the
+            // smaller. Anything else is not a stack a probe sent, and is not
+            // followed, so a bad parent cannot send this round for ever.
+            let sent = self
+                .stacks
+                .get(&at)
+                .filter(|sent| sent.parent.is_none_or(|parent| parent < at));
+            let Some(sent) = sent else {
+                interned.insert(at, None);
+                chain.iter().for_each(|&s| _ = interned.insert(s, None));
+                return None;
+            };
+            chain.push(at);
+            next = sent.parent;
+        }
+
+        // Outermost first: each stack extends the one it is nested in.
+        for &at in chain.iter().rev() {
+            let frames = self.stacks[&at].frames.clone();
+            for &address in frames.iter().rev() {
+                let frame = self.probe_frame(address);
+                prefix = Some(self.recorder.tables_mut().stacks.push(prefix, frame));
+            }
+            interned.insert(at, prefix);
+        }
+        prefix
+    }
+
+    /// Intern one return address of a probe's stack.
+    ///
+    /// Unlike a sampled stack's, none is ever a probe trampoline: the probe's
+    /// walk stops at the nearest instrumented caller, before the frame whose
+    /// return address Frida swapped for its own (docs/spike-call-stacks.md).
+    fn probe_frame(&mut self, address: u64) -> FuncId {
+        self.stats.frames += 1;
+        if !self.symbols.modules().is_mapped(address) {
+            self.stats.unmapped_frames += 1;
+            return self.placeholder(PlaceholderSlot::Unmapped, "<unmapped>");
+        }
+        // NOTE: a return address is the instruction after the call. After a
+        // call that never returns it can be the first of the next function, so
+        // the call itself, a byte back, is what names the caller.
+        self.function_for(address - 1)
+    }
+
     /// Intern one frame of a sampled stack.
     ///
     /// Handles the one artifact M1 measured where sampling and instrumentation
@@ -644,6 +802,7 @@ impl EventSink for Ingest<'_> {
                 probe,
                 thread,
                 timestamp,
+                ..
             }
             | RawEvent::Exit {
                 probe,
@@ -656,16 +815,19 @@ impl EventSink for Ingest<'_> {
                     self.stats.orphan_probe_events += 1;
                     return;
                 };
-                let kind = match event {
-                    RawEvent::Enter { .. } => EventKind::FunctionEnter(function),
-                    _ => EventKind::FunctionExit(function),
+                let (kind, stack) = match event {
+                    RawEvent::Enter { stack, .. } => (EventKind::FunctionEnter(function), stack),
+                    _ => (EventKind::FunctionExit(function), None),
                 };
-                self.recorder.push(Event {
-                    timestamp,
-                    thread,
-                    cpu: None,
-                    kind,
-                });
+                self.recorder.push_with_stack(
+                    Event {
+                        timestamp,
+                        thread,
+                        cpu: None,
+                        kind,
+                    },
+                    stack,
+                );
             }
             RawEvent::Sample {
                 thread,
@@ -725,6 +887,18 @@ impl EventSink for Ingest<'_> {
             RawEvent::ThreadName { thread, name } => {
                 self.recorder.name_thread(thread, name);
                 self.thread_names.insert(thread, name.to_string());
+            }
+            RawEvent::Stack {
+                id, parent, frames, ..
+            } => {
+                self.stats.stacks += 1;
+                self.stacks.insert(
+                    id,
+                    ProbeStack {
+                        parent,
+                        frames: frames.into(),
+                    },
+                );
             }
         }
     }

@@ -81,6 +81,7 @@
 
 pub mod backend;
 mod backends;
+pub mod callers;
 pub mod callindex;
 pub mod calls;
 pub mod calltree;
@@ -106,6 +107,7 @@ pub use backend::{
     AcquisitionError, Backend, BackendInfo, Capabilities, DrainReport, EventSink, FunctionSpec,
     InstrumentedFunction, ProbeId, RawEvent, Result, SchedulingFidelity,
 };
+pub use callers::{Caller, Callers, StackRef};
 pub use callindex::{CallIndex, CallRow, Slot, ThreadCalls};
 pub use calls::{
     Call, CallMatch, Interval, Intervals, Open, Unclosed, UnclosedReason, calls, intervals,
