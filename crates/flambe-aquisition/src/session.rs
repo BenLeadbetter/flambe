@@ -191,7 +191,7 @@ impl Session {
         let address = self.resolve_spec(spec)?;
         let resolved = self.symbols.resolve(address);
         let instrumented = self.instrument_resolved(spec, address, resolved)?;
-        let function = self.function_for(address);
+        let function = self.function_starting_at(address);
         self.probes.insert(instrumented.probe, function);
         self.probe_functions.insert(function);
         self.recorder
@@ -320,7 +320,9 @@ impl Session {
 
         // Re-establish the probe-to-function mapping against the new tables.
         for instrumented in self.backend.instrumented() {
-            let function = self.function_for(instrumented.address);
+            // NOTE: a probe is at its function's first instruction, so its
+            // address is where the function starts, symbols or none.
+            let function = self.function_starting_at(instrumented.address);
             self.probes.insert(instrumented.probe, function);
             self.probe_functions.insert(function);
         }
@@ -560,10 +562,10 @@ impl Session {
         self.recorder.snapshot()
     }
 
-    /// Intern the function containing `address`, resolving it if we have not
-    /// seen it before.
-    fn function_for(&mut self, address: u64) -> FuncId {
-        self.sink().function_for(address)
+    /// Intern the function that starts at `address`, resolving it if we have
+    /// not seen it before.
+    fn function_starting_at(&mut self, address: u64) -> FuncId {
+        self.sink().function_starting_at(address)
     }
 
     /// The session, borrowed as a drain writes through it, with no drain.
@@ -637,6 +639,17 @@ impl Ingest<'_> {
 
     /// Intern the function containing a runtime address.
     fn function_for(&mut self, address: u64) -> FuncId {
+        self.intern_function(address, None)
+    }
+
+    /// Intern the function that starts at a runtime address.
+    fn function_starting_at(&mut self, address: u64) -> FuncId {
+        self.intern_function(address, Some(address))
+    }
+
+    /// Intern the function containing `address`, which starts at `start` if
+    /// the symbols do not say where.
+    fn intern_function(&mut self, address: u64, start: Option<u64>) -> FuncId {
         if let Some(&id) = self.frames.get(&address) {
             return id;
         }
@@ -663,7 +676,10 @@ impl Ingest<'_> {
                     name,
                     raw_name: raw,
                     module,
-                    address: frame.function_start.or(Some(address)),
+                    // NOTE: only where the function starts is known. A
+                    // probe goes at a function's first instruction, and an
+                    // address in the middle of one is no place for it.
+                    address: frame.function_start.or(start),
                     module_offset: Some(module_offset),
                 })
             }

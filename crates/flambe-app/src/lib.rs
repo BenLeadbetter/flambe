@@ -19,6 +19,7 @@
 pub mod acquisition;
 pub mod action;
 pub mod browser;
+pub mod callstack;
 pub mod deps;
 pub mod intent;
 pub mod model;
@@ -28,9 +29,10 @@ pub mod viewport;
 pub use acquisition::{Acquisition, Connector, Failure};
 pub use action::{Action, Op};
 pub use browser::Browser;
+pub use callstack::{CallStack, FrameRef};
 pub use deps::{Deps, FunctionSource};
 pub use intent::Intent;
-pub use model::{Functions, Model, Notice, Pane, Phase, Probe, Severity, Target};
+pub use model::{Functions, Model, Notice, Pane, Phase, Probe, Severity, Tab, Target};
 pub use reducer::{Command, POLL_INTERVAL, reduce, reducer};
 
 /// The store type the binary and the TUI share.

@@ -19,8 +19,9 @@ use uniflow::{Context, Effect};
 use crate::acquisition::Failure;
 use crate::action::{Action, Op};
 use crate::browser::{self, Shown};
+use crate::callstack::CallStack;
 use crate::deps::Deps;
-use crate::model::{Functions, Model, Notice, Pane, Phase, Probe};
+use crate::model::{Functions, Model, Notice, Pane, Phase, Probe, Tab};
 use crate::viewport::{self, Viewport};
 use flambe_aquisition::{CallRef, FunctionList, ProbeId};
 
@@ -105,6 +106,7 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
                 model.phase = Phase::Recording { capture: id };
                 model.capture = None;
                 model.selected = None;
+                model.call_stack = None;
                 model.viewport = Viewport::Follow {
                     per_column: viewport::DEFAULT,
                 };
@@ -172,6 +174,11 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
         }
         Action::Focus(pane) => {
             model.focus = pane;
+            match pane {
+                Pane::Browser => model.tab = Tab::Symbols,
+                Pane::CallStack => model.tab = Tab::CallStack,
+                Pane::Timeline => {}
+            }
             // NOTE: a filter being typed into keeps every key, so it stops
             // when the browser loses them.
             if pane != Pane::Browser {
@@ -183,6 +190,16 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
             if select_call(&mut model, call) {
                 if let Some(viewport) = viewport {
                     set_viewport(&mut model, viewport);
+                }
+            }
+            None
+        }
+        Action::SelectFrame(frame) => {
+            if let Some(stack) = &mut model.call_stack {
+                // NOTE: only a frame the tab lists, so a remote client cannot
+                // select one that is not there.
+                if frame.is_none_or(|at| stack.frame(at).is_some()) {
+                    stack.selected = frame;
                 }
             }
             None
@@ -244,6 +261,7 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
             model.browser.editing = on;
             if on {
                 model.focus = Pane::Browser;
+                model.tab = Tab::Symbols;
             }
             None
         }
@@ -319,14 +337,20 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
 fn select_call(model: &mut Model, call: Option<CallRef>) -> bool {
     let Some(call) = call else {
         model.selected = None;
+        model.call_stack = None;
         return true;
     };
     let frozen = model.capture.as_ref().filter(|c| c.is_frozen());
-    let held = frozen.is_some_and(|c| c.calls().call(call).is_some());
-    if held {
+    let Some(stack) = frozen.and_then(|c| CallStack::new(c, call)) else {
+        return false;
+    };
+    // NOTE: selecting the call already selected keeps the frame selected in
+    // its stack.
+    if model.selected != Some(call) {
         model.selected = Some(call);
+        model.call_stack = Some(stack);
     }
-    held
+    true
 }
 
 /// Show `viewport`, on the grid and a zoom step, if there is a capture to show.

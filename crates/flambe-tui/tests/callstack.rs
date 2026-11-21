@@ -1,0 +1,512 @@
+//! The call-stack tab, from its props alone: every key, what it draws, and the
+//! frames it instruments.
+
+mod support;
+
+use crossterm::event::{KeyCode, KeyModifiers};
+use flambe_app::callstack::{Frame, Way};
+use flambe_app::{Action, CallStack, FrameRef, Intent, Model, Pane, Probe};
+use flambe_aquisition::testing::Scripted;
+use flambe_aquisition::{CallRef, ProbeId, ThreadId};
+use flambe_tui::Component;
+use flambe_tui::callstack::{CallStackAction, CallStackTab, Props, View};
+use ratatui::style::Modifier;
+use rpds::HashTrieMapSync;
+
+use support::harness::Harness;
+use support::{buffer, press, row, text};
+
+fn frame(name: &str, address: Option<u64>) -> Frame {
+    Frame {
+        name: name.into(),
+        address,
+    }
+}
+
+/// `c`, reached three ways: through `b`, through `detour` past a frame
+/// nobody can name, and from a stack that was not captured.
+fn stack(selected: Option<FrameRef>) -> CallStack {
+    CallStack {
+        function: "c".into(),
+        ways: [
+            Way {
+                calls: 6,
+                this_call: true,
+                frames: Some([frame("b", Some(0x20)), frame("main", Some(0x30))].into()),
+            },
+            Way {
+                calls: 3,
+                this_call: false,
+                frames: Some(
+                    [
+                        frame("detour", Some(0x40)),
+                        frame("<unmapped>", None),
+                        frame("main", Some(0x30)),
+                    ]
+                    .into(),
+                ),
+            },
+            Way {
+                calls: 1,
+                this_call: false,
+                frames: None,
+            },
+        ]
+        .into(),
+        selected,
+    }
+}
+
+fn at(stack: usize, frame: usize) -> FrameRef {
+    FrameRef { stack, frame }
+}
+
+fn props(selected: Option<FrameRef>, probes: &[(u64, Probe)]) -> Props {
+    let mut instrumented = HashTrieMapSync::new_sync();
+    for &(address, probe) in probes {
+        instrumented.insert_mut(address, probe);
+    }
+    Props {
+        stack: Some(stack(selected)),
+        instrumented,
+        focused: true,
+    }
+}
+
+fn key(props: &Props, code: KeyCode) -> Option<CallStackAction> {
+    let modifiers = match code {
+        KeyCode::Char(c) if c.is_uppercase() => KeyModifiers::SHIFT,
+        _ => KeyModifiers::NONE,
+    };
+    CallStackTab::on_key(props, &View::default(), press(code, modifiers))
+}
+
+fn select(stack: usize, frame: usize) -> Option<CallStackAction> {
+    Some(CallStackAction::Select(Some(at(stack, frame))))
+}
+
+// ── props ────────────────────────────────────────────────────────────────────
+
+#[test]
+fn props_are_the_models_call_stack_and_instrumented_set() {
+    assert_eq!(CallStackTab::props(&Model::default()), Props::default());
+
+    let enter = |timestamp| Scripted::EnterFrom {
+        probe: 0,
+        thread: 259,
+        timestamp,
+        stack: 1,
+    };
+    let script = vec![
+        Scripted::Stack {
+            id: 1,
+            parent: 0,
+            thread: 259,
+            frames: vec![0x1_0000_0210, 0x1_0000_0310],
+        },
+        enter(1_000),
+        Scripted::Exit(0, 259, 1_100),
+    ];
+    let frozen = support::recorded_with(&[0x20], script, 0, true);
+    let call = CallRef {
+        thread: ThreadId(259),
+        depth: 0,
+        index: 0,
+    };
+    let model = support::apply(
+        frozen,
+        [
+            Action::SelectCall {
+                call: Some(call),
+                viewport: None,
+            },
+            Action::Focus(Pane::CallStack),
+        ],
+    );
+    let props = CallStackTab::props(&model);
+    assert!(props.focused);
+    assert_eq!(props.stack, model.call_stack);
+    let stack = props.stack.expect("a call is selected");
+    assert_eq!(stack.ways.len(), 1);
+    assert_eq!(stack.ways[0].calls, 1);
+    assert_eq!(stack.ways[0].frames.as_ref().map(|f| f.len()), Some(2));
+}
+
+// ── on_key ───────────────────────────────────────────────────────────────────
+
+#[test]
+fn j_and_k_move_through_every_stacks_frames() {
+    let none = props(None, &[]);
+    assert_eq!(key(&none, KeyCode::Char('j')), select(0, 0));
+    assert_eq!(key(&none, KeyCode::Char('k')), select(1, 2));
+
+    assert_eq!(
+        key(&props(Some(at(0, 0)), &[]), KeyCode::Char('j')),
+        select(0, 1)
+    );
+    assert_eq!(
+        key(&props(Some(at(0, 1)), &[]), KeyCode::Down),
+        select(1, 0),
+        "into the next stack"
+    );
+    assert_eq!(
+        key(&props(Some(at(1, 0)), &[]), KeyCode::Up),
+        select(0, 1),
+        "back out of it"
+    );
+    assert_eq!(
+        key(&props(Some(at(0, 0)), &[]), KeyCode::Char('k')),
+        None,
+        "at the top"
+    );
+    assert_eq!(
+        key(&props(Some(at(1, 2)), &[]), KeyCode::Char('j')),
+        None,
+        "at the bottom: the last stack has no frames"
+    );
+}
+
+#[test]
+fn shift_j_and_k_move_a_stack_at_a_time() {
+    assert_eq!(key(&props(None, &[]), KeyCode::Char('J')), select(0, 0));
+    assert_eq!(
+        key(&props(Some(at(0, 1)), &[]), KeyCode::Char('J')),
+        select(1, 0)
+    );
+    assert_eq!(
+        key(&props(Some(at(1, 0)), &[]), KeyCode::Char('J')),
+        None,
+        "no later stack has frames"
+    );
+
+    assert_eq!(
+        key(&props(Some(at(1, 2)), &[]), KeyCode::Char('K')),
+        select(1, 0),
+        "this stack's top first"
+    );
+    assert_eq!(
+        key(&props(Some(at(1, 0)), &[]), KeyCode::Char('K')),
+        select(0, 0)
+    );
+    assert_eq!(key(&props(Some(at(0, 0)), &[]), KeyCode::Char('K')), None);
+    assert_eq!(key(&props(None, &[]), KeyCode::Char('K')), select(1, 0));
+}
+
+#[test]
+fn home_end_and_esc() {
+    let middle = props(Some(at(0, 1)), &[]);
+    assert_eq!(key(&middle, KeyCode::Home), select(0, 0));
+    assert_eq!(key(&middle, KeyCode::End), select(1, 2));
+    assert_eq!(
+        key(&middle, KeyCode::Esc),
+        Some(CallStackAction::Select(None))
+    );
+    assert_eq!(
+        key(&props(None, &[]), KeyCode::Esc),
+        None,
+        "nothing to clear"
+    );
+}
+
+#[test]
+fn i_toggles_the_selected_frames_function() {
+    let on = Probe::On(ProbeId(1));
+    assert_eq!(
+        key(&props(Some(at(0, 0)), &[]), KeyCode::Char('i')),
+        Some(CallStackAction::Instrument(0x20))
+    );
+    assert_eq!(
+        key(&props(Some(at(0, 0)), &[(0x20, on)]), KeyCode::Char('i')),
+        Some(CallStackAction::Uninstrument(0x20))
+    );
+    for pending in [Probe::Adding, Probe::Removing(ProbeId(1))] {
+        assert_eq!(
+            key(
+                &props(Some(at(0, 0)), &[(0x20, pending)]),
+                KeyCode::Char('i')
+            ),
+            None,
+            "{pending:?} is on its way"
+        );
+    }
+    assert_eq!(
+        key(&props(Some(at(1, 1)), &[]), KeyCode::Char('i')),
+        None,
+        "where an unmapped frame's function starts is not known"
+    );
+    assert_eq!(key(&props(None, &[]), KeyCode::Char('i')), None);
+}
+
+#[test]
+fn shift_i_toggles_the_whole_stack_as_one_batch() {
+    let on = Probe::On(ProbeId(1));
+    assert_eq!(
+        key(&props(Some(at(1, 1)), &[]), KeyCode::Char('I')),
+        Some(CallStackAction::InstrumentAll(vec![0x40, 0x30])),
+        "every frame that can be"
+    );
+    assert_eq!(
+        key(&props(Some(at(1, 0)), &[(0x30, on)]), KeyCode::Char('I')),
+        Some(CallStackAction::InstrumentAll(vec![0x40])),
+        "only what is not instrumented"
+    );
+    assert_eq!(
+        key(
+            &props(Some(at(1, 0)), &[(0x30, on), (0x40, on)]),
+            KeyCode::Char('I')
+        ),
+        Some(CallStackAction::UninstrumentAll(vec![0x40, 0x30])),
+        "all of it, so a second I undoes the first"
+    );
+    assert_eq!(
+        key(
+            &props(Some(at(1, 0)), &[(0x30, on), (0x40, Probe::Adding)]),
+            KeyCode::Char('I')
+        ),
+        None,
+        "left alone until the one on its way in lands"
+    );
+    assert_eq!(key(&props(None, &[]), KeyCode::Char('I')), None);
+}
+
+#[test]
+fn a_function_a_stack_lists_twice_is_batched_once() {
+    let recursive = Props {
+        stack: Some(CallStack {
+            function: "f".into(),
+            ways: [Way {
+                calls: 1,
+                this_call: true,
+                frames: Some([frame("f", Some(0x10)), frame("f", Some(0x10))].into()),
+            }]
+            .into(),
+            selected: Some(at(0, 0)),
+        }),
+        instrumented: HashTrieMapSync::new_sync(),
+        focused: true,
+    };
+    assert_eq!(
+        key(&recursive, KeyCode::Char('I')),
+        Some(CallStackAction::InstrumentAll(vec![0x10]))
+    );
+}
+
+#[test]
+fn keys_are_ignored_without_the_focus_or_a_call() {
+    let unfocused = Props {
+        focused: false,
+        ..props(Some(at(0, 0)), &[])
+    };
+    let empty = Props {
+        focused: true,
+        ..Props::default()
+    };
+    for code in [
+        KeyCode::Char('j'),
+        KeyCode::Char('k'),
+        KeyCode::Char('J'),
+        KeyCode::Char('i'),
+        KeyCode::Char('I'),
+        KeyCode::Esc,
+    ] {
+        assert_eq!(key(&unfocused, code), None, "{code:?} without the focus");
+        assert_eq!(key(&empty, code), None, "{code:?} with no call");
+    }
+    let focused = props(Some(at(0, 0)), &[]);
+    for code in [
+        KeyCode::Char('x'),
+        KeyCode::Char('/'),
+        KeyCode::Enter,
+        KeyCode::Char(' '),
+    ] {
+        assert_eq!(key(&focused, code), None, "{code:?} is not the tab's");
+    }
+}
+
+// ── render ───────────────────────────────────────────────────────────────────
+
+fn draw(props: &Props, width: u16, height: u16) -> ratatui::buffer::Buffer {
+    buffer(width, height, |frame, area| {
+        flambe_tui::draw_props::<CallStackTab>(props, &mut View::default(), frame, area)
+    })
+}
+
+#[test]
+fn with_no_call_it_says_how_to_choose_one() {
+    let drawn = text(&draw(&Props::default(), 70, 4));
+    assert!(drawn.contains("Call stack"), "{drawn}");
+    assert!(
+        drawn.contains("Select a call in the flame chart"),
+        "{drawn}"
+    );
+}
+
+#[test]
+fn each_stack_is_its_share_of_the_calls_then_its_frames() {
+    let on = Probe::On(ProbeId(1));
+    let drawn = draw(&props(None, &[(0x30, on), (0x40, Probe::Adding)]), 50, 14);
+    let rows: Vec<String> = (1..12)
+        .map(|y| row(&drawn, y).trim_end().to_string())
+        .collect();
+    assert!(
+        row(&drawn, 0).contains("Call stack · c"),
+        "{}",
+        text(&drawn)
+    );
+    assert_eq!(
+        rows,
+        [
+            "│reached 3 ways · 10 calls                       │",
+            "│─ 6 calls · 60% · this call                     │",
+            "│    b                                           │",
+            "│ X  main                                        │",
+            "│─ 3 calls · 30%                                 │",
+            "│ +  detour                                      │",
+            "│    <unmapped>                                  │",
+            "│ X  main                                        │",
+            "│─ 1 calls · 10% · stack not captured            │",
+            "│                                                │",
+            "│                                                │",
+        ]
+    );
+}
+
+#[test]
+fn the_selected_frame_is_reversed_and_an_unaddressed_one_dim() {
+    let drawn = draw(&props(Some(at(1, 0)), &[]), 40, 12);
+    // The box, the summary and three rows of the first stack come first.
+    assert!(row(&drawn, 6).contains("detour"));
+    assert!(drawn[(5, 6)].modifier.contains(Modifier::REVERSED));
+    assert!(!drawn[(5, 3)].modifier.contains(Modifier::REVERSED));
+    assert!(row(&drawn, 7).contains("<unmapped>"));
+    assert!(drawn[(5, 7)].modifier.contains(Modifier::DIM));
+}
+
+#[test]
+fn a_tiny_share_is_not_rounded_to_nothing() {
+    let props = Props {
+        stack: Some(CallStack {
+            function: "c".into(),
+            ways: [
+                Way {
+                    calls: 999,
+                    this_call: false,
+                    frames: None,
+                },
+                Way {
+                    calls: 1,
+                    this_call: false,
+                    frames: None,
+                },
+            ]
+            .into(),
+            selected: None,
+        }),
+        ..Props::default()
+    };
+    let drawn = text(&draw(&props, 50, 6));
+    assert!(drawn.contains("1 calls · <1%"), "{drawn}");
+}
+
+// ── actions ──────────────────────────────────────────────────────────────────
+
+#[test]
+fn each_action_is_the_intent_of_the_same_name() {
+    assert_eq!(
+        Intent::from(CallStackAction::Select(Some(at(1, 2)))),
+        Intent::SelectFrame { stack: 1, frame: 2 }
+    );
+    assert_eq!(
+        Intent::from(CallStackAction::Select(None)),
+        Intent::ClearFrame
+    );
+    assert_eq!(
+        Intent::from(CallStackAction::Instrument(0x20)),
+        Intent::Instrument { address: 0x20 }
+    );
+    assert_eq!(
+        Intent::from(CallStackAction::Uninstrument(0x20)),
+        Intent::Uninstrument { address: 0x20 }
+    );
+    assert_eq!(
+        Intent::from(CallStackAction::InstrumentAll(vec![0x20, 0x30])),
+        Intent::InstrumentAll {
+            addresses: vec![0x20, 0x30]
+        }
+    );
+    assert_eq!(
+        Intent::from(CallStackAction::UninstrumentAll(vec![0x20])),
+        Intent::UninstrumentAll {
+            addresses: vec![0x20]
+        }
+    );
+}
+
+// ── mounted ──────────────────────────────────────────────────────────────────
+
+fn focused(stack: CallStack) -> Model {
+    Model {
+        call_stack: Some(stack),
+        focus: Pane::CallStack,
+        ..Model::default()
+    }
+}
+
+#[test]
+fn mounted_keys_reach_the_store_as_its_actions() {
+    let ui = Harness::<CallStackTab>::new(focused(stack(None)));
+    ui.draw(40, 12);
+    assert!(ui.press(KeyCode::Char('j')));
+    assert_eq!(ui.settle(), [Action::SelectFrame(Some(at(0, 0)))]);
+    assert!(ui.press(KeyCode::Char('J')));
+    assert_eq!(ui.settle(), [Action::SelectFrame(Some(at(1, 0)))]);
+    assert!(ui.press(KeyCode::Char('i')));
+    assert_eq!(ui.sent(), [Action::Instrument(0x40)]);
+    assert!(ui.press(KeyCode::Char('I')));
+    assert_eq!(ui.sent(), [Action::InstrumentAll([0x40, 0x30].into())]);
+    assert!(!ui.press(KeyCode::Char('x')));
+}
+
+#[test]
+fn mounted_it_follows_the_model_underneath() {
+    let ui = Harness::<CallStackTab>::new(Model {
+        focus: Pane::CallStack,
+        ..Model::default()
+    });
+    assert!(text(&ui.draw(70, 6)).contains("Select a call"));
+    assert!(!ui.press(KeyCode::Char('j')), "no call, no frames");
+
+    ui.set(focused(stack(Some(at(0, 1)))));
+    let drawn = ui.draw(40, 12);
+    assert!(row(&drawn, 4).contains("main"));
+    assert!(drawn[(5, 4)].modifier.contains(Modifier::REVERSED));
+
+    let mut model = ui.model();
+    model.instrumented.insert_mut(0x30, Probe::On(ProbeId(1)));
+    ui.set(model);
+    assert!(ui.press(KeyCode::Char('i')));
+    assert_eq!(ui.sent(), [Action::Uninstrument(0x30)]);
+}
+
+#[test]
+fn mounted_the_selection_scrolls_into_view_with_its_stacks_header() {
+    let ui = Harness::<CallStackTab>::new(focused(stack(None)));
+    // The box and the summary leave three rows of list.
+    ui.draw(40, 6);
+    assert!(ui.press(KeyCode::End));
+    ui.settle();
+    let drawn = text(&ui.draw(40, 6));
+    assert!(drawn.contains("<unmapped>"), "{drawn}");
+    assert!(drawn.contains("main"), "{drawn}");
+    assert_eq!(ui.view(|v| v.top), 5, "the last stack's header shows too");
+    assert!(drawn.contains("stack not captured"), "{drawn}");
+
+    assert!(ui.press(KeyCode::Char('K')));
+    ui.settle();
+    ui.draw(40, 6);
+    assert_eq!(ui.view(|v| v.top), 3, "the header above detour shows too");
+    assert!(ui.press(KeyCode::Home));
+    ui.settle();
+    ui.draw(40, 6);
+    assert_eq!(ui.view(|v| v.top), 0);
+}

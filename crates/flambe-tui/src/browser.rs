@@ -49,6 +49,28 @@ pub enum Mark {
     Removing,
 }
 
+impl Mark {
+    /// The function at `address`'s place in the instrumented set.
+    pub fn of(instrumented: &HashTrieMapSync<u64, Probe>, address: u64) -> Mark {
+        match instrumented.get(&address) {
+            None => Mark::Off,
+            Some(Probe::Adding) => Mark::Adding,
+            Some(Probe::On(_)) => Mark::On,
+            Some(Probe::Removing(_)) => Mark::Removing,
+        }
+    }
+
+    /// The column that shows it: `X` for on, `+` and `-` on the way in and out.
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Mark::Off => " ",
+            Mark::Adding => "+",
+            Mark::On => "X",
+            Mark::Removing => "-",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub name: Arc<str>,
@@ -134,16 +156,10 @@ impl Rows {
     pub fn get(&self, index: usize) -> Option<Row> {
         let functions = self.functions.as_ref()?;
         let entry = &functions.entries()[self.shown.entry(index, functions.len())?];
-        let mark = match self.instrumented.get(&entry.address) {
-            None => Mark::Off,
-            Some(Probe::Adding) => Mark::Adding,
-            Some(Probe::On(_)) => Mark::On,
-            Some(Probe::Removing(_)) => Mark::Removing,
-        };
         Some(Row {
             name: Arc::clone(&entry.name),
             address: entry.address,
-            mark,
+            mark: Mark::of(&self.instrumented, entry.address),
         })
     }
 
@@ -454,29 +470,48 @@ fn toggle(props: &Props) -> Option<BrowserAction> {
     }
 }
 
-/// `i` on a range: instrument every function in it that is not instrumented.
-/// If all of them are, uninstrument them all, so a second `i` undoes the first.
-///
-/// A function on its way in counts as instrumented, but the range is left alone
-/// until it lands: uninstrumenting the rest meanwhile would leave it mixed. One
-/// on its way out is skipped.
+/// `i` on a range: see [`toggle_batch`].
 fn toggle_range(props: &Props, range: RangeInclusive<usize>) -> Option<BrowserAction> {
     // NOTE: a walk over the range, which was picked a row at a time.
-    let rows: Vec<Row> = range.filter_map(|index| props.rows.get(index)).collect();
+    let rows: Vec<(u64, Mark)> = range
+        .filter_map(|index| props.rows.get(index))
+        .map(|row| (row.address, row.mark))
+        .collect();
+    Some(match toggle_batch(&rows)? {
+        Batch::Instrument(addresses) => BrowserAction::InstrumentAll(addresses),
+        Batch::Uninstrument(addresses) => BrowserAction::UninstrumentAll(addresses),
+    })
+}
+
+/// A change to the instrumented set for several functions at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Batch {
+    Instrument(Vec<u64>),
+    Uninstrument(Vec<u64>),
+}
+
+/// `i` on several functions: instrument every one that is not instrumented.
+/// If all of them are, uninstrument them all, so a second `i` undoes the first.
+///
+/// A function on its way in counts as instrumented, but the batch is left
+/// alone until it lands: uninstrumenting the rest meanwhile would leave it
+/// mixed. One on its way out is skipped.
+pub(crate) fn toggle_batch(functions: &[(u64, Mark)]) -> Option<Batch> {
     let marked = |mark| {
-        rows.iter()
-            .filter(move |row| row.mark == mark)
-            .map(|row| row.address)
+        functions
+            .iter()
+            .filter(move |(_, m)| *m == mark)
+            .map(|(address, _)| *address)
     };
     let off: Vec<u64> = marked(Mark::Off).collect();
     if !off.is_empty() {
-        return Some(BrowserAction::InstrumentAll(off));
+        return Some(Batch::Instrument(off));
     }
     if marked(Mark::Adding).next().is_some() {
         return None;
     }
     let on: Vec<u64> = marked(Mark::On).collect();
-    (!on.is_empty()).then_some(BrowserAction::UninstrumentAll(on))
+    (!on.is_empty()).then_some(Batch::Uninstrument(on))
 }
 
 fn filter_line(props: &Props) -> Line<'static> {
@@ -523,13 +558,7 @@ fn draw_rows(props: &Props, view: &mut View, frame: &mut Frame, area: Rect) {
         .window(view.top, height)
         .zip(view.top..)
         .map(|(row, index)| {
-            let mark = match row.mark {
-                Mark::Off => " ",
-                Mark::Adding => "+",
-                Mark::On => "X",
-                Mark::Removing => "-",
-            };
-            let line = Line::from(format!(" {mark}  {}", row.name));
+            let line = Line::from(format!(" {}  {}", row.mark.symbol(), row.name));
             if Some(row.address) == selected {
                 line.style(Style::default().add_modifier(Modifier::REVERSED))
             } else if range.as_ref().is_some_and(|range| range.contains(&index)) {

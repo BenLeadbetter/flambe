@@ -31,7 +31,7 @@ fn space_records_and_q_or_ctrl_c_quits() {
 }
 
 #[test]
-fn capital_t_and_b_move_the_focus() {
+fn capital_t_b_and_c_move_the_focus() {
     assert_eq!(
         on(KeyCode::Char('T'), KeyModifiers::SHIFT),
         Some(KeyBarAction::Focus(Pane::Timeline))
@@ -39,6 +39,10 @@ fn capital_t_and_b_move_the_focus() {
     assert_eq!(
         on(KeyCode::Char('B'), KeyModifiers::SHIFT),
         Some(KeyBarAction::Focus(Pane::Browser))
+    );
+    assert_eq!(
+        on(KeyCode::Char('C'), KeyModifiers::SHIFT),
+        Some(KeyBarAction::Focus(Pane::CallStack))
     );
     assert_eq!(on(KeyCode::Char('t'), KeyModifiers::NONE), None);
 }
@@ -77,7 +81,7 @@ fn the_bar_lists_what_the_keys_do_now() {
     };
     let detached = bar(Props::default());
     assert!(
-        detached.starts_with("[space] record  [T] timeline  [q] quit"),
+        detached.starts_with("[space] record  [T] timeline  [C] call stack  [q] quit"),
         "{detached}"
     );
 
@@ -87,7 +91,7 @@ fn the_bar_lists_what_the_keys_do_now() {
     });
     assert!(
         attached.starts_with(
-            "[space] record  [/] filter  [I] instrumented  [jk] function  [JK] range  [i] instrument  [T] timeline  [q] quit"
+            "[space] record  [/] filter  [I] instrumented  [jk] function  [JK] range  [i] instrument  [T] timeline  [C] call stack  [q] quit"
         ),
         "{attached}"
     );
@@ -105,7 +109,7 @@ fn the_bar_lists_what_the_keys_do_now() {
         ..Props::default()
     });
     assert!(
-        timeline.starts_with("[space] record  [B] symbols  [q] quit"),
+        timeline.starts_with("[space] record  [B] symbols  [C] call stack  [q] quit"),
         "nothing to select yet: {timeline}"
     );
 
@@ -131,6 +135,28 @@ fn the_bar_lists_what_the_keys_do_now() {
     assert!(
         following.starts_with("[space] freeze  [+-] zoom  [HL] scroll  [G] follow  [B] symbols"),
         "{following}"
+    );
+
+    let call_stack = bar(Props {
+        attached: true,
+        focus: Pane::CallStack,
+        ..Props::default()
+    });
+    assert!(
+        call_stack.starts_with("[space] record  [T] timeline  [B] symbols  [q] quit"),
+        "no call, so no frames: {call_stack}"
+    );
+    let call_stack = bar(Props {
+        attached: true,
+        focus: Pane::CallStack,
+        selected: true,
+        ..Props::default()
+    });
+    assert!(
+        call_stack.starts_with(
+            "[space] record  [jk] frame  [JK] stack  [i] instrument  [I] whole stack  [T] timeline  [B] symbols  [q] quit"
+        ),
+        "{call_stack}"
     );
 
     let editing = bar(Props {

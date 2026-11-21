@@ -10,10 +10,11 @@
 //!
 //! The [`Shell`] lays out the [`timeline`] (thread lanes over the flame graph
 //! over the time axis), with the [`inspector`] over the symbol [`browser`]
-//! down the right and a footer of the [`notice`]
+//! down the right, or the [`callstack`] tab in the browser's place, and a footer of the [`notice`]
 //! line, the [`status`] line and the [`keybar`], and routes keys to them.
 
 pub mod browser;
+pub mod callstack;
 pub mod component;
 pub mod inspector;
 pub mod keybar;

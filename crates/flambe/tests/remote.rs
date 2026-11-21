@@ -468,6 +468,163 @@ async fn a_batch_of_functions_is_traced_until_it_is_taken_out_together() {
     assert!(status.success(), "{status}");
 }
 
+/// Issue #6: a caller nobody instrumented, chosen from the call stack of a
+/// selected call, is traced in the next recording. Asserted on the model only.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_chosen_from_a_calls_stack_is_traced_in_the_next_recording() {
+    let (_target, pid) = start_demo_target(&[]);
+    let socket = std::env::temp_dir().join(format!("fl-e2e-stack-{}.sock", std::process::id()));
+    let mut flambe = Reap(
+        Command::new(env!("CARGO_BIN_EXE_flambe"))
+            .args(["serve", "--attach", &pid.to_string(), "--socket"])
+            .arg(&socket)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("flambe serve"),
+    );
+    let mut client = Client::connect(&socket, TIMEOUT).await.expect("connect");
+    client
+        .wait_until(TIMEOUT, |m| m["functions"]["Loaded"].is_object())
+        .await
+        .unwrap();
+
+    // Only the leaf is instrumented.
+    let leaf = address_of(&mut client, "flambe_probe_c").await;
+    client
+        .intent(Intent::Instrument { address: leaf })
+        .await
+        .unwrap();
+    let key = leaf.to_string();
+    client
+        .wait_until(TIMEOUT, |m| m["instrumented"][&key]["On"].is_u64())
+        .await
+        .unwrap();
+    let capture = record(&mut client, |m| {
+        m["capture"]["counts"]["function_enters"].as_u64() > Some(100)
+    })
+    .await;
+
+    // A call of it shows how it was reached: from `flambe_probe_b`, which
+    // nobody instrumented.
+    let worker = worker_thread(&capture);
+    let stack = select_second_call(&mut client, worker).await;
+    assert_eq!(stack["function"], "flambe_probe_c", "{stack}");
+    let ways = stack["ways"].as_array().expect("ways");
+    assert_eq!(ways.len(), 2, "one path on each thread: {stack}");
+    let way = ways
+        .iter()
+        .position(|w| w["this_call"] == true)
+        .unwrap_or_else(|| panic!("the selected call's way: {stack}"));
+    let caller = &ways[way]["frames"][0];
+    assert_eq!(caller["name"], "flambe_probe_b", "{stack}");
+    let caller = caller["address"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("where it starts is known: {stack}"));
+
+    // Chosen from the stack, as the tab's `j` then `i` would.
+    client
+        .intent(Intent::Focus {
+            pane: Pane::CallStack,
+        })
+        .await
+        .unwrap();
+    client
+        .intent(Intent::SelectFrame {
+            stack: way,
+            frame: 0,
+        })
+        .await
+        .unwrap();
+    let selected = serde_json::json!({"stack": way, "frame": 0});
+    client
+        .wait_until(TIMEOUT, |m| m["call_stack"]["selected"] == selected)
+        .await
+        .unwrap();
+    client
+        .intent(Intent::Instrument { address: caller })
+        .await
+        .unwrap();
+    let key = caller.to_string();
+    let model = client
+        .wait_until(TIMEOUT, |m| {
+            m["instrumented"][&key]["On"].is_u64() || m["notice"].is_object()
+        })
+        .await
+        .unwrap();
+    assert!(model["notice"].is_null(), "{model}");
+    assert_eq!(model["tab"], "CallStack", "{model}");
+
+    // The next recording has its calls: they are now the outermost, and the
+    // leaf's are made from inside them.
+    let capture = record(&mut client, |m| {
+        m["capture"]["counts"]["function_enters"].as_u64() > Some(100)
+    })
+    .await;
+    let worker = worker_thread(&capture);
+    let stack = select_second_call(&mut client, worker).await;
+    assert_eq!(stack["function"], "flambe_probe_b", "{stack}");
+    assert_eq!(
+        stack["ways"][0]["frames"][0]["name"], "flambe_probe_a",
+        "{stack}"
+    );
+
+    client.intent(Intent::Quit).await.unwrap();
+    drop(client);
+    let status = tokio::task::spawn_blocking(move || flambe.0.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(status.success(), "{status}");
+}
+
+/// The address of the function named `name`, as the browser's filter selects
+/// it.
+async fn address_of(client: &mut Client, name: &str) -> u64 {
+    client
+        .intent(Intent::SetFilter { text: name.into() })
+        .await
+        .unwrap();
+    let model = client
+        .wait_until(TIMEOUT, |m| {
+            m["browser"]["shown_for"] == name && m["browser"]["partial"] == false
+        })
+        .await
+        .unwrap();
+    model["browser"]["selected"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("the filter selects {name}: {model}"))
+}
+
+/// The demo's thread named `worker`, in a model's capture.
+fn worker_thread(model: &Value) -> u32 {
+    model["capture"]["thread_names"]
+        .as_object()
+        .and_then(|names| names.iter().find(|(_, name)| *name == "worker"))
+        .and_then(|(tid, _)| tid.parse().ok())
+        .unwrap_or_else(|| panic!("a thread named worker: {model}"))
+}
+
+/// Select the second outermost call on `thread`, and return how it was
+/// reached. The second, as the first may have begun before the capture.
+async fn select_second_call(client: &mut Client, thread: u32) -> Value {
+    client
+        .intent(Intent::SelectCall {
+            thread,
+            depth: 0,
+            index: 1,
+            viewport: None,
+        })
+        .await
+        .unwrap();
+    let call = serde_json::json!({"thread": thread, "depth": 0, "index": 1});
+    let model = client
+        .wait_until(TIMEOUT, |m| m["selected"] == call)
+        .await
+        .unwrap();
+    model["call_stack"].clone()
+}
+
 /// Record until `enough`, freeze, and return the model with the frozen capture.
 async fn record(client: &mut Client, enough: impl Fn(&Value) -> bool) -> Value {
     client.intent(Intent::ToggleRecording).await.unwrap();

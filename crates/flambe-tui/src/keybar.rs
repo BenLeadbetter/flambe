@@ -1,5 +1,5 @@
 //! The key bar, and the global commands it lists: record or freeze, move the
-//! focus between the panes, and quit. It lists the keys of the pane with the
+//! focus between the panes (`T`, `B` and `C`), and quit. It lists the keys of the pane with the
 //! focus.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -24,6 +24,8 @@ pub struct Props {
     /// the timeline's keys select calls.
     pub frozen: bool,
     pub focus: Pane,
+    /// A call is selected, so the call-stack tab has frames to move between.
+    pub selected: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +63,7 @@ impl Component for KeyBar {
                     .as_ref()
                     .is_some_and(|c| c.is_frozen() && !c.calls().is_empty()),
             focus: model.focus,
+            selected: model.call_stack.is_some(),
         }
     }
 
@@ -77,6 +80,7 @@ impl Component for KeyBar {
             // TODO: make the key bindings configurable (issue #23).
             KeyCode::Char('T') => Some(KeyBarAction::Focus(Pane::Timeline)),
             KeyCode::Char('B') => Some(KeyBarAction::Focus(Pane::Browser)),
+            KeyCode::Char('C') => Some(KeyBarAction::Focus(Pane::CallStack)),
             KeyCode::Char('q') => Some(KeyBarAction::Quit),
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 Some(KeyBarAction::Quit)
@@ -110,7 +114,18 @@ pub fn line(props: &Props) -> Line<'static> {
                     "[i] instrument",
                 ]);
             }
-            keys.push("[T] timeline");
+            keys.extend(["[T] timeline", "[C] call stack"]);
+        }
+        Pane::CallStack => {
+            if props.selected {
+                keys.extend([
+                    "[jk] frame",
+                    "[JK] stack",
+                    "[i] instrument",
+                    "[I] whole stack",
+                ]);
+            }
+            keys.extend(["[T] timeline", "[B] symbols"]);
         }
         Pane::Timeline => {
             if props.frozen {
@@ -125,7 +140,7 @@ pub fn line(props: &Props) -> Line<'static> {
             } else if props.recording {
                 keys.extend(["[+-] zoom", "[HL] scroll", "[G] follow"]);
             }
-            keys.push("[B] symbols");
+            keys.extend(["[B] symbols", "[C] call stack"]);
         }
     }
     keys.push("[q] quit");

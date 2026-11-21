@@ -14,6 +14,7 @@ use std::sync::Arc;
 use flambe_aquisition::{CallRef, Capture, CaptureId, FunctionList, ProbeId};
 
 use crate::browser::Shown;
+use crate::callstack::FrameRef;
 use crate::model::{Pane, Target};
 use crate::viewport::Viewport;
 
@@ -45,6 +46,9 @@ pub enum Action {
         call: Option<CallRef>,
         viewport: Option<Viewport>,
     },
+    /// Select a frame in the call-stack tab, or with `None` select none. Only
+    /// a frame of [`Model::call_stack`](crate::Model::call_stack).
+    SelectFrame(Option<FrameRef>),
     /// What the timeline shows. See [`Viewport`].
     SetViewport(Viewport),
     /// The symbol browser's filter. See [`crate::browser::visible`]. The

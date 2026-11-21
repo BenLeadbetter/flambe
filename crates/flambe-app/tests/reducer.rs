@@ -13,7 +13,9 @@ use std::time::Duration;
 
 use flambe_app::browser::{Shown, scan};
 use flambe_app::viewport::{self, Viewport};
-use flambe_app::{Action, Command, Functions, Model, Op, Pane, Phase, Probe, Severity, reduce};
+use flambe_app::{
+    Action, Command, FrameRef, Functions, Model, Op, Pane, Phase, Probe, Severity, Tab, reduce,
+};
 use flambe_aquisition::testing::{BASE, Scripted, session_with};
 use flambe_aquisition::{CallRef, FunctionEntry, FunctionList, FunctionSpec, ProbeId, ThreadId};
 
@@ -311,6 +313,154 @@ fn a_new_recording_forgets_the_selected_call() {
         ],
     );
     assert_eq!(model.selected, None);
+    assert_eq!(model.call_stack, None);
+}
+
+// ── The call stack ───────────────────────────────────────────────────────────
+
+/// Idle over a frozen capture in which thread 259 called a function three
+/// times: twice from one stack of two callers, once from a stack that never
+/// arrived.
+fn stacked() -> Model {
+    let enter = |timestamp, stack| Scripted::EnterFrom {
+        probe: 0,
+        thread: 259,
+        timestamp,
+        stack,
+    };
+    let mut session = session_with(
+        vec![
+            Scripted::Stack {
+                id: 1,
+                parent: 0,
+                thread: 259,
+                frames: vec![BASE + 0x210, BASE + 0x310],
+            },
+            enter(1_100, 1),
+            Scripted::Exit(0, 259, 1_200),
+            enter(1_300, 2),
+            Scripted::Exit(0, 259, 1_400),
+            enter(1_500, 1),
+            Scripted::Exit(0, 259, 1_600),
+        ],
+        0,
+    );
+    session
+        .instrument(&FunctionSpec::Address(BASE + 0x20))
+        .expect("instrument");
+    let id = session.start_capture().expect("start");
+    let (model, _) = run(
+        idle(),
+        [
+            Action::ToggleRecording,
+            Action::RecordingStarted(id),
+            Action::ToggleRecording,
+            Action::CaptureFrozen(session.freeze().expect("freeze")),
+        ],
+    );
+    model
+}
+
+fn frame(stack: usize, frame: usize) -> FrameRef {
+    FrameRef { stack, frame }
+}
+
+#[test]
+fn selecting_a_call_shows_how_its_function_was_reached() {
+    assert_eq!(stacked().call_stack, None, "no call is selected");
+    let (model, _) = run(stacked(), [select(call(0, 0))]);
+    let stack = model.call_stack.expect("a call is selected");
+    assert_eq!(stack.selected, None);
+    assert_eq!(stack.ways.len(), 2);
+
+    let way = &stack.ways[0];
+    assert_eq!((way.calls, way.this_call), (2, true));
+    let frames = way.frames.as_ref().expect("captured");
+    let names: Vec<&str> = frames.iter().map(|f| &*f.name).collect();
+    // NOTE: the scripted module has no symbols, so a frame is named by where
+    // it is, and where its function starts is not known: it cannot be
+    // instrumented.
+    assert_eq!(names, ["fake+0x20f", "fake+0x30f"]);
+    assert_eq!(frames[0].address, None);
+
+    let way = &stack.ways[1];
+    assert_eq!((way.calls, way.this_call), (1, false));
+    assert_eq!(way.frames, None, "never arrived");
+
+    let (model, _) = run(stacked(), [select(call(0, 1))]);
+    let stack = model.call_stack.expect("a call is selected");
+    assert!(!stack.ways[0].this_call);
+    assert!(stack.ways[1].this_call);
+}
+
+#[test]
+fn only_a_frame_the_stack_lists_can_be_selected() {
+    let (model, commands) = run(
+        stacked(),
+        [select(call(0, 0)), Action::SelectFrame(Some(frame(0, 1)))],
+    );
+    assert!(commands.is_empty());
+    assert_eq!(
+        model.call_stack.as_ref().unwrap().selected,
+        Some(frame(0, 1))
+    );
+
+    for missing in [frame(0, 2), frame(1, 0), frame(2, 0)] {
+        let (after, _) = run(model.clone(), [Action::SelectFrame(Some(missing))]);
+        assert_eq!(
+            after.call_stack.unwrap().selected,
+            Some(frame(0, 1)),
+            "{missing:?} kept what was"
+        );
+    }
+
+    let (model, _) = run(model, [Action::SelectFrame(None)]);
+    assert_eq!(model.call_stack.unwrap().selected, None);
+
+    let (model, _) = run(stacked(), [Action::SelectFrame(Some(frame(0, 0)))]);
+    assert_eq!(model.call_stack, None, "with no call there is no frame");
+}
+
+#[test]
+fn the_frame_is_kept_for_the_same_call_and_dropped_for_another() {
+    let (model, _) = run(
+        stacked(),
+        [select(call(0, 0)), Action::SelectFrame(Some(frame(0, 1)))],
+    );
+    let (same, _) = run(model.clone(), [select(call(0, 0))]);
+    assert_eq!(same.call_stack.unwrap().selected, Some(frame(0, 1)));
+
+    let (other, _) = run(model.clone(), [select(call(0, 2))]);
+    assert_eq!(other.call_stack.unwrap().selected, None);
+
+    let (missing, _) = run(model.clone(), [select(call(0, 9))]);
+    assert_eq!(missing.call_stack, model.call_stack, "nothing changes");
+
+    let (none, _) = run(
+        model,
+        [Action::SelectCall {
+            call: None,
+            viewport: None,
+        }],
+    );
+    assert_eq!(none.call_stack, None);
+}
+
+#[test]
+fn the_tab_shown_is_the_last_of_the_two_to_have_the_focus() {
+    assert_eq!(Model::default().tab, Tab::Symbols);
+    let (model, _) = run(idle(), [Action::Focus(Pane::CallStack)]);
+    assert_eq!((model.focus, model.tab), (Pane::CallStack, Tab::CallStack));
+    let (model, _) = run(model, [Action::Focus(Pane::Timeline)]);
+    assert_eq!((model.focus, model.tab), (Pane::Timeline, Tab::CallStack));
+    let (model, _) = run(model, [Action::Focus(Pane::Browser)]);
+    assert_eq!((model.focus, model.tab), (Pane::Browser, Tab::Symbols));
+
+    let (model, _) = run(
+        idle(),
+        [Action::Focus(Pane::CallStack), Action::EditFilter(true)],
+    );
+    assert_eq!((model.focus, model.tab), (Pane::Browser, Tab::Symbols));
 }
 
 #[test]

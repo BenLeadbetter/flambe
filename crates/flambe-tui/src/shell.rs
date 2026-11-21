@@ -5,13 +5,14 @@
 //! model state: a pane without it ignores its keys, so the shell need not
 //! know.
 
-use flambe_app::{Action, Model};
+use flambe_app::{Action, Model, Tab};
 use ratatui::backend::TestBackend;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::{Frame, Terminal};
-use uniflow::{Context, Deps, Reader};
+use uniflow::{Context, Deps, Read, Reader};
 
 use crate::browser::{self, SymbolBrowser};
+use crate::callstack::CallStackTab;
 use crate::component::{Mounted, render_model};
 use crate::inspector::Inspector;
 use crate::keybar::KeyBar;
@@ -19,8 +20,12 @@ use crate::notice::NoticeLine;
 use crate::status::StatusLine;
 use crate::timeline::Timeline;
 
-/// The timeline, the inspector over the symbol browser down the right, then a
-/// footer: the notice line, the status line and the key bar.
+/// The timeline, the inspector over the symbol browser or the call-stack tab
+/// down the right, then a footer: the notice line, the status line and the
+/// key bar.
+///
+/// The browser and the call stack share their place, and which of them is
+/// drawn is the model's [`Tab`].
 ///
 /// Its whole contract is a reader of the model and a context to dispatch into;
 /// each component zooms the one and maps the other.
@@ -28,6 +33,8 @@ pub struct Shell<D: Deps = ()> {
     timeline: Mounted<Timeline, D>,
     inspector: Mounted<Inspector, D>,
     browser: Mounted<SymbolBrowser, D>,
+    call_stack: Mounted<CallStackTab, D>,
+    tab: Reader<Tab>,
     notice: Mounted<NoticeLine, D>,
     status: Mounted<StatusLine, D>,
     keys: Mounted<KeyBar, D>,
@@ -39,6 +46,8 @@ impl<D: Deps> Shell<D> {
             timeline: Mounted::new(&model, &context),
             inspector: Mounted::new(&model, &context),
             browser: Mounted::new(&model, &context),
+            call_stack: Mounted::new(&model, &context),
+            tab: model.map(|m| m.tab),
             notice: Mounted::new(&model, &context),
             status: Mounted::new(&model, &context),
             keys: Mounted::new(&model, &context),
@@ -55,14 +64,20 @@ impl<D: Deps> Shell<D> {
         if key.kind == crossterm::event::KeyEventKind::Release {
             return false;
         }
-        self.browser.handle_key(key) || self.timeline.handle_key(key) || self.keys.handle_key(key)
+        self.browser.handle_key(key)
+            || self.call_stack.handle_key(key)
+            || self.timeline.handle_key(key)
+            || self.keys.handle_key(key)
     }
 
     pub fn draw(&self, frame: &mut Frame) {
         let areas = areas(frame.area());
         self.timeline.draw(frame, areas.timeline);
         self.inspector.draw(frame, areas.inspector);
-        self.browser.draw(frame, areas.browser);
+        match self.tab.get() {
+            Tab::Symbols => self.browser.draw(frame, areas.tab),
+            Tab::CallStack => self.call_stack.draw(frame, areas.tab),
+        }
         self.notice.draw(frame, areas.notice);
         self.status.draw(frame, areas.status);
         self.keys.draw(frame, areas.keys);
@@ -78,7 +93,8 @@ impl<D: Deps> Shell<D> {
 struct Areas {
     timeline: Rect,
     inspector: Rect,
-    browser: Rect,
+    /// The symbol browser's, or the call-stack tab's.
+    tab: Rect,
     notice: Rect,
     status: Rect,
     keys: Rect,
@@ -105,12 +121,12 @@ fn areas(area: Rect) -> Areas {
     // solver does not hold to exactly.
     let (part, whole) = INSPECTOR;
     let inspector_height = (u32::from(side.height) * part / whole) as u16;
-    let [inspector, browser] =
+    let [inspector, tab] =
         Layout::vertical([Constraint::Length(inspector_height), Constraint::Fill(1)]).areas(side);
     Areas {
         timeline,
         inspector,
-        browser,
+        tab,
         notice,
         status,
         keys,
@@ -122,7 +138,10 @@ pub fn draw(frame: &mut Frame, model: &Model) {
     let areas = areas(frame.area());
     render_model::<Timeline>(model, frame, areas.timeline);
     render_model::<Inspector>(model, frame, areas.inspector);
-    render_model::<SymbolBrowser>(model, frame, areas.browser);
+    match model.tab {
+        Tab::Symbols => _ = render_model::<SymbolBrowser>(model, frame, areas.tab),
+        Tab::CallStack => _ = render_model::<CallStackTab>(model, frame, areas.tab),
+    }
     render_model::<NoticeLine>(model, frame, areas.notice);
     render_model::<StatusLine>(model, frame, areas.status);
     render_model::<KeyBar>(model, frame, areas.keys);

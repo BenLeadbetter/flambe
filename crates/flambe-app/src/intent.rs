@@ -66,6 +66,15 @@
 //!     Action::InstrumentAll([16, 32].into())
 //! );
 //!
+//! // A frame of the selected call's stack, as `call_stack.ways` lists them.
+//! assert_eq!(
+//!     Action::from(parse(r#"{"SelectFrame":{"stack":1,"frame":0}}"#)?),
+//!     Action::SelectFrame(Some(flambe_app::FrameRef { stack: 1, frame: 0 }))
+//! );
+//! assert_eq!(parse(r#"{"Focus":{"pane":"CallStack"}}"#)?, Intent::Focus {
+//!     pane: flambe_app::Pane::CallStack,
+//! });
+//!
 //! // `Detached` is an action, but only an effect produces it. It is not an
 //! // intent, so no client can forge it.
 //! assert!(parse(r#""Detached""#).is_err());
@@ -78,6 +87,7 @@ use serde::{Deserialize, Serialize};
 use flambe_aquisition::{CallRef, ThreadId};
 
 use crate::action::Action;
+use crate::callstack::FrameRef;
 use crate::model::Pane;
 use crate::viewport::Viewport;
 
@@ -89,9 +99,10 @@ pub enum Intent {
     Detach,
     /// `space`: start recording when idle, freeze when recording.
     ToggleRecording,
-    /// Give the keys to a pane: `"Timeline"` (the lanes and the flame chart)
-    /// or `"Browser"` (the symbol browser). The model's `focus` is the pane
-    /// that has them.
+    /// Give the keys to a pane: `"Timeline"` (the lanes and the flame chart),
+    /// `"Browser"` (the symbol browser) or `"CallStack"` (how the selected
+    /// call was reached). The model's `focus` is the pane that has them, and
+    /// its `tab` the one of the browser and the call stack that is shown.
     Focus { pane: Pane },
     /// Select a call in the flame chart: the `index`th call, in time order, at
     /// `depth` (outermost `0`) on `thread`. Only in a frozen capture. The
@@ -106,6 +117,14 @@ pub enum Intent {
     },
     /// Select no call.
     ClearCall,
+    /// Select a frame in the call-stack tab: the `frame`th caller (nearest
+    /// `0`) in the `stack`th way the selected call's function was reached
+    /// (most common `0`), as the model's `call_stack.ways` lists them. The
+    /// model's `call_stack.selected` is the selected frame. A frame's
+    /// `address`, when it has one, is what `Instrument` takes to trace it.
+    SelectFrame { stack: usize, frame: usize },
+    /// Select no frame in the call-stack tab.
+    ClearFrame,
     /// What the timeline shows: `"Fit"` (the whole capture), `{"Follow":
     /// {"per_column": d}}` (the newest time, `d` per column) or `{"At":
     /// {"start": s, "per_column": d}}` (from `s` after the capture's start).
@@ -180,6 +199,10 @@ impl From<Intent> for Action {
                 call: None,
                 viewport: None,
             },
+            Intent::SelectFrame { stack, frame } => {
+                Action::SelectFrame(Some(FrameRef { stack, frame }))
+            }
+            Intent::ClearFrame => Action::SelectFrame(None),
             Intent::SetViewport { viewport } => Action::SetViewport(viewport),
             Intent::SetFilter { text } => Action::SetFilter(text.into()),
             Intent::FilterInstrumented { on } => Action::FilterInstrumented(on),

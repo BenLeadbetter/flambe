@@ -18,6 +18,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::browser::Browser;
+use crate::callstack::CallStack;
 use crate::viewport::Viewport;
 
 /// Where the attachment and the recording are.
@@ -114,6 +115,17 @@ pub enum Pane {
     /// The symbol browser.
     #[default]
     Browser,
+    /// The call-stack tab: how the selected call was reached.
+    CallStack,
+}
+
+/// Which of the tabs beside the inspector is shown: the last of them to have
+/// had the focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub enum Tab {
+    #[default]
+    Symbols,
+    CallStack,
 }
 
 /// A function in the instrumented set, or on its way in or out.
@@ -140,8 +152,13 @@ pub struct Model {
     /// The call selected in the flame chart, in the capture on screen. Only
     /// ever one, and only in a frozen capture.
     pub selected: Option<CallRef>,
+    /// How the selected call was reached, for the call-stack tab. Built
+    /// when a call is selected, and `None` when none is.
+    pub call_stack: Option<CallStack>,
     /// The pane the keys go to.
     pub focus: Pane,
+    /// The tab shown below the inspector.
+    pub tab: Tab,
     /// What part of the capture the timeline shows. Kept snapped to the grid
     /// and the zoom steps.
     pub viewport: Viewport,

@@ -27,9 +27,10 @@ is the cargo workspace, with crates under `crates/`. `flambe-aquisition` is impl
 (M0–M2 — see [docs/m1-acquisition.md](docs/m1-acquisition.md)). `flambe-app`, `flambe-tui`
 and the `flambe` binary exist as M3: the store, logging, a shell that records and
 freezes, the thread lanes, the symbol browser, and a flame chart of instrumented calls
-with zoom, scroll and one selected call (see [docs/m3-app.md](docs/m3-app.md)). The
-probes take the stack of every instrumented call (`Capture::callers`), but the
-call-stack tab that shows them does not exist yet.
+with zoom, scroll and one selected call (see [docs/m3-app.md](docs/m3-app.md)). M4 is
+under way: the probes take the stack of every instrumented call (`Capture::callers`),
+and the call-stack tab shows the selected call's and instruments its callers (see
+[docs/m4-loop.md](docs/m4-loop.md)).
 `flambe-ipc` drives a running Flambé over a socket, and `flambe serve` / `flambe mcp`
 run it headless or as an MCP server (see [docs/remote-control.md](docs/remote-control.md)).
 

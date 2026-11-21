@@ -9,7 +9,8 @@ its call stack, instrument more, record again — in seconds, from the terminal.
 > and gets exact entry and exit events back on the same timeline. The TUI attaches,
 > records and freezes a capture, and draws thread lanes. Its symbol browser
 > instruments and uninstruments functions on the live process, and a flame chart under
-> the lanes shows their calls. The call-stack tab comes next. See
+> the lanes shows their calls. The call-stack tab shows how a selected call was
+> reached, and instruments its callers from there. See
 > [docs/design.md](docs/design.md) for the design, the
 > [roadmap](https://github.com/users/BenLeadbetter/projects/1) for what is planned, and
 > [docs/m1-acquisition.md](docs/m1-acquisition.md) for what has been measured. To

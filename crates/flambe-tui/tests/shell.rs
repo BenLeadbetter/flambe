@@ -6,8 +6,8 @@
 mod support;
 
 use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
-use flambe_app::{Action, Model, Notice, Pane};
-use flambe_aquisition::testing::Scripted;
+use flambe_app::{Action, FrameRef, Model, Notice, Pane};
+use flambe_aquisition::testing::{BASE, Scripted};
 use flambe_aquisition::{CallRef, RunState, ThreadId};
 use flambe_tui::Shell;
 use ratatui::Terminal;
@@ -170,5 +170,82 @@ fn keys_go_to_the_pane_with_the_focus() {
             },
             Action::EditFilter(true)
         ]
+    );
+}
+
+#[test]
+fn the_call_stack_tab_takes_the_browsers_place_until_the_browser_has_the_focus() {
+    let model = recording();
+    let right = |model: &Model| {
+        let text = flambe_tui::screen_text(model, 100, 20);
+        text.lines()
+            .nth(6)
+            .map(|l| l.chars().skip(65).collect::<String>())
+            .unwrap_or_default()
+    };
+    assert!(right(&model).starts_with("┌ Symbols"), "{}", right(&model));
+
+    let model = support::apply(model, [Action::Focus(Pane::CallStack)]);
+    assert!(
+        right(&model).starts_with("┌ Call stack"),
+        "{}",
+        right(&model)
+    );
+    let model = support::apply(model, [Action::Focus(Pane::Timeline)]);
+    assert!(
+        right(&model).starts_with("┌ Call stack"),
+        "it stays while the timeline has the keys: {}",
+        right(&model)
+    );
+    let model = support::apply(model, [Action::Focus(Pane::Browser)]);
+    assert!(right(&model).starts_with("┌ Symbols"), "{}", right(&model));
+}
+
+#[test]
+fn the_call_stack_tab_takes_its_keys_before_the_timeline() {
+    let (state, sent, shell) = mounted();
+    let frozen = support::recorded_with(
+        &[0x20],
+        vec![
+            Scripted::Stack {
+                id: 1,
+                parent: 0,
+                thread: 259,
+                frames: vec![BASE + 0x210],
+            },
+            Scripted::EnterFrom {
+                probe: 0,
+                thread: 259,
+                timestamp: 100,
+                stack: 1,
+            },
+            Scripted::Exit(0, 259, 200),
+        ],
+        0,
+        true,
+    );
+    let first = CallRef {
+        thread: ThreadId(259),
+        depth: 0,
+        index: 0,
+    };
+    let selected = support::apply(
+        frozen,
+        [
+            Action::SelectCall {
+                call: Some(first),
+                viewport: None,
+            },
+            Action::Focus(Pane::CallStack),
+        ],
+    );
+    state.set(selected);
+    // `j` selects the stack's frame, and the timeline, without the focus,
+    // does not move its call for `l`.
+    assert!(shell.handle_key(press(KeyCode::Char('j'), KeyModifiers::NONE)));
+    assert!(!shell.handle_key(press(KeyCode::Char('l'), KeyModifiers::NONE)));
+    assert_eq!(
+        sent.take(),
+        [Action::SelectFrame(Some(FrameRef { stack: 0, frame: 0 }))]
     );
 }
