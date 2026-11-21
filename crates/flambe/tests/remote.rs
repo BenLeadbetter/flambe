@@ -468,10 +468,10 @@ async fn a_batch_of_functions_is_traced_until_it_is_taken_out_together() {
     assert!(status.success(), "{status}");
 }
 
-/// Issue #6: a caller nobody instrumented, chosen from the call stack of a
-/// selected call, is traced in the next recording. Asserted on the model only.
+/// Issue #6: callers nobody instrumented, chosen as a range from the call
+/// stack of a selected call, are traced in the next recording. Asserted on the model only.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_caller_chosen_from_a_calls_stack_is_traced_in_the_next_recording() {
+async fn callers_chosen_from_a_calls_stack_are_traced_in_the_next_recording() {
     let (_target, pid) = start_demo_target(&[]);
     let socket = std::env::temp_dir().join(format!("fl-e2e-stack-{}.sock", std::process::id()));
     let mut flambe = Reap(
@@ -516,56 +516,74 @@ async fn a_caller_chosen_from_a_calls_stack_is_traced_in_the_next_recording() {
         .iter()
         .position(|w| w["this_call"] == true)
         .unwrap_or_else(|| panic!("the selected call's way: {stack}"));
-    let caller = &ways[way]["frames"][0];
-    assert_eq!(caller["name"], "flambe_probe_b", "{stack}");
-    let caller = caller["address"]
-        .as_u64()
-        .unwrap_or_else(|| panic!("where it starts is known: {stack}"));
+    let frames = &ways[way]["frames"];
+    assert_eq!(frames[0]["name"], "flambe_probe_b", "{stack}");
+    assert_eq!(frames[1]["name"], "flambe_probe_a", "{stack}");
+    let callers: Vec<u64> = [&frames[0], &frames[1]]
+        .map(|f| {
+            f["address"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("where it starts is known: {stack}"))
+        })
+        .into();
 
-    // Chosen from the stack, as the tab's `j` then `i` would.
+    // Both chosen from the stack as one range, as the tab's `j`, `J` then `i`
+    // would.
     client
         .intent(Intent::Focus {
             pane: Pane::CallStack,
         })
         .await
         .unwrap();
-    client
-        .intent(Intent::SelectFrame {
-            stack: way,
-            frame: 0,
+    for (frame, extend) in [(0, false), (1, true)] {
+        client
+            .intent(Intent::SelectFrame {
+                stack: way,
+                frame,
+                extend,
+            })
+            .await
+            .unwrap();
+    }
+    let model = client
+        .wait_until(TIMEOUT, |m| {
+            m["call_stack"]["selected"] == serde_json::json!({"stack": way, "frame": 1})
         })
         .await
         .unwrap();
-    let selected = serde_json::json!({"stack": way, "frame": 0});
+    assert_eq!(
+        model["call_stack"]["anchor"],
+        serde_json::json!({"stack": way, "frame": 0}),
+        "the range began at b: {model}"
+    );
     client
-        .wait_until(TIMEOUT, |m| m["call_stack"]["selected"] == selected)
+        .intent(Intent::InstrumentAll {
+            addresses: callers.clone(),
+        })
         .await
         .unwrap();
-    client
-        .intent(Intent::Instrument { address: caller })
-        .await
-        .unwrap();
-    let key = caller.to_string();
+    let keys: Vec<String> = callers.iter().map(u64::to_string).collect();
     let model = client
         .wait_until(TIMEOUT, |m| {
-            m["instrumented"][&key]["On"].is_u64() || m["notice"].is_object()
+            keys.iter().all(|key| m["instrumented"][key]["On"].is_u64()) || m["notice"].is_object()
         })
         .await
         .unwrap();
     assert!(model["notice"].is_null(), "{model}");
     assert_eq!(model["tab"], "CallStack", "{model}");
 
-    // The next recording has its calls: they are now the outermost, and the
-    // leaf's are made from inside them.
+    // The next recording has their calls: a's are now the outermost, reached
+    // from code nobody instrumented, and b's and the leaf's are made inside
+    // them.
     let capture = record(&mut client, |m| {
         m["capture"]["counts"]["function_enters"].as_u64() > Some(100)
     })
     .await;
     let worker = worker_thread(&capture);
     let stack = select_second_call(&mut client, worker).await;
-    assert_eq!(stack["function"], "flambe_probe_b", "{stack}");
+    assert_eq!(stack["function"], "flambe_probe_a", "{stack}");
     assert_eq!(
-        stack["ways"][0]["frames"][0]["name"], "flambe_probe_a",
+        stack["ways"][0]["frames"][0]["name"], "demo_target::work",
         "{stack}"
     );
 

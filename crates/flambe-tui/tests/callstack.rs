@@ -10,7 +10,7 @@ use flambe_aquisition::testing::Scripted;
 use flambe_aquisition::{CallRef, ProbeId, ThreadId};
 use flambe_tui::Component;
 use flambe_tui::callstack::{CallStackAction, CallStackTab, Props, View};
-use ratatui::style::Modifier;
+use ratatui::style::{Color, Modifier};
 use rpds::HashTrieMapSync;
 
 use support::harness::Harness;
@@ -54,6 +54,7 @@ fn stack(selected: Option<FrameRef>) -> CallStack {
         ]
         .into(),
         selected,
+        anchor: None,
     }
 }
 
@@ -167,29 +168,114 @@ fn j_and_k_move_through_every_stacks_frames() {
 }
 
 #[test]
-fn shift_j_and_k_move_a_stack_at_a_time() {
-    assert_eq!(key(&props(None, &[]), KeyCode::Char('J')), select(0, 0));
+fn braces_move_a_stack_at_a_time() {
+    let brace = |selected, code| key(&props(selected, &[]), KeyCode::Char(code));
+    assert_eq!(brace(None, '}'), select(0, 0));
+    assert_eq!(brace(Some(at(0, 1)), '}'), select(1, 0));
     assert_eq!(
-        key(&props(Some(at(0, 1)), &[]), KeyCode::Char('J')),
-        select(1, 0)
-    );
-    assert_eq!(
-        key(&props(Some(at(1, 0)), &[]), KeyCode::Char('J')),
+        brace(Some(at(1, 0)), '}'),
         None,
         "no later stack has frames"
     );
 
     assert_eq!(
-        key(&props(Some(at(1, 2)), &[]), KeyCode::Char('K')),
+        brace(Some(at(1, 2)), '{'),
         select(1, 0),
         "this stack's top first"
     );
+    assert_eq!(brace(Some(at(1, 0)), '{'), select(0, 0));
+    assert_eq!(brace(Some(at(0, 0)), '{'), None);
+    assert_eq!(brace(None, '{'), select(1, 0));
+}
+
+fn extend(stack: usize, frame: usize) -> Option<CallStackAction> {
+    Some(CallStackAction::Extend(at(stack, frame)))
+}
+
+#[test]
+fn shift_j_and_k_or_shift_arrows_extend_a_range_a_frame_at_a_time() {
+    assert_eq!(
+        key(&props(Some(at(0, 0)), &[]), KeyCode::Char('J')),
+        extend(0, 1)
+    );
+    assert_eq!(
+        key(&props(Some(at(0, 1)), &[]), KeyCode::Char('J')),
+        extend(1, 0),
+        "across stacks"
+    );
     assert_eq!(
         key(&props(Some(at(1, 0)), &[]), KeyCode::Char('K')),
-        select(0, 0)
+        extend(0, 1)
     );
-    assert_eq!(key(&props(Some(at(0, 0)), &[]), KeyCode::Char('K')), None);
-    assert_eq!(key(&props(None, &[]), KeyCode::Char('K')), select(1, 0));
+    assert_eq!(key(&props(None, &[]), KeyCode::Char('J')), extend(0, 0));
+    assert_eq!(
+        key(&props(Some(at(0, 0)), &[]), KeyCode::Char('K')),
+        None,
+        "at the top"
+    );
+
+    let shifted = |code| {
+        CallStackTab::on_key(
+            &props(Some(at(0, 1)), &[]),
+            &View::default(),
+            press(code, KeyModifiers::SHIFT),
+        )
+    };
+    assert_eq!(shifted(KeyCode::Down), extend(1, 0));
+    assert_eq!(shifted(KeyCode::Up), extend(0, 0));
+}
+
+/// [`props`], with a range from `anchor` to `selected`.
+fn ranged(anchor: FrameRef, selected: FrameRef, probes: &[(u64, Probe)]) -> Props {
+    let mut props = props(Some(selected), probes);
+    if let Some(stack) = &mut props.stack {
+        stack.anchor = Some(anchor);
+    }
+    props
+}
+
+#[test]
+fn i_on_a_range_toggles_all_of_it_as_one_batch() {
+    let on = Probe::On(ProbeId(1));
+    // `main`, then `detour` and `<unmapped>` in the next stack.
+    assert_eq!(
+        key(&ranged(at(0, 1), at(1, 1), &[]), KeyCode::Char('i')),
+        Some(CallStackAction::InstrumentAll(vec![0x30, 0x40])),
+        "every frame that can be"
+    );
+    assert_eq!(
+        key(&ranged(at(1, 1), at(0, 1), &[]), KeyCode::Char('i')),
+        Some(CallStackAction::InstrumentAll(vec![0x30, 0x40])),
+        "whichever way round it was picked"
+    );
+    // `main` twice, once in each stack.
+    let both = ranged(at(0, 1), at(1, 2), &[(0x30, on), (0x40, on)]);
+    assert_eq!(
+        key(&both, KeyCode::Char('i')),
+        Some(CallStackAction::UninstrumentAll(vec![0x30, 0x40])),
+        "a function the range lists twice is counted once"
+    );
+    assert_eq!(
+        key(
+            &ranged(at(0, 1), at(1, 0), &[(0x30, on), (0x40, Probe::Adding)]),
+            KeyCode::Char('i')
+        ),
+        None,
+        "left alone until the one on its way in lands"
+    );
+    assert_eq!(
+        key(&ranged(at(1, 1), at(1, 1), &[]), KeyCode::Char('i')),
+        None,
+        "nothing in it can be instrumented"
+    );
+}
+
+#[test]
+fn shift_i_is_the_selected_frames_stack_whatever_the_range() {
+    assert_eq!(
+        key(&ranged(at(0, 0), at(1, 0), &[]), KeyCode::Char('I')),
+        Some(CallStackAction::InstrumentAll(vec![0x40, 0x30]))
+    );
 }
 
 #[test]
@@ -281,6 +367,7 @@ fn a_function_a_stack_lists_twice_is_batched_once() {
             }]
             .into(),
             selected: Some(at(0, 0)),
+            anchor: None,
         }),
         instrumented: HashTrieMapSync::new_sync(),
         focused: true,
@@ -305,6 +392,7 @@ fn keys_are_ignored_without_the_focus_or_a_call() {
         KeyCode::Char('j'),
         KeyCode::Char('k'),
         KeyCode::Char('J'),
+        KeyCode::Char('}'),
         KeyCode::Char('i'),
         KeyCode::Char('I'),
         KeyCode::Esc,
@@ -383,6 +471,29 @@ fn the_selected_frame_is_reversed_and_an_unaddressed_one_dim() {
 }
 
 #[test]
+fn a_range_is_shaded_and_counted() {
+    let drawn = draw(&ranged(at(0, 1), at(1, 1), &[]), 40, 12);
+    assert!(row(&drawn, 1).contains("· 3 selected"), "{}", text(&drawn));
+    // The box, the summary, then the first stack's header, `b` and `main`.
+    assert!(row(&drawn, 3).contains("b"));
+    assert_eq!(drawn[(5, 3)].bg, Color::Reset, "b is not in it");
+    assert!(row(&drawn, 4).contains("main"));
+    assert_eq!(drawn[(5, 4)].bg, Color::DarkGray);
+    assert_eq!(drawn[(5, 5)].bg, Color::Reset, "nor is the next header");
+    assert_eq!(drawn[(5, 6)].bg, Color::DarkGray, "detour");
+    assert!(row(&drawn, 7).contains("<unmapped>"));
+    assert!(
+        drawn[(5, 7)].modifier.contains(Modifier::REVERSED),
+        "the selection"
+    );
+    assert!(row(&drawn, 8).contains("main"));
+    assert_eq!(drawn[(5, 8)].bg, Color::Reset, "past the selection");
+
+    let plain = text(&draw(&props(Some(at(0, 1)), &[]), 40, 12));
+    assert!(!plain.contains("selected"), "{plain}");
+}
+
+#[test]
 fn a_tiny_share_is_not_rounded_to_nothing() {
     let props = Props {
         stack: Some(CallStack {
@@ -401,6 +512,7 @@ fn a_tiny_share_is_not_rounded_to_nothing() {
             ]
             .into(),
             selected: None,
+            anchor: None,
         }),
         ..Props::default()
     };
@@ -414,7 +526,19 @@ fn a_tiny_share_is_not_rounded_to_nothing() {
 fn each_action_is_the_intent_of_the_same_name() {
     assert_eq!(
         Intent::from(CallStackAction::Select(Some(at(1, 2)))),
-        Intent::SelectFrame { stack: 1, frame: 2 }
+        Intent::SelectFrame {
+            stack: 1,
+            frame: 2,
+            extend: false
+        }
+    );
+    assert_eq!(
+        Intent::from(CallStackAction::Extend(at(1, 2))),
+        Intent::SelectFrame {
+            stack: 1,
+            frame: 2,
+            extend: true
+        }
     );
     assert_eq!(
         Intent::from(CallStackAction::Select(None)),
@@ -444,6 +568,20 @@ fn each_action_is_the_intent_of_the_same_name() {
 
 // ── mounted ──────────────────────────────────────────────────────────────────
 
+fn pick(at: FrameRef) -> Action {
+    Action::SelectFrame {
+        frame: Some(at),
+        extend: false,
+    }
+}
+
+fn extend_to(at: FrameRef) -> Action {
+    Action::SelectFrame {
+        frame: Some(at),
+        extend: true,
+    }
+}
+
 fn focused(stack: CallStack) -> Model {
     Model {
         call_stack: Some(stack),
@@ -457,13 +595,34 @@ fn mounted_keys_reach_the_store_as_its_actions() {
     let ui = Harness::<CallStackTab>::new(focused(stack(None)));
     ui.draw(40, 12);
     assert!(ui.press(KeyCode::Char('j')));
-    assert_eq!(ui.settle(), [Action::SelectFrame(Some(at(0, 0)))]);
-    assert!(ui.press(KeyCode::Char('J')));
-    assert_eq!(ui.settle(), [Action::SelectFrame(Some(at(1, 0)))]);
+    assert_eq!(ui.settle(), [pick(at(0, 0))]);
+    assert!(ui.press(KeyCode::Char('}')));
+    assert_eq!(ui.settle(), [pick(at(1, 0))]);
     assert!(ui.press(KeyCode::Char('i')));
     assert_eq!(ui.sent(), [Action::Instrument(0x40)]);
     assert!(ui.press(KeyCode::Char('I')));
     assert_eq!(ui.sent(), [Action::InstrumentAll([0x40, 0x30].into())]);
+
+    // A range back up into the first stack, through the real reducer.
+    assert!(ui.press(KeyCode::Char('K')));
+    assert_eq!(ui.settle(), [extend_to(at(0, 1))]);
+    assert!(ui.press(KeyCode::Char('K')));
+    assert_eq!(ui.settle(), [extend_to(at(0, 0))]);
+    let stack = ui.model().call_stack.unwrap();
+    assert_eq!(stack.anchor, Some(at(1, 0)));
+    assert_eq!(stack.range(), Some(0..=2));
+    assert!(ui.press(KeyCode::Char('i')));
+    assert_eq!(
+        ui.sent(),
+        [Action::InstrumentAll([0x20, 0x30, 0x40].into())]
+    );
+    assert!(ui.press(KeyCode::Char('j')));
+    ui.settle();
+    assert_eq!(
+        ui.model().call_stack.unwrap().anchor,
+        None,
+        "a plain move drops it"
+    );
     assert!(!ui.press(KeyCode::Char('x')));
 }
 
@@ -501,7 +660,7 @@ fn mounted_the_selection_scrolls_into_view_with_its_stacks_header() {
     assert_eq!(ui.view(|v| v.top), 5, "the last stack's header shows too");
     assert!(drawn.contains("stack not captured"), "{drawn}");
 
-    assert!(ui.press(KeyCode::Char('K')));
+    assert!(ui.press(KeyCode::Char('{')));
     ui.settle();
     ui.draw(40, 6);
     assert_eq!(ui.view(|v| v.top), 3, "the header above detour shows too");

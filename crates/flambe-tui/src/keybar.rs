@@ -120,7 +120,8 @@ pub fn line(props: &Props) -> Line<'static> {
             if props.selected {
                 keys.extend([
                     "[jk] frame",
-                    "[JK] stack",
+                    "[JK] range",
+                    "[{}] stack",
                     "[i] instrument",
                     "[I] whole stack",
                 ]);

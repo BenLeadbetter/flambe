@@ -10,6 +10,7 @@
 //! once per selection, at UI rate, and is a stored value, so the tab draws it
 //! and a remote client reads it with no walk of the capture.
 
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use flambe_aquisition::{CallRef, Capture};
@@ -25,6 +26,11 @@ pub struct CallStack {
     pub ways: Arc<[Way]>,
     /// The frame selected in the tab, if any.
     pub selected: Option<FrameRef>,
+    /// Where a range of selected frames began. The range is the frames listed
+    /// from here to [`selected`](CallStack::selected), across stacks, and the
+    /// instrumented set can be changed for all of it at once. `None` is no
+    /// range: only the selected frame.
+    pub anchor: Option<FrameRef>,
 }
 
 /// One distinct stack the function was called from.
@@ -113,6 +119,7 @@ impl CallStack {
             function: capture.function_name(slot.func).into(),
             ways,
             selected: None,
+            anchor: None,
         })
     }
 
@@ -124,6 +131,35 @@ impl CallStack {
     /// The selected frame.
     pub fn selected_frame(&self) -> Option<&Frame> {
         self.frame(self.selected?)
+    }
+
+    /// The range from the anchor to the selected frame, as positions in
+    /// [`frames`](CallStack::frames). `None` with no range.
+    ///
+    /// ```
+    /// # use flambe_app::callstack::{CallStack, Frame, Way};
+    /// # use flambe_app::FrameRef;
+    /// let frame = |name: &str| Frame { name: name.into(), address: None };
+    /// let way = |names: &[&str]| Way {
+    ///     calls: 1,
+    ///     this_call: false,
+    ///     frames: Some(names.iter().map(|n| frame(n)).collect()),
+    /// };
+    /// let stack = CallStack {
+    ///     function: "c".into(),
+    ///     ways: [way(&["b", "main"]), way(&["detour", "main"])].into(),
+    ///     selected: Some(FrameRef { stack: 0, frame: 1 }),
+    ///     anchor: Some(FrameRef { stack: 1, frame: 0 }),
+    /// };
+    /// // From `main` in the first stack to `detour` in the second.
+    /// assert_eq!(stack.range(), Some(1..=2));
+    /// assert_eq!(CallStack { anchor: None, ..stack }.range(), None);
+    /// ```
+    pub fn range(&self) -> Option<RangeInclusive<usize>> {
+        let position = |at: FrameRef| self.frames().position(|(f, _)| f == at);
+        let anchor = position(self.anchor?)?;
+        let selected = position(self.selected?)?;
+        Some(anchor.min(selected)..=anchor.max(selected))
     }
 
     /// Every frame, in the order the tab lists them: each way's callers,

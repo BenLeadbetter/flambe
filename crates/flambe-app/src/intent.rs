@@ -66,10 +66,16 @@
 //!     Action::InstrumentAll([16, 32].into())
 //! );
 //!
-//! // A frame of the selected call's stack, as `call_stack.ways` lists them.
+//! // A frame of the selected call's stack, as `call_stack.ways` lists them,
+//! // and a range to another. `extend` may be left out, and is then false.
+//! let frame = |stack, frame| Some(flambe_app::FrameRef { stack, frame });
 //! assert_eq!(
 //!     Action::from(parse(r#"{"SelectFrame":{"stack":1,"frame":0}}"#)?),
-//!     Action::SelectFrame(Some(flambe_app::FrameRef { stack: 1, frame: 0 }))
+//!     Action::SelectFrame { frame: frame(1, 0), extend: false }
+//! );
+//! assert_eq!(
+//!     Action::from(parse(r#"{"SelectFrame":{"stack":0,"frame":2,"extend":true}}"#)?),
+//!     Action::SelectFrame { frame: frame(0, 2), extend: true }
 //! );
 //! assert_eq!(parse(r#"{"Focus":{"pane":"CallStack"}}"#)?, Intent::Focus {
 //!     pane: flambe_app::Pane::CallStack,
@@ -122,8 +128,17 @@ pub enum Intent {
     /// (most common `0`), as the model's `call_stack.ways` lists them. The
     /// model's `call_stack.selected` is the selected frame. A frame's
     /// `address`, when it has one, is what `Instrument` takes to trace it.
-    SelectFrame { stack: usize, frame: usize },
-    /// Select no frame in the call-stack tab.
+    /// With `extend: true` the selection becomes a range of the frames listed,
+    /// across stacks, from `call_stack.anchor` (where the range began: the
+    /// selected frame, when there was no range) to this one. Without it, the
+    /// range is dropped.
+    SelectFrame {
+        stack: usize,
+        frame: usize,
+        #[serde(default)]
+        extend: bool,
+    },
+    /// Select no frame in the call-stack tab, and no range.
     ClearFrame,
     /// What the timeline shows: `"Fit"` (the whole capture), `{"Follow":
     /// {"per_column": d}}` (the newest time, `d` per column) or `{"At":
@@ -199,10 +214,18 @@ impl From<Intent> for Action {
                 call: None,
                 viewport: None,
             },
-            Intent::SelectFrame { stack, frame } => {
-                Action::SelectFrame(Some(FrameRef { stack, frame }))
-            }
-            Intent::ClearFrame => Action::SelectFrame(None),
+            Intent::SelectFrame {
+                stack,
+                frame,
+                extend,
+            } => Action::SelectFrame {
+                frame: Some(FrameRef { stack, frame }),
+                extend,
+            },
+            Intent::ClearFrame => Action::SelectFrame {
+                frame: None,
+                extend: false,
+            },
             Intent::SetViewport { viewport } => Action::SetViewport(viewport),
             Intent::SetFilter { text } => Action::SetFilter(text.into()),
             Intent::FilterInstrumented { on } => Action::FilterInstrumented(on),

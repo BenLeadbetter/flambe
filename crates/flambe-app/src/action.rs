@@ -47,8 +47,13 @@ pub enum Action {
         viewport: Option<Viewport>,
     },
     /// Select a frame in the call-stack tab, or with `None` select none. Only
-    /// a frame of [`Model::call_stack`](crate::Model::call_stack).
-    SelectFrame(Option<FrameRef>),
+    /// a frame of [`Model::call_stack`](crate::Model::call_stack). With
+    /// `extend`, the selection is a range from where it was to here: see
+    /// [`CallStack::anchor`](crate::CallStack::anchor).
+    SelectFrame {
+        frame: Option<FrameRef>,
+        extend: bool,
+    },
     /// What the timeline shows. See [`Viewport`].
     SetViewport(Viewport),
     /// The symbol browser's filter. See [`crate::browser::visible`]. The

@@ -194,11 +194,17 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
             }
             None
         }
-        Action::SelectFrame(frame) => {
+        Action::SelectFrame { frame, extend } => {
             if let Some(stack) = &mut model.call_stack {
                 // NOTE: only a frame the tab lists, so a remote client cannot
                 // select one that is not there.
                 if frame.is_none_or(|at| stack.frame(at).is_some()) {
+                    // NOTE: the first extending move starts the range where
+                    // the selection was. Selecting none drops it.
+                    stack.anchor = match frame {
+                        Some(_) if extend => stack.anchor.or(stack.selected),
+                        _ => None,
+                    };
                     stack.selected = frame;
                 }
             }

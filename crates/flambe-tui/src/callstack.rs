@@ -6,14 +6,15 @@
 //! The second of the two ways to choose what to instrument (docs/design.md
 //! §5): "this call is slow, how did we get here?" Callers nobody instrumented
 //! are listed, since they are what there is to choose from. `i` instruments
-//! the selected frame, and `I` the whole of its stack.
+//! the selected frame, or every frame of a range picked with `J` and `K` as in
+//! the browser, and `I` the whole of the selected frame's stack.
 
-use crossterm::event::{KeyCode, KeyEvent};
-use flambe_app::callstack::Way;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use flambe_app::callstack::{self, Way};
 use flambe_app::{CallStack, FrameRef, Intent, Model, Pane, Probe};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style, Stylize};
+use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use rpds::HashTrieMapSync;
@@ -51,7 +52,10 @@ pub struct View {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallStackAction {
+    /// A frame, or none, dropping any range.
     Select(Option<FrameRef>),
+    /// A frame, with the range from its anchor to here.
+    Extend(FrameRef),
     Instrument(u64),
     Uninstrument(u64),
     InstrumentAll(Vec<u64>),
@@ -61,9 +65,16 @@ pub enum CallStackAction {
 impl From<CallStackAction> for Intent {
     fn from(action: CallStackAction) -> Intent {
         match action {
-            CallStackAction::Select(Some(FrameRef { stack, frame })) => {
-                Intent::SelectFrame { stack, frame }
-            }
+            CallStackAction::Select(Some(FrameRef { stack, frame })) => Intent::SelectFrame {
+                stack,
+                frame,
+                extend: false,
+            },
+            CallStackAction::Extend(FrameRef { stack, frame }) => Intent::SelectFrame {
+                stack,
+                frame,
+                extend: true,
+            },
             CallStackAction::Select(None) => Intent::ClearFrame,
             CallStackAction::Instrument(address) => Intent::Instrument { address },
             CallStackAction::Uninstrument(address) => Intent::Uninstrument { address },
@@ -96,13 +107,22 @@ impl Component for CallStackTab {
             return None;
         }
         let stack = props.stack.as_ref()?;
+        // NOTE: as in the browser, only a one-frame move extends a range, so
+        // a batch is always picked a frame at a time.
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let select = |step: Step| moved(stack, step).map(|at| CallStackAction::Select(Some(at)));
+        let extend = |step: Step| moved(stack, step).map(CallStackAction::Extend);
         match key.code {
-            KeyCode::Char('j') | KeyCode::Down => step(stack, Step::Next),
-            KeyCode::Char('k') | KeyCode::Up => step(stack, Step::Previous),
-            KeyCode::Char('J') => step(stack, Step::NextStack),
-            KeyCode::Char('K') => step(stack, Step::PreviousStack),
-            KeyCode::Home => step(stack, Step::First),
-            KeyCode::End => step(stack, Step::Last),
+            KeyCode::Down if shift => extend(Step::Next),
+            KeyCode::Up if shift => extend(Step::Previous),
+            KeyCode::Char('j') | KeyCode::Down => select(Step::Next),
+            KeyCode::Char('k') | KeyCode::Up => select(Step::Previous),
+            KeyCode::Char('J') => extend(Step::Next),
+            KeyCode::Char('K') => extend(Step::Previous),
+            KeyCode::Char('}') => select(Step::NextStack),
+            KeyCode::Char('{') => select(Step::PreviousStack),
+            KeyCode::Home => select(Step::First),
+            KeyCode::End => select(Step::Last),
             KeyCode::Esc => stack.selected.map(|_| CallStackAction::Select(None)),
             KeyCode::Char('i') => toggle(props),
             KeyCode::Char('I') => toggle_stack(props),
@@ -148,9 +168,9 @@ enum Step {
     Last,
 }
 
-/// The selection a move ends on, or `None` if it goes nowhere. With nothing
+/// The frame a move ends on, or `None` if it goes nowhere. With nothing
 /// selected, moving down selects the first frame and up the last.
-fn step(stack: &CallStack, step: Step) -> Option<CallStackAction> {
+fn moved(stack: &CallStack, step: Step) -> Option<FrameRef> {
     // NOTE: a walk over one function's stacks, built when its call was
     // selected; it does not grow with the capture.
     let frames: Vec<FrameRef> = stack.frames().map(|(at, _)| at).collect();
@@ -169,13 +189,19 @@ fn step(stack: &CallStack, step: Step) -> Option<CallStackAction> {
         (Step::NextStack, Some(here)) => frames[here + 1..].iter().find(|f| f.frame == 0),
         (Step::PreviousStack, Some(here)) => frames[..here].iter().rfind(|f| f.frame == 0),
     }?;
-    (Some(*next) != stack.selected).then_some(CallStackAction::Select(Some(*next)))
+    (Some(*next) != stack.selected).then_some(*next)
 }
 
 /// `i`: instrument the selected frame's function, or uninstrument it. Nothing
 /// for a frame whose function's start is not known, or while a change to it is
-/// already on its way.
+/// already on its way. With a range, the same for all of it, as one batch.
 fn toggle(props: &Props) -> Option<CallStackAction> {
+    let stack = props.stack.as_ref()?;
+    if let Some(range) = stack.range() {
+        let len = range.end() - range.start() + 1;
+        let frames = stack.frames().skip(*range.start()).take(len);
+        return toggle_frames(props, frames.map(|(_, f)| f));
+    }
     match props.selected_mark()? {
         (address, Mark::Off) => Some(CallStackAction::Instrument(address)),
         (address, Mark::On) => Some(CallStackAction::Uninstrument(address)),
@@ -184,18 +210,21 @@ fn toggle(props: &Props) -> Option<CallStackAction> {
 }
 
 /// `I`: the same for every frame of the selected frame's stack, as one batch.
-/// See [`toggle_batch`]. Frames that cannot be instrumented are left out, and
-/// a function the stack lists twice, such as by recursion, is counted once.
 fn toggle_stack(props: &Props) -> Option<CallStackAction> {
     let stack = props.stack.as_ref()?;
     let way = stack.ways.get(stack.selected?.stack)?;
+    toggle_frames(props, way.frames.iter().flat_map(|f| f.iter()))
+}
+
+/// Toggle these frames' functions as one batch: see [`toggle_batch`]. Frames
+/// that cannot be instrumented are left out, and a function listed twice, such
+/// as by recursion or by two stacks, is counted once.
+fn toggle_frames<'a>(
+    props: &Props,
+    frames: impl Iterator<Item = &'a callstack::Frame>,
+) -> Option<CallStackAction> {
     let mut functions: Vec<(u64, Mark)> = Vec::new();
-    for address in way
-        .frames
-        .iter()
-        .flat_map(|f| f.iter())
-        .filter_map(|f| f.address)
-    {
+    for address in frames.filter_map(|f| f.address) {
         if functions.iter().all(|&(a, _)| a != address) {
             functions.push((address, Mark::of(&props.instrumented, address)));
         }
@@ -206,14 +235,18 @@ fn toggle_stack(props: &Props) -> Option<CallStackAction> {
     })
 }
 
-/// How many ways, and how many calls in all.
+/// How many ways, how many calls in all, and how many frames a range holds.
 fn summary_line(stack: &CallStack) -> Line<'static> {
     let calls: u64 = stack.ways.iter().map(|w| w.calls).sum();
     let ways = match stack.ways.len() {
         1 => "1 way".to_string(),
         n => format!("{n} ways"),
     };
-    Line::from(format!("reached {ways} · {calls} calls"))
+    let mut line = format!("reached {ways} · {calls} calls");
+    if let Some(range) = stack.range() {
+        line.push_str(&format!(" · {} selected", range.count()));
+    }
+    Line::from(line)
 }
 
 /// One line of the list.
@@ -269,6 +302,19 @@ fn draw_rows(props: &Props, stack: &CallStack, view: &mut View, frame: &mut Fram
     }
     view.top = view.top.min(rows.len().saturating_sub(height));
 
+    let ranged: Vec<FrameRef> = match stack.range() {
+        Some(range) => {
+            let len = range.end() - range.start() + 1;
+            stack
+                .frames()
+                .skip(*range.start())
+                .take(len)
+                .map(|(at, _)| at)
+                .collect()
+        }
+        None => Vec::new(),
+    };
+
     let lines: Vec<Line> = rows
         .iter()
         .skip(view.top)
@@ -279,6 +325,9 @@ fn draw_rows(props: &Props, stack: &CallStack, view: &mut View, frame: &mut Fram
                 let line = frame_line(props, stack, *at);
                 if Some(*at) == stack.selected {
                     line.style(Style::default().add_modifier(Modifier::REVERSED))
+                } else if ranged.contains(at) {
+                    // NOTE: shaded as the browser shades its range.
+                    line.style(Style::default().bg(Color::DarkGray))
                 } else {
                     line
                 }

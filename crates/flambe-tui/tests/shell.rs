@@ -246,6 +246,9 @@ fn the_call_stack_tab_takes_its_keys_before_the_timeline() {
     assert!(!shell.handle_key(press(KeyCode::Char('l'), KeyModifiers::NONE)));
     assert_eq!(
         sent.take(),
-        [Action::SelectFrame(Some(FrameRef { stack: 0, frame: 0 }))]
+        [Action::SelectFrame {
+            frame: Some(FrameRef { stack: 0, frame: 0 }),
+            extend: false
+        }]
     );
 }

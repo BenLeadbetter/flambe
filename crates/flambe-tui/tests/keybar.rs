@@ -154,7 +154,7 @@ fn the_bar_lists_what_the_keys_do_now() {
     });
     assert!(
         call_stack.starts_with(
-            "[space] record  [jk] frame  [JK] stack  [i] instrument  [I] whole stack  [T] timeline  [B] symbols  [q] quit"
+            "[space] record  [jk] frame  [JK] range  [{}] stack  [i] instrument  [I] whole stack  [T] timeline  [B] symbols  [q] quit"
         ),
         "{call_stack}"
     );

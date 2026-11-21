@@ -365,6 +365,20 @@ fn frame(stack: usize, frame: usize) -> FrameRef {
     FrameRef { stack, frame }
 }
 
+fn pick(at: FrameRef) -> Action {
+    Action::SelectFrame {
+        frame: Some(at),
+        extend: false,
+    }
+}
+
+fn extend_to(at: FrameRef) -> Action {
+    Action::SelectFrame {
+        frame: Some(at),
+        extend: true,
+    }
+}
+
 #[test]
 fn selecting_a_call_shows_how_its_function_was_reached() {
     assert_eq!(stacked().call_stack, None, "no call is selected");
@@ -395,10 +409,7 @@ fn selecting_a_call_shows_how_its_function_was_reached() {
 
 #[test]
 fn only_a_frame_the_stack_lists_can_be_selected() {
-    let (model, commands) = run(
-        stacked(),
-        [select(call(0, 0)), Action::SelectFrame(Some(frame(0, 1)))],
-    );
+    let (model, commands) = run(stacked(), [select(call(0, 0)), pick(frame(0, 1))]);
     assert!(commands.is_empty());
     assert_eq!(
         model.call_stack.as_ref().unwrap().selected,
@@ -406,7 +417,7 @@ fn only_a_frame_the_stack_lists_can_be_selected() {
     );
 
     for missing in [frame(0, 2), frame(1, 0), frame(2, 0)] {
-        let (after, _) = run(model.clone(), [Action::SelectFrame(Some(missing))]);
+        let (after, _) = run(model.clone(), [pick(missing)]);
         assert_eq!(
             after.call_stack.unwrap().selected,
             Some(frame(0, 1)),
@@ -414,19 +425,74 @@ fn only_a_frame_the_stack_lists_can_be_selected() {
         );
     }
 
-    let (model, _) = run(model, [Action::SelectFrame(None)]);
+    let (model, _) = run(
+        model,
+        [Action::SelectFrame {
+            frame: None,
+            extend: false,
+        }],
+    );
     assert_eq!(model.call_stack.unwrap().selected, None);
 
-    let (model, _) = run(stacked(), [Action::SelectFrame(Some(frame(0, 0)))]);
+    let (model, _) = run(stacked(), [pick(frame(0, 0))]);
     assert_eq!(model.call_stack, None, "with no call there is no frame");
 }
 
 #[test]
-fn the_frame_is_kept_for_the_same_call_and_dropped_for_another() {
+fn extending_the_frame_selection_anchors_a_range_where_it_was() {
     let (model, _) = run(
         stacked(),
-        [select(call(0, 0)), Action::SelectFrame(Some(frame(0, 1)))],
+        [
+            select(call(0, 0)),
+            pick(frame(0, 0)),
+            extend_to(frame(0, 1)),
+        ],
     );
+    let stack = model.call_stack.clone().unwrap();
+    assert_eq!(stack.anchor, Some(frame(0, 0)));
+    assert_eq!(stack.selected, Some(frame(0, 1)));
+    assert_eq!(stack.range(), Some(0..=1));
+
+    let (back, _) = run(model.clone(), [extend_to(frame(0, 0))]);
+    let back = back.call_stack.unwrap();
+    assert_eq!(back.anchor, Some(frame(0, 0)), "the anchor stays put");
+    assert_eq!(back.range(), Some(0..=0));
+
+    let (missing, _) = run(model.clone(), [extend_to(frame(1, 0))]);
+    assert_eq!(missing.call_stack, model.call_stack, "nothing changes");
+
+    let (same, _) = run(model.clone(), [select(call(0, 0))]);
+    assert_eq!(same.call_stack, model.call_stack, "the same call keeps it");
+
+    let (plain, _) = run(model.clone(), [pick(frame(0, 0))]);
+    assert_eq!(
+        plain.call_stack.unwrap().anchor,
+        None,
+        "a plain move drops it"
+    );
+
+    let (none, _) = run(
+        model,
+        [Action::SelectFrame {
+            frame: None,
+            extend: true,
+        }],
+    );
+    let none = none.call_stack.unwrap();
+    assert_eq!((none.selected, none.anchor), (None, None));
+}
+
+#[test]
+fn an_extending_first_move_selects_one_frame() {
+    let (model, _) = run(stacked(), [select(call(0, 0)), extend_to(frame(0, 1))]);
+    let stack = model.call_stack.unwrap();
+    assert_eq!(stack.anchor, None, "there was nowhere to anchor it");
+    assert_eq!(stack.range(), None);
+}
+
+#[test]
+fn the_frame_is_kept_for_the_same_call_and_dropped_for_another() {
+    let (model, _) = run(stacked(), [select(call(0, 0)), pick(frame(0, 1))]);
     let (same, _) = run(model.clone(), [select(call(0, 0))]);
     assert_eq!(same.call_stack.unwrap().selected, Some(frame(0, 1)));
 
