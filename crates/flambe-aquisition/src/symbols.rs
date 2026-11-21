@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rpds::VectorSync;
 
-use object::{Object, ObjectSegment, ObjectSymbol, SymbolKind};
+use object::{Object, ObjectSection, ObjectSegment, ObjectSymbol, SectionFlags, SectionKind};
 
 /// One module loaded in the target.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,12 +203,29 @@ fn text_symbols<'d>(obj: &object::File<'d>) -> impl Iterator<Item = (u64, &'d st
         if symbol.address() == 0 || !symbol.is_definition() {
             return None;
         }
-        if !matches!(symbol.kind(), SymbolKind::Text | SymbolKind::Unknown) {
+        let section = obj.section_by_index(symbol.section_index()?).ok()?;
+        if !holds_code(&section) {
             return None;
         }
         let raw = symbol.name().ok()?;
         (!raw.is_empty()).then_some((symbol.address(), raw))
     })
+}
+
+/// Whether `section` holds machine code, by the flags the linker sets on it.
+///
+/// NOTE: not by `object`'s `SectionKind`, which names only the sections it
+/// knows and calls the rest unknown. Data sections it does not know, such as
+/// `__DATA_CONST,__const`, came through as code: issue #34.
+fn holds_code(section: &object::Section<'_, '_>) -> bool {
+    use object::macho::{S_ATTR_PURE_INSTRUCTIONS, S_ATTR_SOME_INSTRUCTIONS};
+
+    match section.flags() {
+        SectionFlags::MachO { flags } => {
+            flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) != 0
+        }
+        _ => section.kind() == SectionKind::Text,
+    }
 }
 
 /// Pick the arm64 slice out of a universal ("fat") binary, or return the whole
@@ -879,5 +896,56 @@ mod tests {
     #[test]
     fn the_marker_function_is_not_optimised_away() {
         assert_eq!(a_locally_defined_marker_function(1), 2654435761);
+    }
+
+    /// Pointers to fix up at load, so the linker puts this in
+    /// `__DATA_CONST,__const`: where a C++ class's static data members live,
+    /// such as Qt's `staticMetaObject`.
+    #[used]
+    static A_LOCALLY_DEFINED_MARKER_TABLE: [&str; 2] = ["a", "b"];
+
+    /// Issue #34: a data symbol is not a function. Offered as one, it could be
+    /// instrumented, and a probe written over data can abort the target.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn data_symbols_are_not_functions() {
+        let exe = std::env::current_exe().expect("test binary path");
+        let section = with_object(&exe, |obj| {
+            let symbol = obj
+                .symbols()
+                .find(|s| {
+                    s.name()
+                        .is_ok_and(|n| n.contains("A_LOCALLY_DEFINED_MARKER_TABLE"))
+                })
+                .expect("the marker table is in the symbol table");
+            let section = obj
+                .section_by_index(symbol.section_index().expect("in a section"))
+                .expect("its section");
+            format!(
+                "{},{}",
+                section.segment_name().ok().flatten().unwrap_or_default(),
+                section.name().unwrap_or_default()
+            )
+        })
+        .expect("read own symbol table");
+        assert_eq!(section, "__DATA_CONST,__const", "where the test expects it");
+
+        let symbols = with_object(&exe, |obj| {
+            text_symbols(obj)
+                .map(|(_, raw)| raw.to_string())
+                .collect::<Vec<_>>()
+        })
+        .expect("read own symbol table");
+        let data: Vec<_> = symbols
+            .iter()
+            .filter(|raw| raw.contains("A_LOCALLY_DEFINED_MARKER_TABLE"))
+            .collect();
+        assert!(data.is_empty(), "listed as functions: {data:?}");
+        assert!(
+            symbols
+                .iter()
+                .any(|raw| raw.contains("a_locally_defined_marker_function")),
+            "a function in the same binary is still listed"
+        );
     }
 }
