@@ -1,5 +1,5 @@
 ---
-name: architecture
+name: flambe-architecture
 description: Flambé's store architecture and value-semantics rules. Use this whenever you write or change code in flambe-app or flambe-tui (actions, the reducer, effects, Deps, the model, views, key bindings), and whenever you define or change any type that could end up in the model, including types in flambe-aquisition such as Capture. Also use it for design questions like "where should this logic live?", "how does a keypress reach the model?" or "can I store X in the model?", even if the user never says "architecture".
 ---
 
@@ -75,8 +75,8 @@ arrays.
 ## Where the rest lives
 
 - Acquisition-side rules (one timeline, the `Backend` trait, the hot path): the
-  `acquisition` skill.
+  `flambe-acquisition` skill.
 - How UI is built and tested (`flambe-tui` components, props, local actions): the
-  `ui-components` skill.
-- How to prove a change works: the `verification` skill.
+  `flambe-ui-components` skill.
+- How to prove a change works: the `flambe-verification` skill.
 - The design itself: docs/design.md, and `docs/m3-app.md` for the app's current state.

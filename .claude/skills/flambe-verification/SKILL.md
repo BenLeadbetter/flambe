@@ -1,5 +1,5 @@
 ---
-name: verification
+name: flambe-verification
 description: How to prove a change to Flambé works. Use this before you report any Flambé work as done, fixed or complete, and whenever you decide how to test something. That includes writing or choosing tests, checking a bug fix, running the flambe binary against the demo target, driving Flambé through its MCP server or IPC socket, writing E2E tests that run it headless, reading Flambé's logs to confirm behaviour, and checking that a measurement is right. Use it even when the user only asks "does it work?" or "is this done?".
 ---
 
@@ -16,8 +16,8 @@ once.
 
 - reducer behaviour (`crates/flambe-app/tests/reducer.rs`)
 - projections and the profile model
-- UI components, each from its props alone, as the `ui-components` skill describes.
-  `crates/flambe-tui/tests/timeline.rs` shows the pattern.
+- UI components, each from its props alone, as the `flambe-ui-components` skill
+  describes. `crates/flambe-tui/tests/timeline.rs` shows the pattern.
 
 `flambe_aquisition::testing` has `Scripted` backends and `session_with` for building sessions without a process.
 
@@ -43,7 +43,7 @@ them for what the lower rungs can't reach:
 - a live attach through the binary: CLI, logging, the acquisition thread, a real target
 - the whole loop a user runs (attach, record, freeze, select), checked on the model.
   New E2E tests do not assert on the screen: the UI is covered at the component
-  boundary (see the `ui-components` skill).
+  boundary (see the `flambe-ui-components` skill).
 - process lifecycle, such as the target exiting mid-capture (issue #1), or Flambé
   detaching cleanly on quit
 

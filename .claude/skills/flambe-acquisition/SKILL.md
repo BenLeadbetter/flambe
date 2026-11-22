@@ -1,5 +1,5 @@
 ---
-name: acquisition
+name: flambe-acquisition
 description: Rules for Flambé's acquisition layer, which is how events get out of a live process. Use this whenever you touch flambe-aquisition or anything that produces or consumes events, such as the sampler, a backend (Frida, DTrace, samply), the Backend trait, EventKind, EventLog, the profile model, Gecko import, interning, or the drain loop. Also use it when attach, task_for_pid, SIP, code signing or entitlements come up, or when performance on the event path is the question, even if the user doesn't name the crate.
 ---
 
@@ -40,13 +40,13 @@ faster.
 - Use `Copy` plain old data on the event path.
 - Don't log per event. A `debug!` in the drain loop is an allocation and a lock in the
   hottest code in the project. Count instead, and report the counters at `info!` when
-  the capture freezes (see the `logging` skill).
+  the capture freezes (see the `flambe-logging` skill).
 
 Correctness comes first, but don't design something that obviously can't handle the
 volume.
 
 Types here that could end up in the store also follow the value rules in the
-`architecture` skill. `EventLog`'s flat row `Vec` is the one named exception.
+`flambe-architecture` skill. `EventLog`'s flat row `Vec` is the one named exception.
 
 ## Build on existing engines
 

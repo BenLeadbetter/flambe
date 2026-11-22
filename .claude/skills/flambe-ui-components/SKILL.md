@@ -1,5 +1,5 @@
 ---
-name: ui-components
+name: flambe-ui-components
 description: Flambé's UI component policy. Use this whenever you write, change, review or test anything in flambe-tui (a view, widget, panel, pane, key binding, the shell's layout or key routing, the remote-control screen), and whenever you add a new piece of UI such as the symbol browser, flame graph or call-stack tab. Also use it for questions like "where does this UI state live?", "how does a key reach the store?" or "how do I test this view?", even if the user never says "component".
 ---
 
@@ -13,7 +13,7 @@ The rules that matter most:
 The trait is `flambe_tui::Component` (`crates/flambe-tui/src/component.rs`). A component
 is a marker type with four associated pieces:
 
-- **`Props`**: what it draws. A stored value, following the `architecture` skill:
+- **`Props`**: what it draws. A stored value, following the `flambe-architecture` skill:
   `Arc<str>` not `String`, `rpds::VectorSync` not `Vec`, cheap `PartialEq`.
 - **`props(&Model) -> Props`**: the selector. `Mounted` zooms the model's `Reader`
   with it.
@@ -65,5 +65,5 @@ context (`harness::Sent`).
 
 **E2E tests assert on the model, not the screen.** The UI is covered exhaustively at the
 component boundary, which is the justification. Don't add new `screen` assertions to
-`crates/flambe/tests/`. The `verification` skill covers the rest of how to prove a
-change.
+`crates/flambe/tests/`. The `flambe-verification` skill covers the rest of how to prove
+a change.

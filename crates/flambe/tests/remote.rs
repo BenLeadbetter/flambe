@@ -2,7 +2,7 @@
 //! `demo-target`, driven over its socket the way a script or an agent would.
 //!
 //! Like the acquisition crate's integration tests this attaches to a real
-//! process, so it needs whatever those need (see the `acquisition` skill).
+//! process, so it needs whatever those need (see the `flambe-acquisition` skill).
 
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;

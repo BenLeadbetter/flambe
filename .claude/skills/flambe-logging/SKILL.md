@@ -1,5 +1,5 @@
 ---
-name: logging
+name: flambe-logging
 description: Flambé's tracing and logging conventions. Use this whenever you add, change or remove a tracing call (error!, warn!, info!, debug!, spans), add a meaningful new code path that should log, set up or touch log sinks, or debug Flambé through its own logs. Use it in any crate, and even if the user only says "add some logging" or "why isn't this showing up in the log".
 ---
 

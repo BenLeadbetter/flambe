@@ -1,5 +1,5 @@
 ---
-name: issues
+name: flambe-issues
 description: How Flambé's bugs, features, open design questions and roadmap are tracked, which is on GitHub. Use this whenever the conversation turns to a bug (reporting, filing, triaging, reproducing, fixing or closing one, the user describing broken behaviour like "it hangs" or "this is wrong", or you confirming a defect while working), a feature request or idea, an open design question, a spike, a milestone (M3, M4, launch mode, M5), the roadmap or the plan, or "what's next", "what's left" and "what should we work on". Also use it before starting a piece of planned work, when work turns up something that should be tracked, and for a commit or PR that closes an issue. Use it even if the user never says "issue", "GitHub" or "roadmap".
 ---
 

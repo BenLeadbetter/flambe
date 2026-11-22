@@ -22,10 +22,10 @@ points, both uniflow types:
   `props(&Model) -> Props` selector. `Mounted` zooms the model's `Reader` into a
   `Reader<Props>` with uniflow's `Reader::map`. A component never sees the whole
   model, a store, a session or a backend.
-- **Props are stored values.** They follow the architecture skill's rules: plain data,
-  `Arc`, or `rpds` (`VectorSync`, `HashTrieMapSync`), never `Vec` or `String`. That keeps
-  them cheap to clone and cheap to compare. A list of rows is an `rpds::VectorSync`, so
-  it scales to tens of thousands of rows.
+- **Props are stored values.** They follow the `flambe-architecture` skill's rules:
+  plain data, `Arc`, or `rpds` (`VectorSync`, `HashTrieMapSync`), never `Vec` or
+  `String`. That keeps them cheap to clone and cheap to compare. A list of rows is an
+  `rpds::VectorSync`, so it scales to tens of thousands of rows.
 - **A list too long for that is an index, not rows.** A large target has hundreds of
   thousands of functions, and building a row for each on a change takes seconds. The
   symbol browser's props hold `Rows`: the function list, which of it a filter shows,

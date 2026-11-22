@@ -1,12 +1,13 @@
 # CLAUDE.md
 
-Guidance for Claude Code working in this repository. Detailed rules live in
-project skills under `.claude/skills/` and load when the work needs them:
-`architecture` (flambe-app, the store, stored types), `ui-components` (flambe-tui: the
-component policy and how UI is tested), `acquisition` (backends, the event path, macOS
-permissions), `verification` (testing and proving work done), `logging`
-(tracing conventions) and `issues` (bugs, features, open questions and the roadmap, all
-on GitHub).
+Guidance for Claude Code working in this repository. Detailed rules live in project
+skills under `.claude/skills/` and load when the work needs them: `flambe-architecture`
+(flambe-app, the store, stored types), `flambe-ui-components` (flambe-tui: the component
+policy and how UI is tested), `flambe-acquisition` (backends, the event path, macOS
+permissions), `flambe-verification` (testing and proving work done), `flambe-logging`
+(tracing conventions), `flambe-coding-guidelines` (the Rust coding guidelines in
+CONTRIBUTING.md) and `flambe-issues` (bugs, features, open questions and the roadmap,
+all on GitHub).
 
 ## What this project is
 
@@ -20,7 +21,7 @@ Thread lanes show run state only, and no view draws sampled stacks.
 Read [docs/design.md](docs/design.md) before doing design work — it holds the thesis,
 the architecture and the settled design questions. What is planned and what is open
 (features, bugs, open questions, the milestones) lives on GitHub, not in the repo: see
-the `issues` skill. [README.md](README.md) is the user-facing pitch.
+the `flambe-issues` skill. [README.md](README.md) is the user-facing pitch.
 
 **Where the code is.** `spikes/m0/` holds the (finished) viability spike. The repo root
 is the cargo workspace, with crates under `crates/`. `flambe-aquisition` is implemented
@@ -65,9 +66,9 @@ view is a design change for the user to make, not an improvement to slip in.
 ## Always
 
 - **Never write to stdout or stderr.** The TUI owns the terminal and a stray `println!`
-  corrupts the display. Logs go through `tracing` (see the `logging` skill).
+  corrupts the display. Logs go through `tracing` (see the `flambe-logging` skill).
 - **Before reporting work complete,** run `just test` and `cargo clippy` (warnings are
-  failures) and say plainly if something fails. The `verification` skill says how to
-  prove a change beyond that.
+  failures) and say plainly if something fails. The `flambe-verification` skill says how
+  to prove a change beyond that.
 - **macOS on Apple Silicon is the only supported target.** Do not silently widen the
   supported-platform claims in README.md.

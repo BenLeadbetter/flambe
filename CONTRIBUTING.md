@@ -106,6 +106,45 @@ The formatters rewrite files in place. When a hook changes something, the commit
 look at the changes, stage them and commit again. `just check` runs every hook over the
 whole repo, and `just uninstall-hooks` removes them.
 
+## Coding guidelines
+
+These are the rules for Flambé's own code, on top of `cargo fmt` and clippy.
+
+### Alias `flambe_*` crates
+
+Import a `flambe_*` crate under a module-level alias, its name without the `flambe_`
+prefix, and name its items through the alias. The prefix says nothing inside this
+workspace, so it is noise on every path.
+
+```rust
+use flambe_aquisition as aquisition;
+use flambe_flat as flat;
+
+fn threads(capture: &aquisition::Capture) -> flat::FlatSet<aquisition::ThreadId> {
+    // ...
+}
+```
+
+not
+
+```rust
+fn threads(capture: &flambe_aquisition::Capture) -> flambe_flat::FlatSet<flambe_aquisition::ThreadId> {
+    // ...
+}
+```
+
+### Prefer flat maps and sets
+
+Use `flambe_flat::FlatMap` and `flambe_flat::FlatSet` instead of `std`'s `HashMap`,
+`HashSet`, `BTreeMap` and `BTreeSet`. They keep their items in one sorted `Vec`, which
+beats a hash table or a B-tree until a map holds many tens of thousands of items. The
+[crate docs](crates/flambe-flat/src/lib.rs) say when a `std` map has earned its place: a
+large map inserted into one item at a time, in no particular order. Say so in a `NOTE:`
+where you use one. Two exceptions:
+
+- When the keys are dense small indices, such as ids from a counter, index a plain `Vec`.
+- Keep the persistent `rpds` maps where a value must clone cheaply, as a capture must.
+
 ## Development commands
 
 The day-to-day commands are in the [justfile](justfile). `just` alone lists them:

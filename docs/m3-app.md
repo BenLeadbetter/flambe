@@ -473,7 +473,7 @@ share the lanes' axis.
   two-column `[]`, and neighbours overwrote each other's brackets. Both rules are now
   in `tests/projections.rs`.
 - **No new E2E test.** The chart is not in the model, and E2E tests do not assert on
-  the screen (the `ui-components` skill). The existing
+  the screen (the `flambe-ui-components` skill). The existing
   `a_function_chosen_in_the_browser_is_traced_until_it_is_taken_out` covers the loop
   on the model. The chart was checked live instead (below).
 
@@ -608,10 +608,10 @@ poll. That is the evidence the poll reads run state as the sampler did.
 
 ## 3b: the UI component policy
 
-Every piece of the TUI is now a `Component` (`crates/flambe-tui/src/component.rs`).
-The policy and its testing rules are in
-[crates/flambe-tui/README.md](../crates/flambe-tui/README.md) and the `ui-components`
-skill.
+Every piece of the TUI is now a `Component` (`crates/flambe-tui/src/component.rs`). The
+policy and its testing rules are in
+[crates/flambe-tui/README.md](../crates/flambe-tui/README.md) and the
+`flambe-ui-components` skill.
 
 - **What moved.** The header, the thread lanes (including the body text shown before
   there is a capture), the notice line and the key bar are components. `keys.rs` and
