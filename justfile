@@ -15,6 +15,10 @@ serve *args:
 test:
     cargo test --workspace --all-features
 
+# Run the host-side benchmarks; e.g. `just bench -- --save-baseline main`, then `-- --baseline main` to compare
+bench *args:
+    cargo bench -p flambe-aquisition --bench host {{args}}
+
 # Stream Flambé's own logs from the macOS unified log
 log:
     log stream --level debug --predicate 'subsystem == "dev.flambe"'

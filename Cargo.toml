@@ -46,6 +46,7 @@ clap = { version = "4", features = ["derive", "env"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
 tracing-oslog = "0.3"
+criterion = "0.8"
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
