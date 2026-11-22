@@ -3,9 +3,13 @@
 mod support;
 
 use crossterm::event::{KeyCode, KeyModifiers};
-use flambe_app::Pane;
-use flambe_tui::Component;
-use flambe_tui::keybar::{KeyBar, KeyBarAction, Props};
+
+use flambe_app as app;
+use flambe_tui as tui;
+
+use app::Pane;
+use tui::Component;
+use tui::keybar::{KeyBar, KeyBarAction, Props};
 
 use support::{buffer, press, row, with_kind};
 
@@ -59,16 +63,13 @@ fn holding_space_does_not_toggle_again() {
 #[test]
 fn its_actions_are_the_intents_of_the_same_name() {
     assert_eq!(
-        flambe_app::Intent::from(KeyBarAction::ToggleRecording),
-        flambe_app::Intent::ToggleRecording
+        app::Intent::from(KeyBarAction::ToggleRecording),
+        app::Intent::ToggleRecording
     );
+    assert_eq!(app::Intent::from(KeyBarAction::Quit), app::Intent::Quit);
     assert_eq!(
-        flambe_app::Intent::from(KeyBarAction::Quit),
-        flambe_app::Intent::Quit
-    );
-    assert_eq!(
-        flambe_app::Intent::from(KeyBarAction::Focus(Pane::Timeline)),
-        flambe_app::Intent::Focus {
+        app::Intent::from(KeyBarAction::Focus(Pane::Timeline)),
+        app::Intent::Focus {
             pane: Pane::Timeline
         }
     );
@@ -177,7 +178,7 @@ fn the_bar_lists_what_the_keys_do_now() {
 /// keys reach the context as the store's actions.
 #[test]
 fn mounted_it_lists_the_keys_of_whichever_pane_has_the_focus() {
-    use flambe_app::{Action, Model};
+    use app::{Action, Model};
     use support::harness::Harness;
 
     let ui = Harness::<KeyBar>::new(Model::default());

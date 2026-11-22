@@ -17,8 +17,11 @@
 
 use std::sync::{Arc, Mutex, Once};
 
-use flambe_app::Action;
-use flambe_tui::{Component, Mounted};
+use flambe_app as app;
+use flambe_tui as tui;
+
+use app::Action;
+use tui::{Component, Mounted};
 
 use super::{apply, press};
 
@@ -70,13 +73,13 @@ impl Sent {
 
 /// One component, mounted over a model the test controls.
 pub struct Harness<C: Component> {
-    state: uniflow::State<flambe_app::Model>,
+    state: uniflow::State<app::Model>,
     sent: Sent,
     mounted: Mounted<C>,
 }
 
 impl<C: Component> Harness<C> {
-    pub fn new(model: flambe_app::Model) -> Harness<C> {
+    pub fn new(model: app::Model) -> Harness<C> {
         let sent = Sent::new();
         let state = uniflow::State::new(model);
         let mounted = Mounted::new(&state.reader(), &sent.context());
@@ -87,14 +90,14 @@ impl<C: Component> Harness<C> {
         }
     }
 
-    pub fn model(&self) -> flambe_app::Model {
+    pub fn model(&self) -> app::Model {
         use uniflow::Read;
 
         self.state.get()
     }
 
     /// Change the model underneath the component.
-    pub fn set(&self, model: flambe_app::Model) {
+    pub fn set(&self, model: app::Model) {
         use uniflow::Write;
 
         self.state.set(model);

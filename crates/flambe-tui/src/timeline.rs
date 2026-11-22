@@ -54,9 +54,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crossterm::event::KeyCode;
-use flambe_app::Phase;
-use flambe_app::viewport::{Resolved, Viewport};
 use ratatui::layout::Rect;
+
+use flambe_app as app;
+use flambe_aquisition as aquisition;
+
+use app::Phase;
+use app::viewport::{Resolved, Viewport};
 
 use crate::component::Component;
 
@@ -79,9 +83,9 @@ pub struct Timeline;
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Props {
     pub phase: Phase,
-    pub capture: Option<Arc<flambe_aquisition::Capture>>,
+    pub capture: Option<Arc<aquisition::Capture>>,
     /// The selected call.
-    pub selected: Option<flambe_aquisition::CallRef>,
+    pub selected: Option<aquisition::CallRef>,
     /// The keys come here.
     pub focused: bool,
     /// What part of the capture to show.
@@ -99,7 +103,7 @@ impl Props {
 
     /// The capture's first and last instants; `None` without a capture or
     /// with an empty one.
-    pub fn span(&self) -> Option<(flambe_aquisition::Nanos, flambe_aquisition::Nanos)> {
+    pub fn span(&self) -> Option<(aquisition::Nanos, aquisition::Nanos)> {
         self.capture.as_ref().and_then(|c| c.span())
     }
 
@@ -110,14 +114,14 @@ impl Props {
 
     /// When `slot` ran, from the start of the capture. A half-seen call's open
     /// end is the capture's edge, as far as it was seen.
-    pub fn offsets(&self, slot: flambe_aquisition::Slot) -> Option<(Duration, Duration)> {
+    pub fn offsets(&self, slot: aquisition::Slot) -> Option<(Duration, Duration)> {
         let (first, last) = self.span()?;
-        let at = |t: flambe_aquisition::Nanos| Duration::from_nanos(t.clamp(first, last) - first);
+        let at = |t: aquisition::Nanos| Duration::from_nanos(t.clamp(first, last) - first);
         Some((at(slot.start), at(slot.end)))
     }
 
     /// The selected call, with the capture it is in.
-    pub fn selected_call(&self) -> Option<(&flambe_aquisition::Capture, flambe_aquisition::Slot)> {
+    pub fn selected_call(&self) -> Option<(&aquisition::Capture, aquisition::Slot)> {
         let capture = self.capture.as_deref()?;
         Some((capture, *capture.calls().call(self.selected?)?))
     }
@@ -129,9 +133,9 @@ impl Props {
 }
 
 /// The threads with calls, in the order the flame chart draws their bands.
-pub fn bands(capture: &flambe_aquisition::Capture) -> Vec<flambe_aquisition::ThreadId> {
+pub fn bands(capture: &aquisition::Capture) -> Vec<aquisition::ThreadId> {
     let calls = capture.calls();
-    flambe_aquisition::Window::all()
+    aquisition::Window::all()
         .threads(capture)
         .filter(|&t| calls.thread(t).is_some_and(|c| c.depth() > 0))
         .collect()
@@ -142,7 +146,7 @@ pub fn bands(capture: &flambe_aquisition::Capture) -> Vec<flambe_aquisition::Thr
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChartKey {
     pub phase: Phase,
-    pub capture: Option<Arc<flambe_aquisition::Capture>>,
+    pub capture: Option<Arc<aquisition::Capture>>,
     pub viewport: Viewport,
     pub instrumented: usize,
     pub pending: usize,
@@ -151,7 +155,7 @@ pub struct ChartKey {
 /// Where a band of the flame chart was drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Placed {
-    pub thread: flambe_aquisition::ThreadId,
+    pub thread: aquisition::ThreadId,
     /// The row of its outermost depth.
     pub y: u16,
     /// How many of its depths fit.
@@ -164,7 +168,7 @@ pub struct View {
     /// The viewport as it was drawn: what a zoom or a scroll moves from.
     pub resolved: Option<Resolved>,
     /// The scale the lanes and the chart were drawn on.
-    pub scale: Option<flambe_aquisition::TimeScale>,
+    pub scale: Option<aquisition::TimeScale>,
     /// The lanes' rows over the track, which a selected call's span of time
     /// is shaded across. `None` when no lanes were drawn.
     pub lanes: Option<Rect>,
@@ -178,41 +182,41 @@ pub struct View {
 pub enum TimelineAction {
     /// Select a call, and move the view to show it if it is off-screen.
     Select {
-        call: flambe_aquisition::CallRef,
+        call: aquisition::CallRef,
         viewport: Option<Viewport>,
     },
     ClearSelection,
     Show(Viewport),
 }
 
-impl From<TimelineAction> for flambe_app::Intent {
-    fn from(action: TimelineAction) -> flambe_app::Intent {
+impl From<TimelineAction> for app::Intent {
+    fn from(action: TimelineAction) -> app::Intent {
         match action {
-            TimelineAction::Select { call, viewport } => flambe_app::Intent::SelectCall {
+            TimelineAction::Select { call, viewport } => app::Intent::SelectCall {
                 thread: call.thread.0,
                 depth: call.depth,
                 index: call.index,
                 viewport,
             },
-            TimelineAction::ClearSelection => flambe_app::Intent::ClearCall,
-            TimelineAction::Show(viewport) => flambe_app::Intent::SetViewport { viewport },
+            TimelineAction::ClearSelection => app::Intent::ClearCall,
+            TimelineAction::Show(viewport) => app::Intent::SetViewport { viewport },
         }
     }
 }
 
 /// A select, cheap on every model change: the flame chart draws from the
 /// capture's call index, which the recorder keeps as events arrive.
-fn select(model: &flambe_app::Model) -> Props {
+fn select(model: &app::Model) -> Props {
     let instrumented = model
         .instrumented
         .values()
-        .filter(|p| matches!(p, flambe_app::Probe::On(_)))
+        .filter(|p| matches!(p, app::Probe::On(_)))
         .count();
     Props {
         phase: model.phase,
         capture: model.capture.clone(),
         selected: model.selected,
-        focused: model.focus == flambe_app::Pane::Timeline,
+        focused: model.focus == app::Pane::Timeline,
         viewport: model.viewport,
         instrumented,
         pending: model.instrumented.size() - instrumented,
@@ -226,7 +230,7 @@ impl Component for Timeline {
     type Key = ChartKey;
     const CACHED: bool = true;
 
-    fn props(model: &flambe_app::Model) -> Props {
+    fn props(model: &app::Model) -> Props {
         select(model)
     }
 
@@ -261,10 +265,10 @@ impl Component for Timeline {
         }
         let show = |viewport: Viewport| Some(TimelineAction::Show(viewport));
         let step = match key.code {
-            KeyCode::Left | KeyCode::Char('h') => flambe_aquisition::Step::Left,
-            KeyCode::Right | KeyCode::Char('l') => flambe_aquisition::Step::Right,
-            KeyCode::Up | KeyCode::Char('k') => flambe_aquisition::Step::Up,
-            KeyCode::Down | KeyCode::Char('j') => flambe_aquisition::Step::Down,
+            KeyCode::Left | KeyCode::Char('h') => aquisition::Step::Left,
+            KeyCode::Right | KeyCode::Char('l') => aquisition::Step::Right,
+            KeyCode::Up | KeyCode::Char('k') => aquisition::Step::Up,
+            KeyCode::Down | KeyCode::Char('j') => aquisition::Step::Down,
             KeyCode::Esc => return props.selected.map(|_| TimelineAction::ClearSelection),
             KeyCode::Char('0') => {
                 return (props.viewport != Viewport::Fit)
@@ -374,9 +378,9 @@ fn move_view(props: &Props, resolved: Resolved, code: KeyCode) -> Option<Viewpor
     match code {
         KeyCode::Char('+') | KeyCode::Char('=') | KeyCode::Char('-') => {
             let zoom = if code == KeyCode::Char('-') {
-                flambe_app::viewport::Zoom::Out
+                app::viewport::Zoom::Out
             } else {
-                flambe_app::viewport::Zoom::In
+                app::viewport::Zoom::In
             };
             // About the selected call's start; `zoom` falls back to the
             // middle of the capture on screen when that is off-screen.
@@ -402,18 +406,14 @@ fn move_view(props: &Props, resolved: Resolved, code: KeyCode) -> Option<Viewpor
 /// A selection on screen steps from itself; one scrolled out of sight steps to
 /// the call nearest what is on screen instead. Before a draw there is no
 /// screen, so it steps exactly.
-fn stepped_call(
-    props: &Props,
-    view: &View,
-    step: flambe_aquisition::Step,
-) -> Option<flambe_aquisition::CallRef> {
+fn stepped_call(props: &Props, view: &View, step: aquisition::Step) -> Option<aquisition::CallRef> {
     let capture = props.capture.as_ref().filter(|c| c.is_frozen())?;
     let calls = capture.calls();
     let bands = bands(capture);
     let (Some(resolved), Some((origin, _))) = (view.resolved, props.span()) else {
-        return calls.step(&bands, props.selected, step, flambe_aquisition::Grid::EXACT);
+        return calls.step(&bands, props.selected, step, aquisition::Grid::EXACT);
     };
-    let nanos = |d: Duration| origin + d.as_nanos() as flambe_aquisition::Nanos;
+    let nanos = |d: Duration| origin + d.as_nanos() as aquisition::Nanos;
     let shown = (
         nanos(resolved.first()),
         nanos(resolved.end()).saturating_sub(1),
@@ -422,9 +422,9 @@ fn stepped_call(
         .selected_call()
         .is_some_and(|(_, slot)| slot.start <= shown.1 && slot.end >= shown.0);
     if in_view {
-        let grid = flambe_aquisition::Grid {
+        let grid = aquisition::Grid {
             origin,
-            width: resolved.per_column.as_nanos() as flambe_aquisition::Nanos,
+            width: resolved.per_column.as_nanos() as aquisition::Nanos,
         };
         calls.step(&bands, props.selected, step, grid)
     } else {
@@ -435,7 +435,7 @@ fn stepped_call(
 }
 
 /// Where to scroll to show `call`, if it is not already shown.
-fn revealing(props: &Props, view: &View, call: flambe_aquisition::CallRef) -> Option<Viewport> {
+fn revealing(props: &Props, view: &View, call: aquisition::CallRef) -> Option<Viewport> {
     let resolved = view.resolved?;
     let slot = *props.capture.as_ref()?.calls().call(call)?;
     props.offsets(slot).and_then(|span| resolved.reveal(span))
@@ -459,7 +459,7 @@ fn draw_lanes(
     area: Rect,
     track: Rect,
     resolved: Option<Resolved>,
-    scale: Option<flambe_aquisition::TimeScale>,
+    scale: Option<aquisition::TimeScale>,
 ) -> Option<Rect> {
     // The top border is drawn with or without lanes, so the focus always has a
     // frame to show on.
@@ -492,7 +492,7 @@ fn scrollbar(
         return;
     }
     let length = length.as_nanos() as u64;
-    let Some(whole) = flambe_aquisition::TimeScale::new((0, length), track.width) else {
+    let Some(whole) = aquisition::TimeScale::new((0, length), track.width) else {
         return;
     };
     let (start, end) = (
@@ -577,11 +577,7 @@ fn empty_lanes(props: &Props) -> String {
 /// assert_eq!(label(&capture, ThreadId(5379), 10), "5379 toki…");
 /// assert_eq!(label(&capture, ThreadId(7171), 10), "tid 7171");
 /// ```
-pub fn label(
-    capture: &flambe_aquisition::Capture,
-    id: flambe_aquisition::ThreadId,
-    room: u16,
-) -> String {
+pub fn label(capture: &aquisition::Capture, id: aquisition::ThreadId, room: u16) -> String {
     let text = capture
         .thread(id)
         .and_then(|t| t.name)
@@ -623,10 +619,7 @@ pub fn split(area: Rect, gutter: u16) -> (Rect, Rect) {
 
 /// The columns of `scale` that `slot` covers, clamped to it, or `None` if it
 /// ran outside it.
-pub fn columns_of(
-    scale: flambe_aquisition::TimeScale,
-    slot: flambe_aquisition::Slot,
-) -> Option<(u16, u16)> {
+pub fn columns_of(scale: aquisition::TimeScale, slot: aquisition::Slot) -> Option<(u16, u16)> {
     let (lo, hi) = scale.range();
     (slot.end >= lo && slot.start <= hi).then(|| {
         (
@@ -643,9 +636,9 @@ pub fn columns_of(
 pub fn paint(
     buffer: &mut ratatui::buffer::Buffer,
     view: &View,
-    scale: flambe_aquisition::TimeScale,
-    call: flambe_aquisition::CallRef,
-    slot: flambe_aquisition::Slot,
+    scale: aquisition::TimeScale,
+    call: aquisition::CallRef,
+    slot: aquisition::Slot,
 ) {
     let Some((from, to)) = columns_of(scale, slot) else {
         return;

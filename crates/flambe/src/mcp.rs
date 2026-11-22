@@ -21,13 +21,16 @@ use std::time::Duration;
 
 use rmcp::handler::server::wrapper::Parameters;
 
+use flambe_app as app;
+use flambe_remote as remote;
+
 /// How long to wait for a Flambé to start listening, or to exit when told to.
 const STARTUP: Duration = Duration::from_secs(10);
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct IntentArgs {
     /// What to ask for, as the user would by a keypress.
-    pub intent: flambe_app::Intent,
+    pub intent: app::Intent,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -50,7 +53,7 @@ pub struct WaitArgs {
 /// The MCP server. Cloned per request by rmcp, so the connection is shared.
 #[derive(Clone)]
 pub struct Tools {
-    client: Arc<tokio::sync::Mutex<flambe_remote::Client>>,
+    client: Arc<tokio::sync::Mutex<remote::Client>>,
 }
 
 #[rmcp::tool_router]
@@ -132,8 +135,8 @@ impl Owned {
         Ok(Owned { child, socket })
     }
 
-    async fn stop(mut self, client: &tokio::sync::Mutex<flambe_remote::Client>) {
-        if let Err(e) = client.lock().await.intent(flambe_app::Intent::Quit).await {
+    async fn stop(mut self, client: &tokio::sync::Mutex<remote::Client>) {
+        if let Err(e) = client.lock().await.intent(app::Intent::Quit).await {
             tracing::warn!("could not ask flambe serve to quit: {e}");
         }
         let deadline = tokio::time::Instant::now() + STARTUP;
@@ -153,7 +156,7 @@ pub async fn run(socket: Option<PathBuf>) -> std::io::Result<()> {
     let (socket, owned) = match socket {
         Some(socket) => (socket, None),
         None => {
-            let socket = flambe_remote::default_socket_path();
+            let socket = remote::default_socket_path();
             let owned = Owned::spawn(socket.clone())?;
             (socket, Some(owned))
         }
@@ -170,15 +173,13 @@ pub async fn run(socket: Option<PathBuf>) -> std::io::Result<()> {
     served
 }
 
-async fn connect(socket: &Path) -> std::io::Result<flambe_remote::Client> {
-    flambe_remote::Client::connect(socket, STARTUP)
-        .await
-        .map_err(|e| {
-            std::io::Error::other(format!(
-                "could not reach Flambé at {}: {e}",
-                socket.display()
-            ))
-        })
+async fn connect(socket: &Path) -> std::io::Result<remote::Client> {
+    remote::Client::connect(socket, STARTUP).await.map_err(|e| {
+        std::io::Error::other(format!(
+            "could not reach Flambé at {}: {e}",
+            socket.display()
+        ))
+    })
 }
 
 /// Speak MCP on stdin and stdout until the client hangs up.

@@ -9,6 +9,9 @@ use std::sync::Arc;
 
 use ratatui::text::Line;
 
+use flambe_app as app;
+use flambe_aquisition as aquisition;
+
 use crate::{
     component::{Component, NoAction},
     timeline::axis::duration,
@@ -18,20 +21,16 @@ pub struct Inspector;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Props {
-    pub capture: Option<Arc<flambe_aquisition::Capture>>,
+    pub capture: Option<Arc<aquisition::Capture>>,
     /// The selected call.
-    pub selected: Option<flambe_aquisition::CallRef>,
+    pub selected: Option<aquisition::CallRef>,
 }
 
 impl Props {
     /// The selected call, with the capture it is in.
     pub fn selected_call(
         &self,
-    ) -> Option<(
-        &flambe_aquisition::Capture,
-        flambe_aquisition::CallRef,
-        flambe_aquisition::Slot,
-    )> {
+    ) -> Option<(&aquisition::Capture, aquisition::CallRef, aquisition::Slot)> {
         let capture = self.capture.as_deref()?;
         let call = self.selected?;
         Some((capture, call, *capture.calls().call(call)?))
@@ -44,7 +43,7 @@ impl Component for Inspector {
     type View = ();
     type Key = ();
 
-    fn props(model: &flambe_app::Model) -> Props {
+    fn props(model: &app::Model) -> Props {
         Props {
             capture: model.capture.clone(),
             selected: model.selected,
@@ -104,16 +103,12 @@ pub fn lines(props: &Props) -> Vec<Line<'static>> {
 /// the microsecond. A half-seen call's open end is the capture's edge, as far
 /// as it was seen: `≤` where it began before the capture, `≥` where it had
 /// not returned.
-pub fn when(
-    capture: &flambe_aquisition::Capture,
-    slot: flambe_aquisition::Slot,
-) -> (String, String) {
+pub fn when(capture: &aquisition::Capture, slot: aquisition::Slot) -> (String, String) {
     let (first, _) = capture.span().unwrap_or_default();
     let (start, end) = seen(capture, slot);
     // Calls are often microseconds long, so their times are said to the
     // microsecond.
-    let precise =
-        |t: flambe_aquisition::Nanos| format!("{:.6}s", t.saturating_sub(first) as f64 / 1e9);
+    let precise = |t: aquisition::Nanos| format!("{:.6}s", t.saturating_sub(first) as f64 / 1e9);
     (
         format!(
             "{}{}",
@@ -125,10 +120,7 @@ pub fn when(
 }
 
 /// How long a call ran, as far as it was seen.
-fn span(
-    capture: &flambe_aquisition::Capture,
-    slot: flambe_aquisition::Slot,
-) -> flambe_aquisition::Nanos {
+fn span(capture: &aquisition::Capture, slot: aquisition::Slot) -> aquisition::Nanos {
     let (start, end) = seen(capture, slot);
     end.saturating_sub(start)
 }
@@ -136,9 +128,9 @@ fn span(
 /// A call's start and end, clamped to the capture: a half-seen call's open
 /// end is the clock's extreme.
 fn seen(
-    capture: &flambe_aquisition::Capture,
-    slot: flambe_aquisition::Slot,
-) -> (flambe_aquisition::Nanos, flambe_aquisition::Nanos) {
+    capture: &aquisition::Capture,
+    slot: aquisition::Slot,
+) -> (aquisition::Nanos, aquisition::Nanos) {
     let (first, last) = capture.span().unwrap_or((slot.start, slot.end));
     (slot.start.max(first), slot.end.min(last))
 }

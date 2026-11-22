@@ -8,7 +8,9 @@
 
 use std::io::Write;
 
-use flambe_flat::{FlatMap, FlatSet};
+use flambe_flat as flat;
+
+use flat::{FlatMap, FlatSet};
 
 use crate::{
     calls::calls,

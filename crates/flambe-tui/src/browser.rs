@@ -12,10 +12,14 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyModifiers};
-use flambe_app::Intent;
 use ratatui::layout::Constraint;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
+
+use flambe_app as app;
+use flambe_aquisition as aquisition;
+
+use app::Intent;
 
 use crate::{component::Component, timeline::FOCUS};
 
@@ -44,12 +48,12 @@ pub enum Mark {
 
 impl Mark {
     /// The function at `address`'s place in the instrumented set.
-    pub fn of(instrumented: &rpds::HashTrieMapSync<u64, flambe_app::Probe>, address: u64) -> Mark {
+    pub fn of(instrumented: &rpds::HashTrieMapSync<u64, app::Probe>, address: u64) -> Mark {
         match instrumented.get(&address) {
             None => Mark::Off,
-            Some(flambe_app::Probe::Adding) => Mark::Adding,
-            Some(flambe_app::Probe::On(_)) => Mark::On,
-            Some(flambe_app::Probe::Removing(_)) => Mark::Removing,
+            Some(app::Probe::Adding) => Mark::Adding,
+            Some(app::Probe::On(_)) => Mark::On,
+            Some(app::Probe::Removing(_)) => Mark::Removing,
         }
     }
 
@@ -117,16 +121,16 @@ impl Props {
 /// draw does only for the rows on screen.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Rows {
-    functions: Option<flambe_aquisition::FunctionList>,
-    shown: flambe_app::browser::Shown,
-    instrumented: rpds::HashTrieMapSync<u64, flambe_app::Probe>,
+    functions: Option<aquisition::FunctionList>,
+    shown: app::browser::Shown,
+    instrumented: rpds::HashTrieMapSync<u64, app::Probe>,
 }
 
 impl Rows {
     pub fn new(
-        functions: flambe_aquisition::FunctionList,
-        shown: flambe_app::browser::Shown,
-        instrumented: rpds::HashTrieMapSync<u64, flambe_app::Probe>,
+        functions: aquisition::FunctionList,
+        shown: app::browser::Shown,
+        instrumented: rpds::HashTrieMapSync<u64, app::Probe>,
     ) -> Rows {
         Rows {
             functions: Some(functions),
@@ -219,28 +223,28 @@ impl Component for SymbolBrowser {
     /// Cheap whatever the size of the target: the rows are an index, built
     /// from three shared values. So a recording's ~30 Hz polls, which rerun
     /// this, cost nothing to speak of.
-    fn props(model: &flambe_app::Model) -> Props {
+    fn props(model: &app::Model) -> Props {
         let browser = &model.browser;
         let base = Props {
             filter: Arc::clone(&browser.filter),
             only_instrumented: browser.only_instrumented,
             editing: browser.editing,
-            focused: model.focus == flambe_app::Pane::Browser,
+            focused: model.focus == app::Pane::Browser,
             selected: browser.selected,
             anchor: browser.anchor,
             ..Props::default()
         };
         match &model.functions {
-            flambe_app::Functions::NotLoaded => base,
-            flambe_app::Functions::Loading => Props {
+            app::Functions::NotLoaded => base,
+            app::Functions::Loading => Props {
                 status: Status::Loading,
                 ..base
             },
-            flambe_app::Functions::Failed(message) => Props {
+            app::Functions::Failed(message) => Props {
                 status: Status::Failed(Arc::clone(message)),
                 ..base
             },
-            flambe_app::Functions::Loaded(list) => Props {
+            app::Functions::Loaded(list) => Props {
                 status: Status::Loaded,
                 module: Some(Arc::clone(list.module())),
                 rows: Rows::new(

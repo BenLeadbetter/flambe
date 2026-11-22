@@ -8,16 +8,18 @@ mod support;
 
 use std::ops::ControlFlow;
 use std::sync::Arc;
-
 use std::time::Duration;
 
-use flambe_app::browser::{Shown, scan};
-use flambe_app::viewport::{self, Viewport};
-use flambe_app::{
+use flambe_app as app;
+use flambe_aquisition as aquisition;
+
+use app::browser::{Shown, scan};
+use app::viewport::{self, Viewport};
+use app::{
     Action, Command, FrameRef, Functions, Model, Op, Pane, Phase, Probe, Severity, Tab, reduce,
 };
-use flambe_aquisition::ProbeId;
-use flambe_aquisition::testing::{BASE, Scripted};
+use aquisition::ProbeId;
+use aquisition::testing::{BASE, Scripted};
 
 /// Apply actions in turn, collecting the commands they asked for.
 fn run(model: Model, actions: impl IntoIterator<Item = Action>) -> (Model, Vec<Command>) {
@@ -205,7 +207,7 @@ fn quitting_while_detached_is_immediate() {
 /// Idle over a frozen capture in which thread 259 called a function twice,
 /// the first time calling it again inside.
 fn frozen() -> Model {
-    let mut session = flambe_aquisition::testing::session_with(
+    let mut session = aquisition::testing::session_with(
         vec![
             Scripted::Enter(0, 259, 1_100),
             Scripted::Enter(0, 259, 1_200),
@@ -217,7 +219,7 @@ fn frozen() -> Model {
         0,
     );
     session
-        .instrument(&flambe_aquisition::FunctionSpec::Address(BASE + 0x20))
+        .instrument(&aquisition::FunctionSpec::Address(BASE + 0x20))
         .expect("instrument");
     let id = session.start_capture().expect("start");
     let snapshot = session.poll().expect("poll");
@@ -235,15 +237,15 @@ fn frozen() -> Model {
     model
 }
 
-fn call(depth: usize, index: usize) -> flambe_aquisition::CallRef {
-    flambe_aquisition::CallRef {
-        thread: flambe_aquisition::ThreadId(259),
+fn call(depth: usize, index: usize) -> aquisition::CallRef {
+    aquisition::CallRef {
+        thread: aquisition::ThreadId(259),
         depth,
         index,
     }
 }
 
-fn select(call: flambe_aquisition::CallRef) -> Action {
+fn select(call: aquisition::CallRef) -> Action {
     Action::SelectCall {
         call: Some(call),
         viewport: None,
@@ -272,8 +274,8 @@ fn a_call_the_capture_does_not_hold_is_not_selected() {
     for missing in [
         call(0, 2),
         call(2, 0),
-        flambe_aquisition::CallRef {
-            thread: flambe_aquisition::ThreadId(1),
+        aquisition::CallRef {
+            thread: aquisition::ThreadId(1),
             ..call(0, 0)
         },
     ] {
@@ -309,7 +311,7 @@ fn a_new_recording_forgets_the_selected_call() {
         selected,
         [
             Action::ToggleRecording,
-            Action::RecordingStarted(flambe_aquisition::CaptureId(999)),
+            Action::RecordingStarted(aquisition::CaptureId(999)),
         ],
     );
     assert_eq!(model.selected, None);
@@ -328,7 +330,7 @@ fn stacked() -> Model {
         timestamp,
         stack,
     };
-    let mut session = flambe_aquisition::testing::session_with(
+    let mut session = aquisition::testing::session_with(
         vec![
             Scripted::Stack {
                 id: 1,
@@ -346,7 +348,7 @@ fn stacked() -> Model {
         0,
     );
     session
-        .instrument(&flambe_aquisition::FunctionSpec::Address(BASE + 0x20))
+        .instrument(&aquisition::FunctionSpec::Address(BASE + 0x20))
         .expect("instrument");
     let id = session.start_capture().expect("start");
     let (model, _) = run(
@@ -676,12 +678,12 @@ fn a_session_ending_keeps_the_capture_and_lets_a_waiting_quit_finish() {
 
 // ── The symbol browser and the instrumented set ──────────────────────────────
 
-fn functions() -> flambe_aquisition::FunctionList {
-    let entry = |name: &str, address| flambe_aquisition::FunctionEntry {
+fn functions() -> aquisition::FunctionList {
+    let entry = |name: &str, address| aquisition::FunctionEntry {
         name: name.into(),
         address,
     };
-    flambe_aquisition::FunctionList::new(
+    aquisition::FunctionList::new(
         "demo".into(),
         vec![
             entry("render_frame", 0x10),

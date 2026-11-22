@@ -3,7 +3,10 @@
 //! focus.
 
 use crossterm::event::KeyCode;
-use flambe_app::Pane;
+
+use flambe_app as app;
+
+use app::Pane;
 
 use crate::component::Component;
 
@@ -30,12 +33,12 @@ pub enum KeyBarAction {
     Quit,
 }
 
-impl From<KeyBarAction> for flambe_app::Intent {
-    fn from(action: KeyBarAction) -> flambe_app::Intent {
+impl From<KeyBarAction> for app::Intent {
+    fn from(action: KeyBarAction) -> app::Intent {
         match action {
-            KeyBarAction::ToggleRecording => flambe_app::Intent::ToggleRecording,
-            KeyBarAction::Focus(pane) => flambe_app::Intent::Focus { pane },
-            KeyBarAction::Quit => flambe_app::Intent::Quit,
+            KeyBarAction::ToggleRecording => app::Intent::ToggleRecording,
+            KeyBarAction::Focus(pane) => app::Intent::Focus { pane },
+            KeyBarAction::Quit => app::Intent::Quit,
         }
     }
 }
@@ -46,7 +49,7 @@ impl Component for KeyBar {
     type View = ();
     type Key = ();
 
-    fn props(model: &flambe_app::Model) -> Props {
+    fn props(model: &app::Model) -> Props {
         let recording = model.phase.is_recording();
         Props {
             attached: model.target.is_some(),

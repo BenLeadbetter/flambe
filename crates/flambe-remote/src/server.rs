@@ -4,6 +4,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use flambe_app as app;
+
 use crate::{Renderer, Request};
 
 /// Where to listen when the user names no path: `$TMPDIR/flambe-<pid>.sock`.
@@ -63,8 +65,8 @@ impl Server {
     /// ```
     pub fn bind<D: uniflow::Deps>(
         path: &Path,
-        model: uniflow::Reader<flambe_app::Model>,
-        intents: uniflow::Context<flambe_app::Intent, D>,
+        model: uniflow::Reader<app::Model>,
+        intents: uniflow::Context<app::Intent, D>,
         render: Renderer,
     ) -> std::io::Result<Server> {
         remove_stale(path)?;
@@ -125,8 +127,8 @@ fn remove_stale(path: &Path) -> std::io::Result<()> {
 
 async fn connection<D: uniflow::Deps>(
     stream: tokio::net::UnixStream,
-    model: Arc<uniflow::Reader<flambe_app::Model>>,
-    intents: uniflow::Context<flambe_app::Intent, D>,
+    model: Arc<uniflow::Reader<app::Model>>,
+    intents: uniflow::Context<app::Intent, D>,
     render: Renderer,
 ) {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
@@ -161,8 +163,8 @@ async fn connection<D: uniflow::Deps>(
 
 fn answer<D: uniflow::Deps>(
     request: Request,
-    model: &uniflow::Reader<flambe_app::Model>,
-    intents: &uniflow::Context<flambe_app::Intent, D>,
+    model: &uniflow::Reader<app::Model>,
+    intents: &uniflow::Context<app::Intent, D>,
     render: &Renderer,
 ) -> serde_json::Value {
     use uniflow::Read;

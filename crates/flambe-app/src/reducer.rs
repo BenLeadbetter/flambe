@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 use std::sync::Arc;
 
+use flambe_aquisition as aquisition;
+
 use crate::{
     acquisition::{Acquisition, Failure},
     action::{Action, Op},
@@ -46,14 +48,14 @@ pub enum Command {
     /// `scan` is the answer's ticket: see [`crate::Browser::scan`].
     Filter {
         scan: u64,
-        functions: flambe_aquisition::FunctionList,
+        functions: aquisition::FunctionList,
         filter: Arc<str>,
         within: Shown,
     },
     /// Instrument these functions, in order: one, or a batch.
     Instrument(Vec<u64>),
     /// Remove these probes, each with its function's address, in order.
-    Uninstrument(Vec<(u64, flambe_aquisition::ProbeId)>),
+    Uninstrument(Vec<(u64, aquisition::ProbeId)>),
 }
 
 /// The pure reducer.
@@ -223,7 +225,7 @@ fn toggle_recording(model: &mut Model) -> Option<Command> {
 
 /// Recording began: drop the last capture and what was selected in it, follow
 /// the new one, and poll it.
-fn recording_started(model: &mut Model, id: flambe_aquisition::CaptureId) -> Option<Command> {
+fn recording_started(model: &mut Model, id: aquisition::CaptureId) -> Option<Command> {
     if model.phase != Phase::Starting {
         return None;
     }
@@ -243,7 +245,7 @@ fn recording_started(model: &mut Model, id: flambe_aquisition::CaptureId) -> Opt
 ///
 /// A poll that finished just as the user froze can land after
 /// `CaptureFrozen`, and must not replace the frozen capture.
-fn capture_advanced(model: &mut Model, capture: Arc<flambe_aquisition::Capture>) {
+fn capture_advanced(model: &mut Model, capture: Arc<aquisition::Capture>) {
     let current = match model.phase {
         Phase::Recording { capture: id } => capture.id() == id,
         _ => false,
@@ -285,11 +287,7 @@ fn acquisition_failed(model: &mut Model, op: Op, message: Arc<str>) -> Option<Co
 ///
 /// Acquisition has already let go of the target, so there is nothing to
 /// detach. A quit waiting on a detach finishes here.
-fn session_ended(
-    model: &mut Model,
-    message: Arc<str>,
-    capture: Option<Arc<flambe_aquisition::Capture>>,
-) {
+fn session_ended(model: &mut Model, message: Arc<str>, capture: Option<Arc<aquisition::Capture>>) {
     model.notice = Some(Notice::error(message));
     model.phase = Phase::Detached;
     forget_target(model);
@@ -337,7 +335,7 @@ fn select_frame(model: &mut Model, frame: Option<FrameRef>, extend: bool) {
 /// The target's functions arrived: list what the filter shows of them.
 fn functions_loaded(
     model: &mut Model,
-    result: Result<flambe_aquisition::FunctionList, Arc<str>>,
+    result: Result<aquisition::FunctionList, Arc<str>>,
 ) -> Option<Command> {
     // A read that finishes after a detach is about a target we no longer have.
     if model.functions != Functions::Loading {
@@ -388,7 +386,7 @@ fn instrument_failed(model: &mut Model, address: u64, message: Arc<str>) {
 fn uninstrument_failed(
     model: &mut Model,
     address: u64,
-    probe: flambe_aquisition::ProbeId,
+    probe: aquisition::ProbeId,
     message: Arc<str>,
 ) {
     if model.instrumented.get(&address) == Some(&Probe::Removing(probe)) {
@@ -404,7 +402,7 @@ fn uninstrument_failed(
 /// began (see `flambe_aquisition::callindex`, "Levels").
 ///
 /// Returns whether the selection is now `call`.
-fn select_call(model: &mut Model, call: Option<flambe_aquisition::CallRef>) -> bool {
+fn select_call(model: &mut Model, call: Option<aquisition::CallRef>) -> bool {
     let Some(call) = call else {
         model.selected = None;
         model.call_stack = None;
@@ -708,7 +706,7 @@ async fn instrument_each(
 async fn uninstrument_each(
     context: &uniflow::Context<Action, Deps>,
     acquisition: &Acquisition,
-    probes: Vec<(u64, flambe_aquisition::ProbeId)>,
+    probes: Vec<(u64, aquisition::ProbeId)>,
 ) {
     for (address, probe) in probes {
         context.dispatch(match acquisition.uninstrument(probe).await {
@@ -727,7 +725,7 @@ async fn uninstrument_each(
 async fn load_functions(
     acquisition: &Acquisition,
     read: FunctionSource,
-) -> Result<flambe_aquisition::FunctionList, Arc<str>> {
+) -> Result<aquisition::FunctionList, Arc<str>> {
     let module = acquisition
         .main_module()
         .await
@@ -766,7 +764,7 @@ const ROWS_PER_THREAD: usize = 4 * browser::SCAN_STEP;
 async fn scan(
     context: uniflow::Context<Action, Deps>,
     ticket: u64,
-    functions: flambe_aquisition::FunctionList,
+    functions: aquisition::FunctionList,
     filter: Arc<str>,
     within: Shown,
 ) {
@@ -795,7 +793,7 @@ fn scan_on_every_core(
     context: &uniflow::Context<Action, Deps>,
     scans: &FilterScans,
     ticket: u64,
-    functions: &flambe_aquisition::FunctionList,
+    functions: &aquisition::FunctionList,
     filter: &Arc<str>,
     within: &Shown,
 ) -> Option<usize> {

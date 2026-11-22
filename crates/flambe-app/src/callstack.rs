@@ -13,6 +13,8 @@
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
+use flambe_aquisition as aquisition;
+
 /// How the selected call's function was reached, and the frame selected in it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct CallStack {
@@ -93,10 +95,7 @@ impl CallStack {
     /// assert!(stack.ways[1].this_call, "the selected call's stack never arrived");
     /// # Ok::<_, Box<dyn std::error::Error>>(())
     /// ```
-    pub fn new(
-        capture: &flambe_aquisition::Capture,
-        call: flambe_aquisition::CallRef,
-    ) -> Option<CallStack> {
+    pub fn new(capture: &aquisition::Capture, call: aquisition::CallRef) -> Option<CallStack> {
         let slot = capture.calls().call(call)?;
         let this = slot.stack.and_then(|stack| capture.stack(stack));
         let ways = capture

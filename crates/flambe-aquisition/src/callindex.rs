@@ -37,7 +37,9 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use flambe_flat::FlatMap;
+use flambe_flat as flat;
+
+use flat::FlatMap;
 
 use crate::{
     callers::StackRef,

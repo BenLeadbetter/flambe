@@ -2,19 +2,23 @@
 
 mod support;
 
-use flambe_tui::Component;
-use flambe_tui::component::render_model;
-use flambe_tui::status::{Props, StatusLine};
+use flambe_app as app;
+use flambe_aquisition as aquisition;
+use flambe_tui as tui;
+
+use tui::Component;
+use tui::component::render_model;
+use tui::status::{Props, StatusLine};
 
 use support::{buffer, recorded, text};
 
 /// Recording a capture of three thread states, with five events dropped.
-fn recording() -> flambe_app::Model {
+fn recording() -> app::Model {
     let script = (0..3)
-        .map(|i| flambe_aquisition::testing::Scripted::ThreadState {
+        .map(|i| aquisition::testing::Scripted::ThreadState {
             thread: 259,
             timestamp: 1_000_000_000 + i * 500_000_000,
-            state: flambe_aquisition::RunState::Running,
+            state: aquisition::RunState::Running,
         })
         .collect();
     recorded(script, 5, false)
@@ -46,12 +50,12 @@ fn the_status_says_what_phase_it_is_in() {
             ..Props::default()
         })
     };
-    assert!(says(flambe_app::Phase::Detached).contains("Process: none"));
-    assert!(says(flambe_app::Phase::Detached).contains("Recording: OFF"));
-    assert!(says(flambe_app::Phase::Attaching { pid: 7 }).contains("attaching to 7"));
-    assert!(says(flambe_app::Phase::Starting).contains("Recording: starting"));
-    assert!(says(flambe_app::Phase::Freezing).contains("Recording: freezing"));
-    assert!(says(flambe_app::Phase::Detaching).contains("Detaching"));
+    assert!(says(app::Phase::Detached).contains("Process: none"));
+    assert!(says(app::Phase::Detached).contains("Recording: OFF"));
+    assert!(says(app::Phase::Attaching { pid: 7 }).contains("attaching to 7"));
+    assert!(says(app::Phase::Starting).contains("Recording: starting"));
+    assert!(says(app::Phase::Freezing).contains("Recording: freezing"));
+    assert!(says(app::Phase::Detaching).contains("Detaching"));
 }
 
 #[test]

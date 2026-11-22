@@ -2,8 +2,11 @@
 
 mod support;
 
-use flambe_tui::Component;
-use flambe_tui::notice::NoticeLine;
+use flambe_app as app;
+use flambe_tui as tui;
+
+use tui::Component;
+use tui::notice::NoticeLine;
 
 use support::{buffer, row};
 
@@ -11,7 +14,7 @@ use support::{buffer, row};
 fn a_notice_is_drawn_in_its_severity_colour() {
     let error = buffer(60, 1, |f, area| {
         NoticeLine::render(
-            &Some(flambe_app::Notice::error("could not attach")),
+            &Some(app::Notice::error("could not attach")),
             &mut (),
             f,
             area,
@@ -21,12 +24,7 @@ fn a_notice_is_drawn_in_its_severity_colour() {
     assert_eq!(error[(0, 0)].fg, ratatui::style::Color::Red);
 
     let warning = buffer(60, 1, |f, area| {
-        NoticeLine::render(
-            &Some(flambe_app::Notice::warning("careful")),
-            &mut (),
-            f,
-            area,
-        )
+        NoticeLine::render(&Some(app::Notice::warning("careful")), &mut (), f, area)
     });
     assert_eq!(warning[(0, 0)].fg, ratatui::style::Color::Yellow);
 }

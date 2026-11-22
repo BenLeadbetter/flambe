@@ -19,8 +19,11 @@
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use flambe_aquisition::AcquisitionError;
 use futures::channel::oneshot;
+
+use flambe_aquisition as aquisition;
+
+use aquisition::AcquisitionError;
 
 use crate::model::Target;
 
@@ -28,7 +31,7 @@ use crate::model::Target;
 /// in the binary; a session over `flambe_aquisition::testing::FakeBackend` in
 /// tests.
 pub type Connector =
-    Arc<dyn Fn(u32) -> Result<flambe_aquisition::Session, AcquisitionError> + Send + Sync>;
+    Arc<dyn Fn(u32) -> Result<aquisition::Session, AcquisitionError> + Send + Sync>;
 
 /// An acquisition failure, as the model will show it. Errors are transient, but
 /// these go straight into a `Notice`, so the message is an `Arc<str>` from the
@@ -42,7 +45,7 @@ pub enum Failure {
     /// back frozen, with everything drained before the end.
     Ended {
         message: Arc<str>,
-        capture: Option<Arc<flambe_aquisition::Capture>>,
+        capture: Option<Arc<aquisition::Capture>>,
     },
 }
 
@@ -54,23 +57,23 @@ enum Request {
         reply: Reply<Target>,
     },
     Start {
-        reply: Reply<flambe_aquisition::CaptureId>,
+        reply: Reply<aquisition::CaptureId>,
     },
     Poll {
-        reply: Reply<Option<Arc<flambe_aquisition::Capture>>>,
+        reply: Reply<Option<Arc<aquisition::Capture>>>,
     },
     Freeze {
-        reply: Reply<Arc<flambe_aquisition::Capture>>,
+        reply: Reply<Arc<aquisition::Capture>>,
     },
     MainModule {
-        reply: Reply<flambe_aquisition::Module>,
+        reply: Reply<aquisition::Module>,
     },
     Instrument {
         address: u64,
-        reply: Reply<flambe_aquisition::ProbeId>,
+        reply: Reply<aquisition::ProbeId>,
     },
     Uninstrument {
-        probe: flambe_aquisition::ProbeId,
+        probe: aquisition::ProbeId,
         reply: Reply<()>,
     },
     Detach {
@@ -98,41 +101,41 @@ impl Acquisition {
     /// The production service: attaches with the platform's default backend.
     #[cfg(target_os = "macos")]
     pub fn live() -> std::io::Result<Acquisition> {
-        Acquisition::spawn(Arc::new(flambe_aquisition::Session::attach))
+        Acquisition::spawn(Arc::new(aquisition::Session::attach))
     }
 
     pub async fn attach(&self, pid: u32) -> Result<Target, Failure> {
         self.ask(|reply| Request::Attach { pid, reply }).await
     }
 
-    pub async fn start(&self) -> Result<flambe_aquisition::CaptureId, Failure> {
+    pub async fn start(&self) -> Result<aquisition::CaptureId, Failure> {
         self.ask(|reply| Request::Start { reply }).await
     }
 
     /// Drain and snapshot. `Ok(None)` when nothing is recording.
-    pub async fn poll(&self) -> Result<Option<Arc<flambe_aquisition::Capture>>, Failure> {
+    pub async fn poll(&self) -> Result<Option<Arc<aquisition::Capture>>, Failure> {
         self.ask(|reply| Request::Poll { reply }).await
     }
 
-    pub async fn freeze(&self) -> Result<Arc<flambe_aquisition::Capture>, Failure> {
+    pub async fn freeze(&self) -> Result<Arc<aquisition::Capture>, Failure> {
         self.ask(|reply| Request::Freeze { reply }).await
     }
 
     /// The target's main executable, whose functions the symbol browser
     /// lists. Cheap: reading its symbols is the caller's job, off this thread.
-    pub async fn main_module(&self) -> Result<flambe_aquisition::Module, Failure> {
+    pub async fn main_module(&self) -> Result<aquisition::Module, Failure> {
         self.ask(|reply| Request::MainModule { reply }).await
     }
 
     /// Add the function at `address` to the instrumented set on the live
     /// target.
-    pub async fn instrument(&self, address: u64) -> Result<flambe_aquisition::ProbeId, Failure> {
+    pub async fn instrument(&self, address: u64) -> Result<aquisition::ProbeId, Failure> {
         self.ask(|reply| Request::Instrument { address, reply })
             .await
     }
 
     /// Remove a probe from the instrumented set.
-    pub async fn uninstrument(&self, probe: flambe_aquisition::ProbeId) -> Result<(), Failure> {
+    pub async fn uninstrument(&self, probe: aquisition::ProbeId) -> Result<(), Failure> {
         self.ask(|reply| Request::Uninstrument { probe, reply })
             .await
     }
@@ -161,7 +164,7 @@ fn failure(e: AcquisitionError) -> Failure {
     Failure::Failed(e.to_string().into())
 }
 
-type Attached = Option<(flambe_aquisition::Session, tracing::Span)>;
+type Attached = Option<(aquisition::Session, tracing::Span)>;
 
 /// Turn a session call's result into a reply, logging a failure as `what`.
 ///
@@ -277,7 +280,7 @@ fn run(connector: Connector, inbox: mpsc::Receiver<Request>) {
             Request::Instrument { address, reply } => {
                 let result = in_session(&mut attached, |session| {
                     session
-                        .instrument(&flambe_aquisition::FunctionSpec::Address(address))
+                        .instrument(&aquisition::FunctionSpec::Address(address))
                         .map(|instrumented| instrumented.probe)
                 });
                 let _ = reply.send(settle(&mut attached, result, "could not instrument"));
@@ -304,7 +307,7 @@ fn run(connector: Connector, inbox: mpsc::Receiver<Request>) {
 /// [`AcquisitionError::NotAttached`] if there is none.
 fn in_session<T>(
     attached: &mut Attached,
-    call: impl FnOnce(&mut flambe_aquisition::Session) -> Result<T, AcquisitionError>,
+    call: impl FnOnce(&mut aquisition::Session) -> Result<T, AcquisitionError>,
 ) -> Result<T, AcquisitionError> {
     let Some((session, span)) = attached.as_mut() else {
         return Err(AcquisitionError::NotAttached);
@@ -337,7 +340,7 @@ fn attach(connector: &Connector, attached: &mut Attached, pid: u32) -> Result<Ta
 fn poll(
     attached: &mut Attached,
     polls: &mut PollTimes,
-) -> Result<Option<Arc<flambe_aquisition::Capture>>, Failure> {
+) -> Result<Option<Arc<aquisition::Capture>>, Failure> {
     let result = match attached.as_mut() {
         Some((session, span)) if session.is_recording() => {
             let _entered = span.enter();

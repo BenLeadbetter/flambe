@@ -10,7 +10,10 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use flambe_app::{Action, Model, Notice, reduce};
+use flambe_app as app;
+use flambe_aquisition as aquisition;
+
+use app::{Action, Model, Notice, reduce};
 
 // Counts allocations on the calling thread only, since tests run in parallel.
 thread_local! {
@@ -81,12 +84,12 @@ fn full_model() -> Model {
     let (model, _) = reduce(model, Action::ToggleRecording);
     let (model, _) = reduce(model, Action::RecordingStarted(snapshot.id()));
     let (mut model, _) = reduce(model, Action::CaptureAdvanced(snapshot));
-    model.selected = Some(flambe_aquisition::CallRef {
-        thread: flambe_aquisition::ThreadId(259),
+    model.selected = Some(aquisition::CallRef {
+        thread: aquisition::ThreadId(259),
         depth: 1,
         index: 2,
     });
-    model.focus = flambe_app::Pane::Timeline;
+    model.focus = app::Pane::Timeline;
     model.notice = Some(Notice::warning("a notice"));
     assert!(model.target.is_some());
     assert!(model.capture.is_some());

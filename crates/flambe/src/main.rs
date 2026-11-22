@@ -9,6 +9,10 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use flambe_app as app;
+use flambe_remote as remote;
+use flambe_tui as tui;
+
 /// Redraws are coalesced to this. The model can change faster (a keypress and
 /// a snapshot in the same frame) and drawing each change would be wasted work.
 const FRAME: Duration = Duration::from_millis(33);
@@ -89,7 +93,7 @@ fn main() -> ExitCode {
         Command::Attach { pid, socket } => runtime.block_on(attach(pid, socket)),
         Command::Serve { attach, socket } => runtime.block_on(serve(
             attach,
-            socket.unwrap_or_else(flambe_remote::default_socket_path),
+            socket.unwrap_or_else(remote::default_socket_path),
         )),
         Command::Mcp { socket } => runtime.block_on(mcp::run(socket)),
     };
@@ -115,32 +119,27 @@ impl Drop for Teardown {
 }
 
 /// The store over live acquisition. Needs to run inside the tokio runtime.
-fn live_store() -> std::io::Result<flambe_app::Store> {
+fn live_store() -> std::io::Result<app::Store> {
     uniflow::any_spawner::Executor::init_tokio()
         .map_err(|e| std::io::Error::other(format!("uniflow executor: {e}")))?;
-    Ok(flambe_app::store(flambe_app::Deps::new(
-        flambe_app::Acquisition::live()?,
-    )))
+    Ok(app::store(app::Deps::new(app::Acquisition::live()?)))
 }
 
 /// Accept remote control of `store` on `socket`.
-fn remote_control(
-    store: &flambe_app::Store,
-    socket: &Path,
-) -> std::io::Result<flambe_remote::Server> {
-    flambe_remote::Server::bind(
+fn remote_control(store: &app::Store, socket: &Path) -> std::io::Result<remote::Server> {
+    remote::Server::bind(
         socket,
         store.reader(),
-        store.context().map(flambe_app::Action::from),
-        Arc::new(|model, width, height| flambe_remote::Screen {
-            text: flambe_tui::screen_text(model, width, height),
+        store.context().map(app::Action::from),
+        Arc::new(|model, width, height| remote::Screen {
+            text: tui::screen_text(model, width, height),
         }),
     )
 }
 
 /// Flag a change of the model. Watchers run on the reducer's task, so this is
 /// all one may do there; the waiting happens elsewhere.
-fn notify_on_change(store: &flambe_app::Store) -> Arc<tokio::sync::Notify> {
+fn notify_on_change(store: &app::Store) -> Arc<tokio::sync::Notify> {
     use uniflow::Read;
 
     let changed = Arc::new(tokio::sync::Notify::new());
@@ -157,7 +156,7 @@ async fn serve(pid: Option<u32>, socket: PathBuf) -> std::io::Result<()> {
     let _server = remote_control(&store, &socket)?;
     let changed = notify_on_change(&store);
     if let Some(pid) = pid {
-        store.dispatch(flambe_app::Action::Attach(pid));
+        store.dispatch(app::Action::Attach(pid));
     }
 
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -170,11 +169,11 @@ async fn serve(pid: Option<u32>, socket: PathBuf) -> std::io::Result<()> {
             () = changed.notified() => {}
             _ = interrupt.recv() => {
                 tracing::info!("interrupted; detaching before exit");
-                store.dispatch(flambe_app::Action::Quit);
+                store.dispatch(app::Action::Quit);
             }
             _ = terminate.recv() => {
                 tracing::info!("terminated; detaching before exit");
-                store.dispatch(flambe_app::Action::Quit);
+                store.dispatch(app::Action::Quit);
             }
         }
     }
@@ -193,11 +192,11 @@ async fn attach(pid: u32, socket: Option<PathBuf>) -> std::io::Result<()> {
     // most once a frame.
     let changed = notify_on_change(&store);
 
-    store.dispatch(flambe_app::Action::Attach(pid));
+    store.dispatch(app::Action::Attach(pid));
 
     let mut terminal = ratatui::init();
     let _teardown = Teardown;
-    let shell = flambe_tui::Shell::new(store.reader(), store.context());
+    let shell = tui::Shell::new(store.reader(), store.context());
     let mut input = crossterm::event::EventStream::new();
     let mut frames = tokio::time::interval(FRAME);
     frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

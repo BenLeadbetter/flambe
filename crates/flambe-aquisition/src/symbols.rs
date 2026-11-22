@@ -23,6 +23,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use flambe_flat as flat;
+
 /// One module loaded in the target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Module {
@@ -340,7 +342,7 @@ pub enum SymbolError {
 pub struct SymbolIndex {
     modules: ModuleMap,
     /// Keyed by module base. `None` means "we tried and could not".
-    tables: flambe_flat::FlatMap<u64, Option<ModuleSymbols>>,
+    tables: flat::FlatMap<u64, Option<ModuleSymbols>>,
     failures: Vec<(Arc<str>, String)>,
 }
 

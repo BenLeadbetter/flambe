@@ -5,13 +5,18 @@ mod support;
 
 use std::cell::Cell;
 
-use flambe_app::Model;
-use flambe_aquisition::testing::Scripted;
-use flambe_tui::component::{NoAction, render_model};
-use flambe_tui::timeline::Timeline;
-use flambe_tui::{Component, Mounted};
 use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
+
+use flambe_app as app;
+use flambe_aquisition as aquisition;
+use flambe_tui as tui;
+
+use app::Model;
+use aquisition::testing::Scripted;
+use tui::component::{NoAction, render_model};
+use tui::timeline::Timeline;
+use tui::{Component, Mounted};
 
 use support::{apply, recorded_with, row};
 
@@ -29,17 +34,17 @@ fn counts() -> (usize, usize) {
 struct Counted<const CACHED: bool>;
 
 impl<const CACHED: bool> Component for Counted<CACHED> {
-    type Props = (flambe_app::Phase, Option<usize>);
+    type Props = (app::Phase, Option<usize>);
     type Action = NoAction;
     type View = ();
-    type Key = flambe_app::Phase;
+    type Key = app::Phase;
     const CACHED: bool = CACHED;
 
     fn props(model: &Model) -> Self::Props {
         (model.phase, model.selected.map(|c| c.index))
     }
 
-    fn key(props: &Self::Props) -> flambe_app::Phase {
+    fn key(props: &Self::Props) -> app::Phase {
         props.0
     }
 
@@ -75,7 +80,7 @@ fn mount<C: Component>() -> (uniflow::State<Model>, Mounted<C>) {
         let _ = uniflow::manual_spawner::init();
     });
     let state = uniflow::State::new(Model::default());
-    let sent = uniflow::Store::new((), |(), _: flambe_app::Action| ());
+    let sent = uniflow::Store::new((), |(), _: app::Action| ());
     let mounted = Mounted::new(&state.reader(), &sent.context());
     (state, mounted)
 }
@@ -126,7 +131,7 @@ fn a_cached_base_is_drawn_again_only_when_its_key_or_area_changes() {
     // A change to a part of the model it does not show at all.
     state.set(Model {
         selected: Some(fifth()),
-        notice: Some(flambe_app::Notice::error("elsewhere")),
+        notice: Some(app::Notice::error("elsewhere")),
         ..Model::default()
     });
     draw(&mut terminal, &mounted, AREA);
@@ -134,7 +139,7 @@ fn a_cached_base_is_drawn_again_only_when_its_key_or_area_changes() {
 
     // The key changes.
     state.set(Model {
-        phase: flambe_app::Phase::Idle,
+        phase: app::Phase::Idle,
         selected: Some(fifth()),
         ..Model::default()
     });
@@ -159,9 +164,9 @@ fn an_uncached_base_is_drawn_every_time() {
 }
 
 /// A call that need not exist: `Counted` shows only its index.
-fn fifth() -> flambe_aquisition::CallRef {
-    flambe_aquisition::CallRef {
-        thread: flambe_aquisition::ThreadId(259),
+fn fifth() -> aquisition::CallRef {
+    aquisition::CallRef {
+        thread: aquisition::ThreadId(259),
         depth: 0,
         index: 5,
     }
@@ -172,7 +177,7 @@ fn called() -> Model {
     let mut script = vec![Scripted::ThreadState {
         thread: 259,
         timestamp: 1_000_000_000,
-        state: flambe_aquisition::RunState::Running,
+        state: aquisition::RunState::Running,
     }];
     for i in 0..3 {
         let at = 1_100_000_000 + i * 500_000_000;
@@ -182,20 +187,20 @@ fn called() -> Model {
     script.push(Scripted::ThreadState {
         thread: 259,
         timestamp: 2_999_000_000,
-        state: flambe_aquisition::RunState::Running,
+        state: aquisition::RunState::Running,
     });
     recorded_with(&[0x20], script, 0, true)
 }
 
 fn select(model: &Model, index: usize) -> Model {
-    let call = flambe_aquisition::CallRef {
-        thread: flambe_aquisition::ThreadId(259),
+    let call = aquisition::CallRef {
+        thread: aquisition::ThreadId(259),
         depth: 0,
         index,
     };
     apply(
         model.clone(),
-        [flambe_app::Action::SelectCall {
+        [app::Action::SelectCall {
             call: Some(call),
             viewport: None,
         }],
@@ -213,7 +218,7 @@ fn the_selection_and_the_focus_are_outside_the_timelines_key() {
         key(&model),
         key(&apply(
             model.clone(),
-            [flambe_app::Action::Focus(flambe_app::Pane::Timeline)]
+            [app::Action::Focus(app::Pane::Timeline)]
         ))
     );
 }
@@ -227,10 +232,7 @@ fn a_call_selected_over_the_kept_timeline_draws_what_a_fresh_draw_does() {
     let (state, mounted) = mount::<Timeline>();
     let mut terminal = ratatui::Terminal::new(TestBackend::new(60, 16)).unwrap();
     let area = Rect::new(0, 0, 60, 16);
-    let model = apply(
-        called(),
-        [flambe_app::Action::Focus(flambe_app::Pane::Timeline)],
-    );
+    let model = apply(called(), [app::Action::Focus(app::Pane::Timeline)]);
     state.set(model.clone());
     draw(&mut terminal, &mounted, area);
 

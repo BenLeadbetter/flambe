@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use flambe_app as app;
+
 use crate::{Request, Screen};
 
 /// How often [`Client::wait_until`] asks again. The model changes at most
@@ -63,7 +65,7 @@ impl Client {
         Ok(reply.get_mut("ok").map(Value::take).unwrap_or(Value::Null))
     }
 
-    pub async fn intent(&mut self, intent: flambe_app::Intent) -> std::io::Result<()> {
+    pub async fn intent(&mut self, intent: app::Intent) -> std::io::Result<()> {
         self.request(&Request::Intent { intent }).await.map(drop)
     }
 

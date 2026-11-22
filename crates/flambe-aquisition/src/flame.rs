@@ -36,7 +36,9 @@
 //! starts a column on. Without both rules, a run of short calls drew as
 //! brackets overwriting each other (found in the first live run).
 
-use flambe_flat::FlatMap;
+use flambe_flat as flat;
+
+use flat::FlatMap;
 
 use crate::{
     callindex::{CallIndex, CallRow},

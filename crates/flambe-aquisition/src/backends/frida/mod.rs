@@ -75,6 +75,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tracing::{error, info, warn};
 
+use flambe_walk as walk;
+
 use crate::{
     backend::{
         AcquisitionError, Backend, BackendInfo, Capabilities, DrainReport, EventSink, FunctionSpec,
@@ -116,13 +118,13 @@ fn agent_script() -> String {
 /// The probe's whole C source: the stack walk, which defines what the rest
 /// uses of it, then the rest.
 fn probe_c() -> String {
-    format!("{}\n{PROBE_C}", flambe_walk::C_SOURCE)
+    format!("{}\n{PROBE_C}", walk::C_SOURCE)
 }
 
 /// The host's assembled stack walk as the agent's `WALK`: its architecture and
 /// its bytes, or null if there is none for this host.
 fn walk_literal() -> Value {
-    match flambe_walk::code() {
+    match walk::code() {
         Some(code) => json!({ "arch": code.arch, "code": code.bytes }),
         None => Value::Null,
     }

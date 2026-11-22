@@ -31,6 +31,8 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
+use flambe_flat as flat;
+
 use crate::{
     capture::{Capture, CaptureId, FunctionStats, function_stats},
     clock::DurationNanos,
@@ -312,7 +314,7 @@ impl<'a> Builder<'a> {
         if instrumented.is_empty() {
             return;
         }
-        let instrumented: flambe_flat::FlatSet<FuncId> = instrumented.iter().copied().collect();
+        let instrumented: flat::FlatSet<FuncId> = instrumented.iter().copied().collect();
         // A per-thread tree gets that thread's calls, not the program's. Using
         // the whole capture's figures here would put one thread's total on
         // another thread's node — the same class of error that makes call

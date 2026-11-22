@@ -6,21 +6,26 @@ mod support;
 use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyModifiers};
-use flambe_app::{Action, Intent, Probe};
-use flambe_aquisition::ProbeId;
-use flambe_tui::Component;
-use flambe_tui::browser::{BrowserAction, Mark, Props, Row, Rows, Status, SymbolBrowser, View};
 use ratatui::style::Modifier;
+
+use flambe_app as app;
+use flambe_aquisition as aquisition;
+use flambe_tui as tui;
+
+use app::{Action, Intent, Probe};
+use aquisition::ProbeId;
+use tui::Component;
+use tui::browser::{BrowserAction, Mark, Props, Row, Rows, Status, SymbolBrowser, View};
 
 use support::harness::Harness;
 use support::{buffer, press, row, text};
 
-fn functions() -> flambe_aquisition::FunctionList {
-    let entry = |name: &str, address| flambe_aquisition::FunctionEntry {
+fn functions() -> aquisition::FunctionList {
+    let entry = |name: &str, address| aquisition::FunctionEntry {
         name: name.into(),
         address,
     };
-    flambe_aquisition::FunctionList::new(
+    aquisition::FunctionList::new(
         "demo".into(),
         vec![
             entry("render_frame", 0x10),
@@ -32,10 +37,10 @@ fn functions() -> flambe_aquisition::FunctionList {
 
 /// A model with [`functions`] loaded, filtered and marked, as the reducer
 /// leaves it once the filter's scan has answered.
-fn model(filter: &str, selected: Option<u64>, probes: &[(u64, Probe)]) -> flambe_app::Model {
-    let loading = flambe_app::Model {
-        functions: flambe_app::Functions::Loading,
-        ..flambe_app::Model::default()
+fn model(filter: &str, selected: Option<u64>, probes: &[(u64, Probe)]) -> app::Model {
+    let loading = app::Model {
+        functions: app::Functions::Loading,
+        ..app::Model::default()
     };
     let mut model = support::apply(
         loading,
@@ -65,7 +70,7 @@ fn marked(names: &[&str], selected: Option<u64>, probes: &[(u64, Probe)]) -> Pro
     let entries = names
         .iter()
         .enumerate()
-        .map(|(i, name)| flambe_aquisition::FunctionEntry {
+        .map(|(i, name)| aquisition::FunctionEntry {
             name: (*name).into(),
             address: i as u64 + 1,
         });
@@ -78,8 +83,8 @@ fn marked(names: &[&str], selected: Option<u64>, probes: &[(u64, Probe)]) -> Pro
         module: Some("demo".into()),
         total: names.len(),
         rows: Rows::new(
-            flambe_aquisition::FunctionList::new("demo".into(), entries.collect()),
-            flambe_app::browser::Shown::All,
+            aquisition::FunctionList::new("demo".into(), entries.collect()),
+            app::browser::Shown::All,
             instrumented,
         ),
         selected,
@@ -166,19 +171,16 @@ fn rows_are_built_only_as_asked_for() {
 #[test]
 fn the_status_follows_the_functions() {
     let status = |functions| {
-        SymbolBrowser::props(&flambe_app::Model {
+        SymbolBrowser::props(&app::Model {
             functions,
-            ..flambe_app::Model::default()
+            ..app::Model::default()
         })
         .status
     };
+    assert_eq!(status(app::Functions::NotLoaded), Status::NotAttached);
+    assert_eq!(status(app::Functions::Loading), Status::Loading);
     assert_eq!(
-        status(flambe_app::Functions::NotLoaded),
-        Status::NotAttached
-    );
-    assert_eq!(status(flambe_app::Functions::Loading), Status::Loading);
-    assert_eq!(
-        status(flambe_app::Functions::Failed("gone".into())),
+        status(app::Functions::Failed("gone".into())),
         Status::Failed("gone".into())
     );
 }
@@ -187,7 +189,7 @@ fn the_status_follows_the_functions() {
 fn a_filter_whose_scan_has_not_answered_is_pending_over_the_old_rows() {
     let settled = model("update", Some(0x20), &[]);
     // The reducer alone, so the scan it asks for never answers.
-    let (waiting, _) = flambe_app::reduce(settled.clone(), Action::SetFilter("update_n".into()));
+    let (waiting, _) = app::reduce(settled.clone(), Action::SetFilter("update_n".into()));
     let props = SymbolBrowser::props(&waiting);
     assert!(props.pending);
     assert_eq!(&*props.filter, "update_n");
@@ -195,7 +197,7 @@ fn a_filter_whose_scan_has_not_answered_is_pending_over_the_old_rows() {
 }
 
 /// [`model`], listing only the instrumented set, as the reducer leaves it.
-fn only_instrumented(filter: &str, probes: &[(u64, Probe)]) -> flambe_app::Model {
+fn only_instrumented(filter: &str, probes: &[(u64, Probe)]) -> app::Model {
     let model = model(filter, None, probes);
     support::apply(model, [Action::FilterInstrumented(true)])
 }
@@ -270,8 +272,8 @@ fn with_the_focus_its_frame_is_drawn_in_the_accent_colour() {
         ..focused.clone()
     };
     let corner = |props: &Props| draw(props, 30, 6).0[(0, 0)].fg;
-    assert_eq!(corner(&focused), flambe_tui::timeline::FOCUS);
-    assert_ne!(corner(&unfocused), flambe_tui::timeline::FOCUS);
+    assert_eq!(corner(&focused), tui::timeline::FOCUS);
+    assert_ne!(corner(&unfocused), tui::timeline::FOCUS);
 }
 
 #[test]
@@ -381,8 +383,8 @@ fn the_range_is_the_rows_from_the_anchor_to_the_selection_in_order() {
     };
     assert_eq!(unlisted.range(), None, "an anchor that is not listed");
 
-    let props = SymbolBrowser::props(&flambe_app::Model {
-        browser: flambe_app::Browser {
+    let props = SymbolBrowser::props(&app::Model {
+        browser: app::Browser {
             anchor: Some(0x10),
             ..model("", Some(0x30), &[]).browser
         },
@@ -563,7 +565,7 @@ fn the_filter_line_says_only_the_instrumented_set_is_listed() {
     let line = row(&drawn, 1);
     assert!(line.contains("/ upd   instrumented   1 of 3"), "{line}");
     let at = line.find("instrumented").expect("the tag") as u16;
-    assert_eq!(drawn[(at, 1)].fg, flambe_tui::timeline::FOCUS);
+    assert_eq!(drawn[(at, 1)].fg, tui::timeline::FOCUS);
     assert!(
         row(&drawn, 3).contains(" X  update_scene"),
         "{}",
@@ -721,14 +723,14 @@ fn only_a_filter_changes_which_functions_the_rows_hold() {
 
     // A poll's worth of change: a notice. Nothing the browser shows.
     let mut model = state.get();
-    model.notice = Some(flambe_app::Notice::warning("elsewhere"));
+    model.notice = Some(app::Notice::warning("elsewhere"));
     state.set(model.clone());
     assert_eq!(changed(), 0);
 
     // Moving the selection and instrumenting change the props, but the rows
     // go on sharing one function list and one scan's answer.
     let before = model.browser.shown.clone();
-    model.phase = flambe_app::Phase::Idle;
+    model.phase = app::Phase::Idle;
     let model = support::apply(
         model,
         [
@@ -786,7 +788,7 @@ fn mounted_a_page_key_reads_the_last_draw_and_typing_filters_the_list() {
 #[test]
 fn mounted_a_range_is_extended_toggled_as_one_batch_and_dropped_by_a_filter() {
     let mut start = model("", Some(0x10), &[]);
-    start.phase = flambe_app::Phase::Idle;
+    start.phase = app::Phase::Idle;
     let ui = Harness::<SymbolBrowser>::new(start);
     ui.draw(40, 8);
     for _ in 0..2 {

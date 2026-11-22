@@ -10,8 +10,11 @@
 //! the browser, and `I` the whole of the selected frame's stack.
 
 use crossterm::event::KeyCode;
-use flambe_app::{CallStack, FrameRef, Intent};
 use ratatui::text::Line;
+
+use flambe_app as app;
+
+use app::{CallStack, FrameRef, Intent};
 
 use crate::{
     browser::{Batch, Mark, toggle_batch},
@@ -25,7 +28,7 @@ pub struct CallStackTab;
 pub struct Props {
     /// How the selected call was reached, or `None` with no call selected.
     pub stack: Option<CallStack>,
-    pub instrumented: rpds::HashTrieMapSync<u64, flambe_app::Probe>,
+    pub instrumented: rpds::HashTrieMapSync<u64, app::Probe>,
     /// The keys come here.
     pub focused: bool,
 }
@@ -87,11 +90,11 @@ impl Component for CallStackTab {
     type Key = ();
 
     /// Cheap: the stack was built when the call was selected, and is shared.
-    fn props(model: &flambe_app::Model) -> Props {
+    fn props(model: &app::Model) -> Props {
         Props {
             stack: model.call_stack.clone(),
             instrumented: model.instrumented.clone(),
-            focused: model.focus == flambe_app::Pane::CallStack,
+            focused: model.focus == app::Pane::CallStack,
         }
     }
 
@@ -234,7 +237,7 @@ fn toggle_stack(props: &Props) -> Option<CallStackAction> {
 /// as by recursion or by two stacks, is counted once.
 fn toggle_frames<'a>(
     props: &Props,
-    frames: impl Iterator<Item = &'a flambe_app::callstack::Frame>,
+    frames: impl Iterator<Item = &'a app::callstack::Frame>,
 ) -> Option<CallStackAction> {
     let mut functions: Vec<(u64, Mark)> = Vec::new();
     for address in frames.filter_map(|f| f.address) {
@@ -265,7 +268,7 @@ fn summary_line(stack: &CallStack) -> Line<'static> {
 /// One line of the list.
 enum Row<'a> {
     /// A stack's header.
-    Way(&'a flambe_app::callstack::Way),
+    Way(&'a app::callstack::Way),
     Frame(FrameRef),
 }
 
@@ -380,7 +383,7 @@ fn shaded_frame_line(
 
 /// A stack's header: its calls, their share of all of them, and whether the
 /// selected call is one.
-fn way_line(way: &flambe_app::callstack::Way, total: u64) -> Line<'static> {
+fn way_line(way: &app::callstack::Way, total: u64) -> Line<'static> {
     use ratatui::style::Stylize;
 
     let share = match way.calls * 100 / total.max(1) {

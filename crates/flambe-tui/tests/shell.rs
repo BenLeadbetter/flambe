@@ -6,37 +6,42 @@
 mod support;
 
 use crossterm::event::{KeyCode, KeyModifiers};
-use flambe_app::{Action, Pane};
-use flambe_aquisition::testing::Scripted;
-use flambe_tui::Shell;
+
+use flambe_app as app;
+use flambe_aquisition as aquisition;
+use flambe_tui as tui;
+
+use app::{Action, Pane};
+use aquisition::testing::Scripted;
+use tui::Shell;
 
 use support::harness::Sent;
 use support::{buffer, press, recorded, text, with_kind};
 
-fn recording() -> flambe_app::Model {
+fn recording() -> app::Model {
     let script = (0..3)
         .map(|i| Scripted::ThreadState {
             thread: 259,
             timestamp: 1_000_000_000 + i * 500_000_000,
-            state: flambe_aquisition::RunState::Running,
+            state: aquisition::RunState::Running,
         })
         .collect();
     recorded(script, 5, false)
 }
 
-fn screen(model: &flambe_app::Model) -> String {
+fn screen(model: &app::Model) -> String {
     text(&buffer(100, 10, |f, _| {
-        flambe_tui::shell::draw(f, model);
+        tui::shell::draw(f, model);
     }))
 }
 
 #[test]
 fn the_shell_stacks_lanes_over_a_footer_of_notice_status_and_keys() {
-    let model = flambe_app::Model {
-        notice: Some(flambe_app::Notice::error(
+    let model = app::Model {
+        notice: Some(app::Notice::error(
             "could not attach to pid 1: no such process",
         )),
-        ..flambe_app::Model::default()
+        ..app::Model::default()
     };
     let text = screen(&model);
     let lines: Vec<&str> = text.lines().collect();
@@ -49,7 +54,7 @@ fn the_shell_stacks_lanes_over_a_footer_of_notice_status_and_keys() {
 
 #[test]
 fn the_timeline_runs_beside_the_browser_and_both_close_on_one_row() {
-    let text = flambe_tui::screen_text(&recording(), 100, 20);
+    let text = tui::screen_text(&recording(), 100, 20);
     let lines: Vec<Vec<char>> = text.lines().map(|l| l.chars().collect()).collect();
     let at = |y: usize, x: usize| lines[y].get(x).copied().unwrap_or(' ');
     assert!(
@@ -67,7 +72,7 @@ fn the_timeline_runs_beside_the_browser_and_both_close_on_one_row() {
 fn the_inspector_sits_over_the_browser_at_the_golden_section() {
     // 17 rows over the footer: the inspector takes 38.2% of them, 6, and the
     // browser the other 11.
-    let text = flambe_tui::screen_text(&recording(), 100, 20);
+    let text = tui::screen_text(&recording(), 100, 20);
     let lines: Vec<&str> = text.lines().collect();
     let right = |y: usize| lines[y].chars().skip(65).collect::<String>();
     assert!(right(0).starts_with("┌ Inspector "), "{text}");
@@ -79,7 +84,7 @@ fn the_inspector_sits_over_the_browser_at_the_golden_section() {
 #[test]
 fn remote_controls_screen_is_the_shells_drawing() {
     let model = recording();
-    let text = flambe_tui::screen_text(&model, 100, 10);
+    let text = tui::screen_text(&model, 100, 10);
     let drawn: Vec<String> = screen(&model)
         .lines()
         .map(|l| l.trim_end().to_string())
@@ -90,9 +95,9 @@ fn remote_controls_screen_is_the_shells_drawing() {
 /// A plain `State` stands in for the app store going down, and a context that
 /// only records what it is sent stands in for it going up. No component can
 /// tell either from the real thing.
-fn mounted() -> (uniflow::State<flambe_app::Model>, Sent, Shell) {
+fn mounted() -> (uniflow::State<app::Model>, Sent, Shell) {
     let sent = Sent::new();
-    let state = uniflow::State::new(flambe_app::Model::default());
+    let state = uniflow::State::new(app::Model::default());
     let shell = Shell::new(state.reader(), sent.context());
     (state, sent, shell)
 }
@@ -161,8 +166,8 @@ fn keys_go_to_the_pane_with_the_focus() {
     // Now the browser takes `/`, and the timeline does not take `l`.
     assert!(shell.handle_key(press(KeyCode::Char('/'), KeyModifiers::NONE)));
     assert!(!shell.handle_key(press(KeyCode::Char('l'), KeyModifiers::NONE)));
-    let first = flambe_aquisition::CallRef {
-        thread: flambe_aquisition::ThreadId(259),
+    let first = aquisition::CallRef {
+        thread: aquisition::ThreadId(259),
         depth: 0,
         index: 0,
     };
@@ -181,8 +186,8 @@ fn keys_go_to_the_pane_with_the_focus() {
 #[test]
 fn the_call_stack_tab_takes_the_browsers_place_until_the_browser_has_the_focus() {
     let model = recording();
-    let right = |model: &flambe_app::Model| {
-        let text = flambe_tui::screen_text(model, 100, 20);
+    let right = |model: &app::Model| {
+        let text = tui::screen_text(model, 100, 20);
         text.lines()
             .nth(6)
             .map(|l| l.chars().skip(65).collect::<String>())
@@ -218,7 +223,7 @@ fn the_call_stack_tab_takes_its_keys_before_the_timeline() {
                 id: 1,
                 parent: 0,
                 thread: 259,
-                frames: vec![flambe_aquisition::testing::BASE + 0x210],
+                frames: vec![aquisition::testing::BASE + 0x210],
             },
             Scripted::EnterFrom {
                 probe: 0,
@@ -231,8 +236,8 @@ fn the_call_stack_tab_takes_its_keys_before_the_timeline() {
         0,
         true,
     );
-    let first = flambe_aquisition::CallRef {
-        thread: flambe_aquisition::ThreadId(259),
+    let first = aquisition::CallRef {
+        thread: aquisition::ThreadId(259),
         depth: 0,
         index: 0,
     };
@@ -254,7 +259,7 @@ fn the_call_stack_tab_takes_its_keys_before_the_timeline() {
     assert_eq!(
         sent.take(),
         [Action::SelectFrame {
-            frame: Some(flambe_app::FrameRef { stack: 0, frame: 0 }),
+            frame: Some(app::FrameRef { stack: 0, frame: 0 }),
             extend: false
         }]
     );

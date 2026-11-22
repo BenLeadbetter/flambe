@@ -13,7 +13,9 @@
 
 use std::sync::Arc;
 
-use flambe_flat::{FlatMap, FlatSet};
+use flambe_flat as flat;
+
+use flat::{FlatMap, FlatSet};
 
 use crate::{
     backend::{

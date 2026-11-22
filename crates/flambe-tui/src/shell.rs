@@ -7,6 +7,8 @@
 
 use ratatui::layout::{Constraint, Rect};
 
+use flambe_app as app;
+
 use crate::{
     browser::{self, SymbolBrowser},
     callstack::CallStackTab,
@@ -32,7 +34,7 @@ pub struct Shell<D: uniflow::Deps = ()> {
     inspector: Mounted<Inspector, D>,
     browser: Mounted<SymbolBrowser, D>,
     call_stack: Mounted<CallStackTab, D>,
-    tab: uniflow::Reader<flambe_app::Tab>,
+    tab: uniflow::Reader<app::Tab>,
     notice: Mounted<NoticeLine, D>,
     status: Mounted<StatusLine, D>,
     keys: Mounted<KeyBar, D>,
@@ -40,8 +42,8 @@ pub struct Shell<D: uniflow::Deps = ()> {
 
 impl<D: uniflow::Deps> Shell<D> {
     pub fn new(
-        model: uniflow::Reader<flambe_app::Model>,
-        context: uniflow::Context<flambe_app::Action, D>,
+        model: uniflow::Reader<app::Model>,
+        context: uniflow::Context<app::Action, D>,
     ) -> Self {
         Shell {
             timeline: Mounted::new(&model, &context),
@@ -78,8 +80,8 @@ impl<D: uniflow::Deps> Shell<D> {
         self.timeline.draw(frame, areas.timeline);
         self.inspector.draw(frame, areas.inspector);
         match self.tab.get() {
-            flambe_app::Tab::Symbols => self.browser.draw(frame, areas.tab),
-            flambe_app::Tab::CallStack => self.call_stack.draw(frame, areas.tab),
+            app::Tab::Symbols => self.browser.draw(frame, areas.tab),
+            app::Tab::CallStack => self.call_stack.draw(frame, areas.tab),
         }
         self.notice.draw(frame, areas.notice);
         self.status.draw(frame, areas.status);
@@ -141,13 +143,13 @@ fn areas(area: Rect) -> Areas {
 }
 
 /// Draw a model, as [`Shell::draw`] would with that model in its store.
-pub fn draw(frame: &mut ratatui::Frame, model: &flambe_app::Model) {
+pub fn draw(frame: &mut ratatui::Frame, model: &app::Model) {
     let areas = areas(frame.area());
     render_model::<Timeline>(model, frame, areas.timeline);
     render_model::<Inspector>(model, frame, areas.inspector);
     match model.tab {
-        flambe_app::Tab::Symbols => _ = render_model::<SymbolBrowser>(model, frame, areas.tab),
-        flambe_app::Tab::CallStack => _ = render_model::<CallStackTab>(model, frame, areas.tab),
+        app::Tab::Symbols => _ = render_model::<SymbolBrowser>(model, frame, areas.tab),
+        app::Tab::CallStack => _ = render_model::<CallStackTab>(model, frame, areas.tab),
     }
     render_model::<NoticeLine>(model, frame, areas.notice);
     render_model::<StatusLine>(model, frame, areas.status);
@@ -158,7 +160,7 @@ pub fn draw(frame: &mut ratatui::Frame, model: &flambe_app::Model) {
 /// size would see. Remote control's `screen` request.
 ///
 /// Returns the screen, one line per row.
-pub fn screen_text(model: &flambe_app::Model, width: u16, height: u16) -> String {
+pub fn screen_text(model: &app::Model, width: u16, height: u16) -> String {
     // A `TestBackend` cannot fail to draw; the error type is `Infallible`.
     let mut terminal =
         match ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)) {

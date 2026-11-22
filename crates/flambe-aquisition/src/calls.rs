@@ -21,8 +21,11 @@
 //! [`CallMatch::unclosed`] rather than invented, dropped, or attributed to
 //! whatever else happened to be open.
 
-use flambe_flat::FlatMap;
 use rpds::VectorSync;
+
+use flambe_flat as flat;
+
+use flat::FlatMap;
 
 use crate::{
     capture::{Capture, CaptureId},

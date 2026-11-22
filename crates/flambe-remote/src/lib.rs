@@ -67,6 +67,8 @@
 mod client;
 mod server;
 
+use flambe_app as app;
+
 pub use client::Client;
 pub use server::{Server, default_socket_path};
 
@@ -76,7 +78,7 @@ use std::sync::Arc;
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub enum Request {
-    Intent { intent: flambe_app::Intent },
+    Intent { intent: app::Intent },
     State,
     Screen { width: u16, height: u16 },
 }
@@ -90,4 +92,4 @@ pub struct Screen {
 
 /// Draws a model at a size. The binary supplies it from `flambe-tui`, which
 /// this crate does not depend on.
-pub type Renderer = Arc<dyn Fn(&flambe_app::Model, u16, u16) -> Screen + Send + Sync>;
+pub type Renderer = Arc<dyn Fn(&app::Model, u16, u16) -> Screen + Send + Sync>;

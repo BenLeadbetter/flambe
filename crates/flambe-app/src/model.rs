@@ -13,6 +13,8 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
+use flambe_aquisition as aquisition;
+
 use crate::{browser::Browser, callstack::CallStack, viewport::Viewport};
 
 /// Where the attachment and the recording are.
@@ -31,7 +33,7 @@ pub enum Phase {
     Idle,
     Starting,
     Recording {
-        capture: flambe_aquisition::CaptureId,
+        capture: aquisition::CaptureId,
     },
     Freezing,
     Detaching,
@@ -47,7 +49,7 @@ impl Phase {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Target {
     pub pid: u32,
-    pub backend: flambe_aquisition::BackendInfo,
+    pub backend: aquisition::BackendInfo,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -88,12 +90,12 @@ pub enum Functions {
     /// Being read from the executable on disk.
     Loading,
     /// Serialises as a summary: see [`FunctionList`](flambe_aquisition::FunctionList).
-    Loaded(flambe_aquisition::FunctionList),
+    Loaded(aquisition::FunctionList),
     Failed(Arc<str>),
 }
 
 impl Functions {
-    pub fn loaded(&self) -> Option<&flambe_aquisition::FunctionList> {
+    pub fn loaded(&self) -> Option<&aquisition::FunctionList> {
         match self {
             Functions::Loaded(list) => Some(list),
             _ => None,
@@ -130,13 +132,13 @@ pub enum Probe {
     /// Asked for; the target has not answered yet.
     Adding,
     /// On the live target.
-    On(#[serde(serialize_with = "probe_index")] flambe_aquisition::ProbeId),
+    On(#[serde(serialize_with = "probe_index")] aquisition::ProbeId),
     /// Asked to come off; the target has not answered yet.
-    Removing(#[serde(serialize_with = "probe_index")] flambe_aquisition::ProbeId),
+    Removing(#[serde(serialize_with = "probe_index")] aquisition::ProbeId),
 }
 
 fn probe_index<S: serde::Serializer>(
-    probe: &flambe_aquisition::ProbeId,
+    probe: &aquisition::ProbeId,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     serializer.serialize_u32(probe.0)
@@ -147,10 +149,10 @@ pub struct Model {
     pub phase: Phase,
     pub target: Option<Target>,
     /// The latest snapshot while recording, or the last frozen capture.
-    pub capture: Option<Arc<flambe_aquisition::Capture>>,
+    pub capture: Option<Arc<aquisition::Capture>>,
     /// The call selected in the flame chart, in the capture on screen. Only
     /// ever one, and only in a frozen capture.
-    pub selected: Option<flambe_aquisition::CallRef>,
+    pub selected: Option<aquisition::CallRef>,
     /// How the selected call was reached, for the call-stack tab. Built
     /// when a call is selected, and `None` when none is.
     pub call_stack: Option<CallStack>,

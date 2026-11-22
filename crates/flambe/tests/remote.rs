@@ -9,8 +9,11 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use flambe_app::Intent;
-use flambe_remote::Client;
+use flambe_app as app;
+use flambe_remote as remote;
+
+use app::Intent;
+use remote::Client;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -119,7 +122,7 @@ async fn serve_records_and_freezes_a_live_process_by_remote_control() {
     // A remote focus change lands on the model, as `T` does.
     client
         .intent(Intent::Focus {
-            pane: flambe_app::Pane::Timeline,
+            pane: app::Pane::Timeline,
         })
         .await
         .unwrap();
@@ -131,7 +134,7 @@ async fn serve_records_and_freezes_a_live_process_by_remote_control() {
     // A remote zoom is kept on the grid and a step, as a key's is.
     client
         .intent(Intent::SetViewport {
-            viewport: flambe_app::viewport::Viewport::At {
+            viewport: app::viewport::Viewport::At {
                 start: Duration::from_millis(47),
                 per_column: Duration::from_millis(9),
             },
@@ -528,7 +531,7 @@ async fn callers_chosen_from_a_calls_stack_are_traced_in_the_next_recording() {
     // would.
     client
         .intent(Intent::Focus {
-            pane: flambe_app::Pane::CallStack,
+            pane: app::Pane::CallStack,
         })
         .await
         .unwrap();

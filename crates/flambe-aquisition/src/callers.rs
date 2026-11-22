@@ -15,6 +15,8 @@
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use flambe_flat as flat;
+
 use crate::intern::{FuncId, StackId};
 
 /// A stack as the backend named it, before it is interned into a capture.
@@ -77,7 +79,7 @@ impl Callers {
     pub(crate) fn new(
         counted: impl IntoIterator<Item = (FuncId, Option<StackId>, u64)>,
     ) -> Callers {
-        let mut grouped: flambe_flat::FlatMap<FuncId, Vec<Caller>> = Default::default();
+        let mut grouped: flat::FlatMap<FuncId, Vec<Caller>> = Default::default();
         for (func, stack, calls) in counted {
             let callers = grouped.entry(func).or_default();
             match callers.iter_mut().find(|c| c.stack == stack) {

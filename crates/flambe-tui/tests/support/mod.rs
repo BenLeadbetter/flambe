@@ -8,18 +8,18 @@ pub mod harness;
 use crossterm::event::KeyEvent;
 use std::ops::ControlFlow;
 
-use flambe_app::Action;
+use flambe_app as app;
+use flambe_aquisition as aquisition;
+
+use app::Action;
 
 /// Run `actions` through the real reducer. A filter's scan, which the store
 /// runs as an effect, is run here on the spot, so the model comes back with
 /// its answer in.
-pub fn apply(
-    model: flambe_app::Model,
-    actions: impl IntoIterator<Item = Action>,
-) -> flambe_app::Model {
+pub fn apply(model: app::Model, actions: impl IntoIterator<Item = Action>) -> app::Model {
     actions.into_iter().fold(model, |model, action| {
-        let (model, command) = flambe_app::reduce(model, action);
-        let Some(flambe_app::Command::Filter {
+        let (model, command) = app::reduce(model, action);
+        let Some(app::Command::Filter {
             scan: ticket,
             functions,
             filter,
@@ -29,25 +29,25 @@ pub fn apply(
             return model;
         };
         let on = |_: &[u32]| ControlFlow::Continue(());
-        let shown = flambe_app::browser::scan(&functions, &filter, &within, on)
-            .expect("nothing stops the scan");
+        let shown =
+            app::browser::scan(&functions, &filter, &within, on).expect("nothing stops the scan");
         let filtered = Action::Filtered {
             scan: ticket,
             filter,
             shown,
             complete: true,
         };
-        flambe_app::reduce(model, filtered).0
+        app::reduce(model, filtered).0
     })
 }
 
 /// Run `script` through a recording, as the store would, and return the model
 /// with it recording (`freeze` false) or frozen.
 pub fn recorded(
-    script: Vec<flambe_aquisition::testing::Scripted>,
+    script: Vec<aquisition::testing::Scripted>,
     dropped: u64,
     freeze: bool,
-) -> flambe_app::Model {
+) -> app::Model {
     recorded_with(&[], script, dropped, freeze)
 }
 
@@ -56,19 +56,19 @@ pub fn recorded(
 /// of the first.
 pub fn recorded_with(
     functions: &[u64],
-    script: Vec<flambe_aquisition::testing::Scripted>,
+    script: Vec<aquisition::testing::Scripted>,
     dropped: u64,
     freeze: bool,
-) -> flambe_app::Model {
-    let mut session = flambe_aquisition::testing::session_with(script, dropped);
+) -> app::Model {
+    let mut session = aquisition::testing::session_with(script, dropped);
     for &offset in functions {
         session
-            .instrument(&flambe_aquisition::FunctionSpec::Address(
-                flambe_aquisition::testing::BASE + offset,
+            .instrument(&aquisition::FunctionSpec::Address(
+                aquisition::testing::BASE + offset,
             ))
             .unwrap();
     }
-    let target = flambe_app::Target {
+    let target = app::Target {
         pid: session.pid(),
         backend: session.backend_info().clone(),
     };
@@ -85,7 +85,7 @@ pub fn recorded_with(
         actions.push(Action::ToggleRecording);
         actions.push(Action::CaptureFrozen(session.freeze().unwrap()));
     }
-    apply(flambe_app::Model::default(), actions)
+    apply(app::Model::default(), actions)
 }
 
 /// Draw with `f` into a `width` × `height` buffer.

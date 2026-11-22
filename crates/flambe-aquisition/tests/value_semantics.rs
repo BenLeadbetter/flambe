@@ -17,8 +17,10 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use flambe_aquisition::capture::{Tables, ThreadInfo};
-use flambe_aquisition::{
+use flambe_aquisition as aquisition;
+
+use aquisition::capture::{Tables, ThreadInfo};
+use aquisition::{
     Call, CallIndex, CallMatch, CallRow, CallTree, CallTreeNode, Capabilities, Capture, CaptureId,
     CaptureMeta, ClockOffset, CoreId, CostVerdict, DrainReport, Event, EventKind, EventLog,
     FlameChart, FuncId, Function, FunctionSpec, FunctionStats, IngestStats, InstrumentedFunction,

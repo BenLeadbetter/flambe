@@ -28,6 +28,8 @@ use std::cell::RefCell;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
+use flambe_app as app;
+
 /// A piece of the UI.
 ///
 /// Implemented on a marker type; the component's state lives in its props
@@ -36,7 +38,7 @@ pub trait Component {
     /// What the component draws, selected from the model.
     type Props: uniflow::Value;
     /// What the component can ask for.
-    type Action: Into<flambe_app::Intent> + Send + 'static;
+    type Action: Into<app::Intent> + Send + 'static;
     /// Layout remembered from the last draw, such as how wide the lanes were.
     ///
     /// NOTE: layout, not model state. It is what turns "one column right" into
@@ -55,7 +57,7 @@ pub trait Component {
     const CACHED: bool = false;
 
     /// The selector: the part of the model this component shows.
-    fn props(model: &flambe_app::Model) -> Self::Props;
+    fn props(model: &app::Model) -> Self::Props;
 
     /// The zoom: a reader of this component's props.
     ///
@@ -64,7 +66,7 @@ pub trait Component {
     /// props are expensive to build overrides this to zoom in two stages: a
     /// cheap select of its inputs, then the costly `map`, which then reruns
     /// only when those inputs change.
-    fn zoom(model: &uniflow::Reader<flambe_app::Model>) -> uniflow::Reader<Self::Props> {
+    fn zoom(model: &uniflow::Reader<app::Model>) -> uniflow::Reader<Self::Props> {
         model.map(|m| Self::props(&m))
     }
 
@@ -93,8 +95,8 @@ pub trait Component {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoAction {}
 
-impl From<NoAction> for flambe_app::Intent {
-    fn from(never: NoAction) -> flambe_app::Intent {
+impl From<NoAction> for app::Intent {
+    fn from(never: NoAction) -> app::Intent {
         match never {}
     }
 }
@@ -119,12 +121,12 @@ struct Drawn<K> {
 
 impl<C: Component, D: uniflow::Deps> Mounted<C, D> {
     pub fn new(
-        model: &uniflow::Reader<flambe_app::Model>,
-        context: &uniflow::Context<flambe_app::Action, D>,
+        model: &uniflow::Reader<app::Model>,
+        context: &uniflow::Context<app::Action, D>,
     ) -> Self {
         Mounted {
             props: C::zoom(model),
-            context: context.map(|action: C::Action| flambe_app::Action::from(action.into())),
+            context: context.map(|action: C::Action| app::Action::from(action.into())),
             view: RefCell::new(C::View::default()),
             drawn: RefCell::new(None),
         }
@@ -186,7 +188,7 @@ impl<C: Component, D: uniflow::Deps> Mounted<C, D> {
 /// view the draw left behind. What remote control's `screen` uses, and what a
 /// test of `render` can use when it starts from a model.
 pub fn render_model<C: Component>(
-    model: &flambe_app::Model,
+    model: &app::Model,
     frame: &mut ratatui::Frame,
     area: Rect,
 ) -> C::View {

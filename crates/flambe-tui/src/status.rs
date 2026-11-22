@@ -5,15 +5,18 @@ use std::sync::Arc;
 
 use ratatui::text::Span;
 
+use flambe_app as app;
+use flambe_aquisition as aquisition;
+
 use crate::component::{Component, NoAction};
 
 pub struct StatusLine;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Props {
-    pub phase: flambe_app::Phase,
-    pub target: Option<flambe_app::Target>,
-    pub capture: Option<Arc<flambe_aquisition::Capture>>,
+    pub phase: app::Phase,
+    pub target: Option<app::Target>,
+    pub capture: Option<Arc<aquisition::Capture>>,
 }
 
 impl Component for StatusLine {
@@ -22,7 +25,7 @@ impl Component for StatusLine {
     type View = ();
     type Key = ();
 
-    fn props(model: &flambe_app::Model) -> Props {
+    fn props(model: &app::Model) -> Props {
         Props {
             phase: model.phase,
             target: model.target.clone(),
@@ -45,19 +48,19 @@ impl Component for StatusLine {
 pub fn line(props: &Props) -> ratatui::text::Line<'static> {
     let process = match (&props.target, props.phase) {
         (Some(t), _) => format!("Process: {} ({})", t.pid, t.backend.name),
-        (None, flambe_app::Phase::Attaching { pid }) => format!("Process: attaching to {pid}…"),
+        (None, app::Phase::Attaching { pid }) => format!("Process: attaching to {pid}…"),
         (None, _) => "Process: none".to_string(),
     };
     let recording = match props.phase {
-        flambe_app::Phase::Recording { .. } => Span::styled(
+        app::Phase::Recording { .. } => Span::styled(
             "Recording: ON",
             ratatui::style::Style::default()
                 .fg(ratatui::style::Color::Red)
                 .add_modifier(ratatui::style::Modifier::BOLD),
         ),
-        flambe_app::Phase::Starting => Span::raw("Recording: starting…"),
-        flambe_app::Phase::Freezing => Span::raw("Recording: freezing…"),
-        flambe_app::Phase::Detaching => Span::raw("Detaching…"),
+        app::Phase::Starting => Span::raw("Recording: starting…"),
+        app::Phase::Freezing => Span::raw("Recording: freezing…"),
+        app::Phase::Detaching => Span::raw("Detaching…"),
         _ => Span::raw("Recording: OFF"),
     };
 

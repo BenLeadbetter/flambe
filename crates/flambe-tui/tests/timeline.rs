@@ -11,17 +11,20 @@ mod support;
 use crossterm::event::KeyCode;
 use std::time::Duration;
 
-use flambe_app::viewport::Viewport;
-use flambe_app::{Action, Model, Pane};
-use flambe_aquisition::testing::Scripted;
-use flambe_aquisition::{CallRef, RunState};
-use flambe_tui::timeline::flame::{DENSE, TITLE, color_of};
-use flambe_tui::timeline::{
-    FOCUS, GUTTER_MAX, GUTTER_MIN, Props, RAMP, Timeline, TimelineAction, View,
-};
-use flambe_tui::{Component, draw_props};
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
+
+use flambe_app as app;
+use flambe_aquisition as aquisition;
+use flambe_tui as tui;
+
+use app::viewport::Viewport;
+use app::{Action, Model, Pane};
+use aquisition::testing::Scripted;
+use aquisition::{CallRef, RunState};
+use tui::timeline::flame::{DENSE, TITLE, color_of};
+use tui::timeline::{FOCUS, GUTTER_MAX, GUTTER_MIN, Props, RAMP, Timeline, TimelineAction, View};
+use tui::{Component, draw_props};
 
 use support::harness::Harness;
 use support::{apply, buffer, press, recorded, recorded_with, row, text};
@@ -192,8 +195,8 @@ fn without_a_capture_the_lanes_say_what_to_do() {
         );
         row(&drawn, 1)
     };
-    assert!(says(flambe_app::Phase::Detached).starts_with("Not attached."));
-    assert!(says(flambe_app::Phase::Idle).starts_with("Press space to record."));
+    assert!(says(app::Phase::Detached).starts_with("Not attached."));
+    assert!(says(app::Phase::Idle).starts_with("Press space to record."));
 }
 
 fn flame_text(props: Props) -> String {
@@ -205,7 +208,7 @@ fn flame_text(props: Props) -> String {
 #[test]
 fn with_nothing_instrumented_the_flame_chart_says_where_to_choose() {
     let text = flame_text(Props {
-        phase: flambe_app::Phase::Idle,
+        phase: app::Phase::Idle,
         ..Props::default()
     });
     assert!(text.contains("Nothing instrumented"), "{text}");
@@ -227,7 +230,7 @@ fn without_calls_the_flame_chart_counts_the_instrumented_set() {
     assert!(text.contains("No calls in this capture."), "{text}");
 
     let text = flame_text(Props {
-        phase: flambe_app::Phase::Idle,
+        phase: app::Phase::Idle,
         instrumented: 1,
         ..Props::default()
     });
@@ -243,7 +246,7 @@ fn props_count_only_probes_on_the_target_as_instrumented() {
             Action::Instrument(1),
             Action::Instrumented {
                 address: 1,
-                probe: flambe_aquisition::ProbeId(0),
+                probe: aquisition::ProbeId(0),
             },
             Action::Instrument(2),
         ],
@@ -251,13 +254,13 @@ fn props_count_only_probes_on_the_target_as_instrumented() {
     let props = Timeline::props(&model);
     assert_eq!((props.instrumented, props.pending), (1, 1));
     assert!(props.attached());
-    assert_eq!(model.instrumented.get(&2), Some(&flambe_app::Probe::Adding));
+    assert_eq!(model.instrumented.get(&2), Some(&app::Probe::Adding));
 }
 
 #[test]
 fn its_actions_are_the_call_selection_intents() {
     let call = CallRef {
-        thread: flambe_aquisition::ThreadId(7),
+        thread: aquisition::ThreadId(7),
         depth: 2,
         index: 3,
     };
@@ -266,11 +269,11 @@ fn its_actions_are_the_call_selection_intents() {
         per_column: Duration::from_millis(1),
     };
     assert_eq!(
-        flambe_app::Intent::from(TimelineAction::Select {
+        app::Intent::from(TimelineAction::Select {
             call,
             viewport: Some(there)
         }),
-        flambe_app::Intent::SelectCall {
+        app::Intent::SelectCall {
             thread: 7,
             depth: 2,
             index: 3,
@@ -278,12 +281,12 @@ fn its_actions_are_the_call_selection_intents() {
         }
     );
     assert_eq!(
-        flambe_app::Intent::from(TimelineAction::ClearSelection),
-        flambe_app::Intent::ClearCall
+        app::Intent::from(TimelineAction::ClearSelection),
+        app::Intent::ClearCall
     );
     assert_eq!(
-        flambe_app::Intent::from(TimelineAction::Show(there)),
-        flambe_app::Intent::SetViewport { viewport: there }
+        app::Intent::from(TimelineAction::Show(there)),
+        app::Intent::SetViewport { viewport: there }
     );
 }
 
@@ -337,7 +340,7 @@ fn from(buffer: &Buffer, x: u16, y: u16) -> String {
         .collect()
 }
 
-fn func_named(capture: &flambe_aquisition::Capture, name: &str) -> flambe_aquisition::FuncId {
+fn func_named(capture: &aquisition::Capture, name: &str) -> aquisition::FuncId {
     capture
         .tables()
         .functions
@@ -513,7 +516,7 @@ fn bands_and_depths_that_do_not_fit_are_counted_not_dropped() {
 
 fn call(thread: u32, depth: usize, index: usize) -> CallRef {
     CallRef {
-        thread: flambe_aquisition::ThreadId(thread),
+        thread: aquisition::ThreadId(thread),
         depth,
         index,
     }

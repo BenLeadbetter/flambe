@@ -10,6 +10,8 @@
 use std::ops::{ControlFlow, Range};
 use std::sync::Arc;
 
+use flambe_aquisition as aquisition;
+
 /// The browser's part of the model.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]
 pub struct Browser {
@@ -204,7 +206,7 @@ pub const SCAN_STEP: usize = 4_096;
 /// assert_eq!(scan(&list, "", &Shown::All, on), Some(Shown::All));
 /// ```
 pub fn scan(
-    functions: &flambe_aquisition::FunctionList,
+    functions: &aquisition::FunctionList,
     filter: &str,
     within: &Shown,
     progress: impl FnMut(&[u32]) -> ControlFlow<()>,
@@ -235,7 +237,7 @@ pub fn scan(
 /// assert_eq!(scan_rows(&list, "e", &Shown::All, 2..3, on), Some(vec![2]));
 /// ```
 pub fn scan_rows(
-    functions: &flambe_aquisition::FunctionList,
+    functions: &aquisition::FunctionList,
     filter: &str,
     within: &Shown,
     rows: Range<usize>,
@@ -300,7 +302,7 @@ pub fn narrows(new: &str, old: &str) -> bool {
 /// assert!(instrumented(&list, [], "").is_empty(list.len()));
 /// ```
 pub fn instrumented(
-    functions: &flambe_aquisition::FunctionList,
+    functions: &aquisition::FunctionList,
     addresses: impl IntoIterator<Item = u64>,
     filter: &str,
 ) -> Shown {
@@ -317,7 +319,7 @@ pub fn instrumented(
 }
 
 /// Whether `filter` shows this function.
-pub fn shows(entry: &flambe_aquisition::FunctionEntry, filter: &str) -> bool {
+pub fn shows(entry: &aquisition::FunctionEntry, filter: &str) -> bool {
     contains_ignore_ascii_case(&entry.name, filter)
 }
 
@@ -338,9 +340,9 @@ pub fn shows(entry: &flambe_aquisition::FunctionEntry, filter: &str) -> bool {
 /// assert!(names("nothing").is_empty());
 /// ```
 pub fn visible<'a>(
-    functions: &'a flambe_aquisition::FunctionList,
+    functions: &'a aquisition::FunctionList,
     filter: &'a str,
-) -> impl Iterator<Item = &'a flambe_aquisition::FunctionEntry> + 'a {
+) -> impl Iterator<Item = &'a aquisition::FunctionEntry> + 'a {
     functions.entries().iter().filter(move |e| shows(e, filter))
 }
 

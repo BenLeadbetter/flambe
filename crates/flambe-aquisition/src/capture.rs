@@ -23,7 +23,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use flambe_flat::FlatMap;
+use flambe_flat as flat;
+
+use flat::FlatMap;
 
 use crate::{
     callers::{Caller, Callers, StackRef},
@@ -194,7 +196,7 @@ impl serde::Serialize for Capture {
             span: Option<(Nanos, Nanos)>,
             threads: usize,
             /// The user's threads that have names, by id.
-            #[serde(serialize_with = "flambe_flat::serde::as_map")]
+            #[serde(serialize_with = "flat::serde::as_map")]
             thread_names: FlatMap<u32, &'a str>,
             counts: EventCounts,
             dropped: u64,
