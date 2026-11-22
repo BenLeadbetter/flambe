@@ -482,15 +482,15 @@ fn stacks_of_c(target: &Target, stack_walk: StackWalk) -> BTreeMap<Vec<String>, 
         .collect()
 }
 
-/// The probe's generated walk (issue #35) is the one in use, and finds what
+/// The probe's assembled walk (issue #35) is the one in use, and finds what
 /// the C walk finds, every frame of a deep stack.
 #[test]
-fn the_generated_walk_finds_what_the_c_walk_finds() {
+fn the_assembled_walk_finds_what_the_c_walk_finds() {
     let _guard = serialised();
     let deep = ["--depth", "20"];
-    let generated = stacks_of_c(
+    let assembled = stacks_of_c(
         &skip_if_unbuildable!(Target::launch_with(&deep)),
-        StackWalk::Generated,
+        StackWalk::Assembled,
     );
     let compiled = stacks_of_c(
         &skip_if_unbuildable!(Target::launch_with(&deep)),
@@ -498,8 +498,8 @@ fn the_generated_walk_finds_what_the_c_walk_finds() {
     );
 
     let stacks = |by: &BTreeMap<Vec<String>, u64>| by.keys().cloned().collect::<BTreeSet<_>>();
-    assert_eq!(stacks(&generated), stacks(&compiled));
-    for frames in generated.keys() {
+    assert_eq!(stacks(&assembled), stacks(&compiled));
+    for frames in assembled.keys() {
         let descents = frames.iter().filter(|f| *f == "flambe_descend").count();
         assert_eq!(descents, 20, "{frames:?}");
         assert!(

@@ -291,7 +291,7 @@ fn stack_walk_at_depth(binary: &std::path::Path) {
 
     const DEPTHS: [u32; 3] = [0, 20, 50];
     const WALKS: [Option<StackWalk>; 3] =
-        [None, Some(StackWalk::Generated), Some(StackWalk::Compiled)];
+        [None, Some(StackWalk::Assembled), Some(StackWalk::Compiled)];
     let rates = medians(DEPTHS.len() * WALKS.len(), |i| {
         deep_rate(binary, DEPTHS[i / WALKS.len()], WALKS[i % WALKS.len()])
     });
@@ -302,7 +302,7 @@ fn stack_walk_at_depth(binary: &std::path::Path) {
     };
 
     println!("## The stack walk at depth (tight loop, c alone instrumented)");
-    println!("frames above a     generated      C (tcc)   added ns per call of c");
+    println!("frames above a     assembled      C (tcc)   added ns per call of c");
     for (d, depth) in DEPTHS.iter().enumerate() {
         println!("{depth:>16} {:>12.0} {:>12.0}", added(d, 1), added(d, 2));
     }

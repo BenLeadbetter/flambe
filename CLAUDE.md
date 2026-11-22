@@ -30,7 +30,8 @@ freezes, the thread lanes, the symbol browser, and a flame chart of instrumented
 with zoom, scroll and one selected call (see [docs/m3-app.md](docs/m3-app.md)). M4 is
 under way: the probes take the stack of every instrumented call (`Capture::callers`),
 and the call-stack tab shows the selected call's and instruments its callers (see
-[docs/m4-loop.md](docs/m4-loop.md)).
+[docs/m4-loop.md](docs/m4-loop.md)). The probe's stack walk is also in assembly, in
+`flambe-walk`, which the host copies into the target.
 `flambe-ipc` drives a running Flambé over a socket, and `flambe serve` / `flambe mcp`
 run it headless or as an MCP server (see [docs/remote-control.md](docs/remote-control.md)).
 

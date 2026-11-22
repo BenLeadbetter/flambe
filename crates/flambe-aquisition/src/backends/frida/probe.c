@@ -127,8 +127,8 @@ extern SRec srecords[];
 extern volatile gssize shead;
 extern volatile guint32 stacks_epoch;
 extern volatile gint next_stack_id;
-/* Nonzero once the generated walk has passed its check; see chooseWalk(). */
-extern volatile gint walk_generated_on;
+/* Nonzero once the assembled walk has passed its check; see chooseWalk(). */
+extern volatile gint walk_assembled_on;
 extern gulong tls_key;
 extern guint32 deny_list[];
 extern gint deny_count;
@@ -158,9 +158,11 @@ extern int pthread_setspecific (gulong key, gpointer value);
 extern gpointer pthread_self (void);
 extern gpointer pthread_get_stackaddr_np (gpointer thread);
 
-/* The walk as machine code the agent wrote: see emitWalk(). */
-extern guint walk_generated (gsize lr, gsize fp, gsize sp, gsize top,
-                             gsize stop_fp, gsize * frames, guint64 * hash);
+/* The walk as machine code the host assembled: see loadWalk() and the
+ * flambe-walk crate. */
+extern guint walk_assembled (gsize lr, gsize fp, gsize sp, gsize top,
+                             gsize stop_fp, gsize * frames, guint64 * hash,
+                             gsize max_frames);
 
 void flambe_resume (guint * held, gint n);
 
@@ -313,13 +315,19 @@ tls_get (void)
  * its return address with its own on-leave trampoline, so the return address
  * in it is no caller at all.
  *
- * NOTE: this is the reference for walk_generated(), which must do exactly
- * this, and the walk wherever that one is not in use. It takes registers, not
- * a GumCpuContext, so that the generated one need know nothing of Gum's types.
+ * The bounds are checked so that none can wrap: a corrupt saved fp just
+ * below 2^64 must not pass as f + 16 <= top. top is a stack's top, never
+ * below 16.
+ *
+ * NOTE: this is the reference for walk_assembled() (flambe-walk's arm64.s),
+ * which must do exactly this, and the walk wherever that one is not in use.
+ * It takes registers, not a GumCpuContext, so that the assembled one need
+ * know nothing of Gum's types, and max_frames, so that it need not be built
+ * for one.
  */
 guint
 flambe_walk_c (gsize lr, gsize fp, gsize sp, gsize top, gsize stop_fp,
-               gsize * frames, guint64 * hash)
+               gsize * frames, guint64 * hash, gsize max_frames)
 {
   guint64 h = *hash;
   gsize floor = sp;
@@ -329,7 +337,7 @@ flambe_walk_c (gsize lr, gsize fp, gsize sp, gsize top, gsize stop_fp,
   frames[0] = lr & PC_MASK;
   MIX (h, frames[0]);
 
-  while ((f & 7) == 0 && f >= floor && f + 16 <= top && n != MAX_FRAMES)
+  while ((f & 7) == 0 && f >= floor && f <= top - 16 && n != max_frames)
   {
     gsize * record = (gsize *) f;
     gsize next = record[0];
@@ -453,9 +461,11 @@ take_stack (GumInvocationContext * ic, Tls * t)
   {
     /* The parent is part of what the stack is, so it is part of the hash. */
     MIX (hash, parent);
-    n = walk_generated_on
-        ? walk_generated (cpu->lr, cpu->fp, cpu->sp, t->stack_top, stop_fp, frames, &hash)
-        : flambe_walk_c (cpu->lr, cpu->fp, cpu->sp, t->stack_top, stop_fp, frames, &hash);
+    n = walk_assembled_on
+        ? walk_assembled (cpu->lr, cpu->fp, cpu->sp, t->stack_top, stop_fp, frames,
+                          &hash, MAX_FRAMES)
+        : flambe_walk_c (cpu->lr, cpu->fp, cpu->sp, t->stack_top, stop_fp, frames,
+                         &hash, MAX_FRAMES);
     /* 0 marks an empty entry in the table. */
     if (hash == 0)
       hash = 1;

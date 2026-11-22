@@ -99,14 +99,24 @@ const AGENT: &str = include_str!("agent.js");
 /// headers, so the host embeds it in the agent script ([`agent_script`]).
 const PROBE_C: &str = include_str!("probe.c");
 
-/// The agent script with [`PROBE_C`] defined, as the agent expects.
+/// The agent script with [`PROBE_C`] and the assembled walk defined, as the
+/// agent expects.
 ///
-/// NOTE: the definition is appended, not prepended, so that the agent's
-/// `'use strict'` stays its first statement. A JSON string is also a JS string
-/// literal.
+/// NOTE: the definitions are appended, not prepended, so that the agent's
+/// `'use strict'` stays its first statement. JSON is also a JS literal.
 fn agent_script() -> String {
     let probe_c = Value::String(PROBE_C.to_owned());
-    format!("{AGENT}\nconst PROBE_C = {probe_c};\n")
+    let walk = walk_literal();
+    format!("{AGENT}\nconst PROBE_C = {probe_c};\nconst WALK = {walk};\n")
+}
+
+/// The host's assembled stack walk as the agent's `WALK`: its architecture and
+/// its bytes, or null if there is none for this host.
+fn walk_literal() -> Value {
+    match flambe_walk::code() {
+        Some(code) => json!({ "arch": code.arch, "code": code.bytes }),
+        None => Value::Null,
+    }
 }
 
 /// Instrumentation ring: 2^20 records of 24 bytes, 24 MiB in the target and
@@ -146,14 +156,15 @@ pub enum Transport {
 /// How the probe walks the stack at each instrumented call.
 ///
 /// NOTE: the probe is C that Frida compiles with tcc inside the target, and
-/// tcc does not optimise, which matters most in the walk: ~5.5 ns a frame
-/// against ~1 ns optimised (issue #35). So on arm64 the agent writes the walk
-/// as machine code itself, checks it against the C one, and uses it if it
-/// agrees. The C walk is the fallback.
+/// tcc does not optimise, which matters most in the walk: ~2 ns a frame
+/// against ~0.6 ns optimised (issue #35). So the host also has the walk in
+/// assembly (the `flambe-walk` crate), and the agent copies it into the target,
+/// checks it against the C one, and uses it if it agrees. The C walk is the
+/// fallback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StackWalk {
-    /// The walk the agent wrote as machine code.
-    Generated,
+    /// The host's walk, assembled for the target's architecture.
+    Assembled,
     /// The C walk, compiled by tcc with the rest of the probe.
     Compiled,
 }
@@ -170,7 +181,7 @@ impl Default for AttachOptions {
     fn default() -> AttachOptions {
         AttachOptions {
             transport: Transport::SharedMemory,
-            stack_walk: StackWalk::Generated,
+            stack_walk: StackWalk::Assembled,
         }
     }
 }
@@ -476,7 +487,7 @@ impl FridaBackend {
             ],
             "maxFrames": stacks::MAX_FRAMES,
             "walk": match stack_walk {
-                StackWalk::Generated => "generated",
+                StackWalk::Assembled => "assembled",
                 StackWalk::Compiled => "compiled",
             },
         });
@@ -1398,7 +1409,7 @@ fn parse_agent_info(value: &Value) -> Result<AgentInfo> {
             .and_then(Value::as_str)
             .map(str::to_string),
         stack_walk: match value.get("walk").and_then(Value::as_str) {
-            Some("generated") => StackWalk::Generated,
+            Some("assembled") => StackWalk::Assembled,
             _ => StackWalk::Compiled,
         },
         walk_fallback: value
@@ -1410,7 +1421,7 @@ fn parse_agent_info(value: &Value) -> Result<AgentInfo> {
 
 /// Say why the probe walks stacks in C, when that was not asked for.
 fn log_stack_walk(pid: u32, wanted: StackWalk, agent: &AgentInfo) {
-    if wanted == StackWalk::Generated && agent.stack_walk == StackWalk::Compiled {
+    if wanted == StackWalk::Assembled && agent.stack_walk == StackWalk::Compiled {
         warn!(
             pid,
             reason = agent.walk_fallback.as_deref().unwrap_or("none given"),

@@ -778,6 +778,7 @@ version = "0.1.0"
 dependencies = [
  "cpp_demangle",
  "flambe-aquisition",
+ "flambe-walk",
  "frida",
  "libc",
  "memmap2",
@@ -815,6 +816,13 @@ dependencies = [
  "rpds",
  "throbber-widgets-tui",
  "uniflow",
+]
+
+[[package]]
+name = "flambe-walk"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

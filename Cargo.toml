@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/flambe-aquisition",
+    "crates/flambe-walk",
     "crates/flambe-app",
     "crates/flambe-tui",
     "crates/flambe-ipc",
@@ -34,6 +35,7 @@ flambe-aquisition = { path = "crates/flambe-aquisition" }
 flambe-app = { path = "crates/flambe-app" }
 flambe-tui = { path = "crates/flambe-tui" }
 flambe-ipc = { path = "crates/flambe-ipc" }
+flambe-walk = { path = "crates/flambe-walk" }
 uniflow = "0.4.0"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 futures = "0.3"
