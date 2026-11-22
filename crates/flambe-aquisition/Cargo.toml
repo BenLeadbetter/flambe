@@ -21,6 +21,7 @@ memmap2 = { workspace = true }
 rustc-demangle = { workspace = true }
 cpp_demangle = { workspace = true }
 flambe-walk = { workspace = true }
+flambe-flat = { workspace = true, features = ["serde"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

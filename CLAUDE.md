@@ -34,6 +34,10 @@ and the call-stack tab shows the selected call's and instruments its callers (se
 C and in assembly, which the host copies into the target.
 `flambe-remote` drives a running Flambé over a socket, and `flambe serve` / `flambe mcp`
 run it headless or as an MCP server (see [docs/remote-control.md](docs/remote-control.md)).
+`flambe-flat` holds `FlatMap` and `FlatSet`, sorted contiguous storage built on litemap:
+prefer them to `std`'s hash and B-tree maps (its crate docs say when a hash map has
+earned its place), and keep `rpds` where a value must clone cheaply. `just bench` runs
+the host-side benchmarks in `crates/flambe-aquisition/benches/`.
 
 ## The one thing to keep straight
 

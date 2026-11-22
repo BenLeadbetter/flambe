@@ -30,7 +30,6 @@
 //! `Nanos` are not comparable with a live capture's. Durations and ordering are
 //! correct either way; absolute instants are not.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rpds::VectorSync;
@@ -204,6 +203,52 @@ impl<'a> Importer<'a> {
         self.strings.get(index as usize).copied()
     }
 
+    /// Each function's offset into its module, indexed by function.
+    ///
+    /// Gecko separates a code location (`frameTable`) from a function
+    /// (`funcTable`); Flambé's `FuncId` is both. Several frames collapsing
+    /// onto one function is the expected case and is exactly what
+    /// `FunctionTable::intern` already deduplicates.
+    ///
+    /// A module offset comes from `meta.flambe` when we wrote the file, and
+    /// otherwise from a frame address -- but only one whose `HasAddress`
+    /// flag says it is real. An unflagged address is a placeholder, and
+    /// reading it would key every such function on offset 0.
+    fn module_offsets(&self, funcs: usize) -> Vec<Option<u64>> {
+        let mut offsets = vec![None; funcs];
+        let ours = self
+            .profile
+            .meta
+            .flambe
+            .as_ref()
+            .map(|f| &f.module_offsets)
+            .filter(|offsets| !offsets.is_empty());
+        if let Some(ours) = ours {
+            for (slot, &offset) in offsets.iter_mut().zip(ours.iter()) {
+                *slot = offset;
+            }
+            return offsets;
+        }
+        let frames = &self.profile.shared.frame_table;
+        for i in 0..frames.length {
+            let (Some(&func), Some(&address), Some(&flags)) = (
+                frames.func.get(i),
+                frames.address.get(i),
+                frames.flags.get(i),
+            ) else {
+                continue;
+            };
+            if flags & frame_flag::HAS_ADDRESS == 0 || address < 0 {
+                continue;
+            }
+            // NOTE: the first real address of a function's frames is its offset.
+            if let Some(slot) = offsets.get_mut(func as usize) {
+                slot.get_or_insert(address as u64);
+            }
+        }
+        offsets
+    }
+
     fn intern_functions(&mut self, recorder: &mut Recorder) -> Result<()> {
         let shared = &self.profile.shared;
         let funcs = &shared.func_table;
@@ -213,49 +258,12 @@ impl<'a> Importer<'a> {
             ));
         }
 
-        // Gecko separates a code location (`frameTable`) from a function
-        // (`funcTable`); Flambé's `FuncId` is both. Several frames collapsing
-        // onto one function is the expected case and is exactly what
-        // `FunctionTable::intern` already deduplicates.
-        //
-        // A module offset comes from `meta.flambe` when we wrote the file, and
-        // otherwise from a frame address -- but only one whose `HasAddress`
-        // flag says it is real. An unflagged address is a placeholder, and
-        // reading it would key every such function on offset 0.
-        let mut address_of_func: HashMap<u32, u64> = HashMap::new();
-        let ours = self
-            .profile
-            .meta
-            .flambe
-            .as_ref()
-            .map(|f| &f.module_offsets)
-            .filter(|offsets| !offsets.is_empty());
-        if let Some(offsets) = ours {
-            for (func, offset) in offsets.iter().enumerate() {
-                if let Some(offset) = *offset {
-                    address_of_func.insert(func as u32, offset);
-                }
-            }
-        } else {
-            let frames = &shared.frame_table;
-            for i in 0..frames.length {
-                let (Some(&func), Some(&address), Some(&flags)) = (
-                    frames.func.get(i),
-                    frames.address.get(i),
-                    frames.flags.get(i),
-                ) else {
-                    continue;
-                };
-                if flags & frame_flag::HAS_ADDRESS != 0 && address >= 0 {
-                    address_of_func.entry(func).or_insert(address as u64);
-                }
-            }
-        }
+        let address_of_func = self.module_offsets(funcs.length);
 
         let unknown = recorder.tables_mut().strings.intern("<unknown>");
         let no_module = recorder.tables_mut().strings.intern("<unknown module>");
         let mut interned = Vec::with_capacity(funcs.length);
-        for i in 0..funcs.length {
+        for (i, &module_offset) in address_of_func.iter().enumerate() {
             let name = funcs
                 .name
                 .get(i)
@@ -269,7 +277,6 @@ impl<'a> Importer<'a> {
                 .and_then(|r| shared.resource_table.name.get(r as usize).copied())
                 .and_then(|s| self.string(s))
                 .unwrap_or(no_module);
-            let module_offset = address_of_func.get(&(i as u32)).copied();
             interned.push(recorder.tables_mut().functions.intern(Function {
                 name,
                 raw_name: None,

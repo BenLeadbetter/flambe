@@ -1,0 +1,24 @@
+[package]
+name = "flambe-flat"
+description = "Flambé's flat maps and sets: sorted contiguous storage, searched by binary search."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+litemap = { workspace = true }
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[features]
+# NOTE: `serde::as_map`, to serialise a `FlatMap` the way a `BTreeMap` is.
+# litemap's own `serde` feature is deliberately not used: see `serde::as_map`.
+serde = ["dep:serde"]

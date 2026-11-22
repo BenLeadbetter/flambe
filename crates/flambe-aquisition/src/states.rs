@@ -13,9 +13,9 @@
 //! that arrives out of order is filed at the time of the one before it, so a
 //! row stays sorted.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use flambe_flat::FlatMap;
 use rpds::{RedBlackTreeMapSync, VectorSync};
 
 use crate::clock::Nanos;
@@ -132,16 +132,18 @@ impl Filling {
 /// [`Recorder`](crate::Recorder).
 #[derive(Debug, Default)]
 pub(crate) struct StateFiler {
-    threads: BTreeMap<ThreadId, Filling>,
+    threads: FlatMap<ThreadId, Filling>,
 }
 
 impl StateFiler {
     /// File one event. Anything but a run state is ignored.
     pub(crate) fn push(&mut self, event: &Event) {
+        use flambe_flat::FlatEntry;
+
         let EventKind::ThreadSwitch { state } = event.kind else {
             return;
         };
-        let row = self.threads.entry(event.thread).or_default();
+        let row = self.threads.entry(event.thread).or_insert_default();
         let at = event.timestamp.max(row.last);
         row.last = at;
         row.tail.push(State { at, state });

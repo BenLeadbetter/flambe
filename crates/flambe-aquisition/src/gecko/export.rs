@@ -6,8 +6,9 @@
 //! three places where the two models genuinely differ — time, threads, and the
 //! exact half of the evidence.
 
-use std::collections::BTreeMap;
 use std::io::Write;
+
+use flambe_flat::FlatMap;
 
 use crate::calls::calls;
 use crate::capture::Capture;
@@ -134,9 +135,9 @@ impl<'a> Exporter<'a> {
 
         // One resource per distinct module, so the profiler can group functions
         // by the library they came from.
-        let mut resource_of_module: BTreeMap<u32, u32> = BTreeMap::new();
+        let mut resource_of_module: FlatMap<u32, u32> = FlatMap::default();
         let mut resources = ResourceTable::default();
-        let instrumented: std::collections::HashSet<FuncId> =
+        let instrumented: flambe_flat::FlatSet<FuncId> =
             self.capture.meta().instrumented.iter().copied().collect();
 
         let mut funcs = FuncTable::default();
@@ -216,20 +217,22 @@ impl<'a> Exporter<'a> {
     }
 
     fn threads(&mut self) -> Vec<Thread> {
+        use flambe_flat::FlatEntry;
+
         let pid = self.capture.meta().pid;
         let matched = calls(self.capture, self.window);
 
         // Group the window's events by thread in one pass. Arrival order is not
         // time order, so each thread's rows are sorted afterwards — Gecko's
         // sample table is a timeline and must be monotonic.
-        let mut samples: BTreeMap<ThreadId, Vec<(Nanos, u32)>> = BTreeMap::new();
-        let mut states: BTreeMap<ThreadId, Vec<(Nanos, RunState)>> = BTreeMap::new();
+        let mut samples: FlatMap<ThreadId, Vec<(Nanos, u32)>> = FlatMap::default();
+        let mut states: FlatMap<ThreadId, Vec<(Nanos, RunState)>> = FlatMap::default();
         for event in self.window.events(self.capture) {
             match event.kind {
                 EventKind::Sample(stack) => {
                     samples
                         .entry(event.thread)
-                        .or_default()
+                        .or_insert_default()
                         .push((event.timestamp, stack.0));
                 }
                 EventKind::ThreadSwitch { state } => {
@@ -239,18 +242,18 @@ impl<'a> Exporter<'a> {
                     }
                     states
                         .entry(event.thread)
-                        .or_default()
+                        .or_insert_default()
                         .push((event.timestamp, state));
                 }
                 _ => {}
             }
         }
 
-        let mut markers_by_thread: BTreeMap<ThreadId, MarkerTable> = BTreeMap::new();
+        let mut markers_by_thread: FlatMap<ThreadId, MarkerTable> = FlatMap::default();
         // Marker names are string-table indices, and the tables are already
         // written, so a call marker reuses the function's own name index.
         for call in matched.calls.iter() {
-            let table = markers_by_thread.entry(call.thread).or_default();
+            let table = markers_by_thread.entry(call.thread).or_insert_default();
             let name_index = self.name_index(call.func);
             table.category.push(schema::category::INSTRUMENTED);
             table.data.push(Some(serde_json::json!({
@@ -270,7 +273,7 @@ impl<'a> Exporter<'a> {
         // whole one and not dropped.
         for half in matched.unclosed.iter() {
             use crate::calls::UnclosedReason::*;
-            let table = markers_by_thread.entry(half.thread).or_default();
+            let table = markers_by_thread.entry(half.thread).or_insert_default();
             let name_index = self.name_index(half.func);
             let (marker_phase, start, end) = match half.reason {
                 NoEntry => (phase::INTERVAL_END, 0.0, self.ms(half.at)),
@@ -350,7 +353,7 @@ impl<'a> Exporter<'a> {
     /// instead of flat. What it cannot express is *why* a thread was off CPU:
     /// waiting and blocked both become zero, which the report counts.
     fn samples_table(&self, rows: &[(Nanos, u32)], cpu: &[(Nanos, RunState)]) -> SamplesTable {
-        let on_cpu: BTreeMap<Nanos, bool> = cpu
+        let on_cpu: FlatMap<Nanos, bool> = cpu
             .iter()
             .map(|&(at, state)| (at, state.is_on_cpu()))
             .collect();

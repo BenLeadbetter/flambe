@@ -11,9 +11,9 @@
 //! the application, and no action that carries a single event. The drain cadence
 //! and the reducer cadence are the same number, by construction.
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use flambe_flat::{FlatMap, FlatSet};
 use rpds::VectorSync;
 use tracing::{debug, info, warn};
 
@@ -22,6 +22,7 @@ use crate::backend::{
     InstrumentedFunction, ProbeId, RawEvent, Result,
 };
 use crate::callers::{Callers, StackRef};
+use crate::callindex::CallIndex;
 use crate::capture::{Capture, CaptureId, CaptureMeta, Recorder, RecorderCounters};
 use crate::clock::{self, Nanos};
 use crate::event::{Event, EventKind};
@@ -62,21 +63,76 @@ struct ProbeStack {
     frames: Box<[u64]>,
 }
 
+/// Every stack the probes have sent this session, indexed by id.
+///
+/// Ids are dense (see [`StackRef::index`]), so this is a `Vec` with a slot per
+/// id. A slot stays empty when its stack's records were lost, or when they have
+/// not been drained yet: threads' rings drain one after another, so a stack can
+/// arrive after one with a larger id.
+#[derive(Debug, Default)]
+struct SentStacks {
+    by_id: Vec<Option<ProbeStack>>,
+}
+
+impl SentStacks {
+    /// How far past the last slot an id may land and still be kept.
+    ///
+    /// NOTE: ids are handed out in order, so a jump this far is not a gap
+    /// between rings but a corrupt record, and growing the table to fit it
+    /// could exhaust memory. Its stack is treated as never sent, which every
+    /// call made from it reports as a call without a stack.
+    const MAX_GAP: usize = 1 << 20;
+
+    fn insert(&mut self, id: StackRef, stack: ProbeStack) {
+        let index = id.index();
+        if index >= self.by_id.len() + Self::MAX_GAP {
+            return;
+        }
+        if index >= self.by_id.len() {
+            self.by_id.resize_with(index + 1, || None);
+        }
+        self.by_id[index] = Some(stack);
+    }
+
+    fn get(&self, id: StackRef) -> Option<&ProbeStack> {
+        self.by_id.get(id.index())?.as_ref()
+    }
+
+    /// One more than the largest id a stack was sent under.
+    fn len(&self) -> usize {
+        self.by_id.len()
+    }
+}
+
+/// What [`Ingest::intern_stack`] has made of a sent stack so far.
+#[derive(Debug, Clone, Copy, Default)]
+enum Interned {
+    #[default]
+    Unvisited,
+    /// Its frames, or an ancestor's, never arrived, so it is not captured.
+    Uncaptured,
+    Done(StackId),
+}
+
 /// An attachment to a process.
 pub struct Session {
     pid: u32,
     backend: Box<dyn Backend>,
     symbols: SymbolIndex,
     recorder: Recorder,
-    /// Runtime address to interned function. The reason ingest is a hash lookup
-    /// per frame rather than a symbol lookup per frame.
-    frames: HashMap<u64, FuncId>,
-    probes: HashMap<ProbeId, FuncId>,
+    /// Runtime address to interned function. The reason ingest is a binary
+    /// search per frame rather than a symbol lookup per frame.
+    ///
+    /// NOTE: a flat map, though it grows while recording: it holds the call
+    /// sites on instrumented calls' stacks, which is hundreds to a few
+    /// thousand, and each is inserted once.
+    frames: FlatMap<u64, FuncId>,
+    probes: FlatMap<ProbeId, FuncId>,
     /// The instrumented set as *functions* rather than probes. Redundant with
     /// `probes`' values and kept anyway: ingest asks "is this frame an
     /// instrumented function?" once per sampled frame, and answering it by
     /// scanning `probes` made ingest O(frames x probes).
-    probe_functions: HashSet<FuncId>,
+    probe_functions: FlatSet<FuncId>,
     /// Addresses in a module whose symbols we could not read from disk, awaiting
     /// a batched round trip to the target.
     pending_remote: Vec<u64>,
@@ -90,12 +146,12 @@ pub struct Session {
     recording: bool,
     /// Every thread name the backend has reported this session. The backend
     /// reports a name once, so each new capture is given them all.
-    thread_names: HashMap<ThreadId, String>,
+    thread_names: FlatMap<ThreadId, String>,
     /// Every stack the probes have sent this session. A probe sends a stack
     /// once and refers to it by id from then on, in this capture or a later
     /// one, so these outlive captures. Interned into a capture's tables as it
     /// freezes: see [`Session::freeze`].
-    stacks: HashMap<StackRef, ProbeStack>,
+    stacks: SentStacks,
 }
 
 impl Session {
@@ -130,17 +186,17 @@ impl Session {
             backend,
             symbols: SymbolIndex::new(modules),
             recorder: Recorder::new(meta),
-            frames: HashMap::new(),
-            probes: HashMap::new(),
-            probe_functions: HashSet::new(),
+            frames: FlatMap::default(),
+            probes: FlatMap::default(),
+            probe_functions: FlatSet::new(),
             pending_remote: Vec::new(),
             frame_scratch: Vec::new(),
             unmapped: None,
             trampoline: None,
             stats: IngestStats::default(),
             recording: false,
-            thread_names: HashMap::new(),
-            stacks: HashMap::new(),
+            thread_names: FlatMap::default(),
+            stacks: SentStacks::default(),
         })
     }
 
@@ -461,26 +517,13 @@ impl Session {
     ///
     /// Costs a pass over the capture's calls, once, as it freezes.
     fn resolve_stacks(&mut self) {
-        let calls = self.recorder.calls();
-        let mut counted: HashMap<(FuncId, Option<StackRef>), u64> = HashMap::new();
-        for (_, thread) in calls.threads() {
-            for row in thread.rows() {
-                for slot in row.iter() {
-                    // NOTE: a call already running when recording began was
-                    // entered unseen, so there is no stack of it to count.
-                    if slot.open.left {
-                        continue;
-                    }
-                    *counted.entry((slot.func, slot.stack)).or_default() += 1;
-                }
-            }
-        }
+        let counted = count_by_stack(&self.recorder.calls());
 
-        let mut interned: HashMap<StackRef, Option<StackId>> = HashMap::new();
+        let mut interned = vec![Interned::Unvisited; self.stacks.len()];
         let mut sink = self.sink();
         let counted: Vec<(FuncId, Option<StackId>, u64)> = counted
             .into_iter()
-            .map(|((func, stack), calls)| {
+            .map(|(func, stack, calls)| {
                 let stack = stack.and_then(|stack| sink.intern_stack(stack, &mut interned));
                 (func, stack, calls)
             })
@@ -491,8 +534,12 @@ impl Session {
             .map(|(_, _, calls)| calls)
             .sum();
         let stacks = interned
-            .into_iter()
-            .filter_map(|(stack, id)| Some((stack, id?)))
+            .iter()
+            .enumerate()
+            .filter_map(|(index, interned)| match *interned {
+                Interned::Done(id) => Some((StackRef::from_index(index), id)),
+                Interned::Unvisited | Interned::Uncaptured => None,
+            })
             .collect();
         self.recorder.set_stacks(stacks, Callers::new(counted));
     }
@@ -595,16 +642,16 @@ impl Session {
 struct Ingest<'a> {
     recorder: &'a mut Recorder,
     symbols: &'a mut SymbolIndex,
-    frames: &'a mut HashMap<u64, FuncId>,
-    probes: &'a HashMap<ProbeId, FuncId>,
-    probe_functions: &'a HashSet<FuncId>,
+    frames: &'a mut FlatMap<u64, FuncId>,
+    probes: &'a FlatMap<ProbeId, FuncId>,
+    probe_functions: &'a FlatSet<FuncId>,
     pending_remote: &'a mut Vec<u64>,
     scratch: &'a mut Vec<FuncId>,
     unmapped: &'a mut Option<FuncId>,
     trampoline: &'a mut Option<FuncId>,
     stats: &'a mut IngestStats,
-    thread_names: &'a mut HashMap<ThreadId, String>,
-    stacks: &'a mut HashMap<StackRef, ProbeStack>,
+    thread_names: &'a mut FlatMap<ThreadId, String>,
+    stacks: &'a mut SentStacks,
     /// Whether the previous (leaf-ward) frame of the stack being ingested was
     /// inside an instrumented function, or was itself a probe trampoline. See
     /// [`Ingest::frame_for`].
@@ -691,39 +738,38 @@ impl Ingest<'_> {
     /// Intern the stack a probe sent as `stack`, and the stacks it is nested
     /// in, into the capture's tables.
     ///
-    /// `interned` holds what is done already, `None` for a stack that cannot
-    /// be: one whose frames, or whose parent's, never arrived. Such a stack is
-    /// not captured. It is never cut short and passed off as whole.
-    fn intern_stack(
-        &mut self,
-        stack: StackRef,
-        interned: &mut HashMap<StackRef, Option<StackId>>,
-    ) -> Option<StackId> {
+    /// `interned` holds what is done already, by stack index, with a slot for
+    /// every id sent. A stack whose frames, or whose parent's, never arrived is
+    /// [`Interned::Uncaptured`]. It is never cut short and passed off as whole.
+    fn intern_stack(&mut self, stack: StackRef, interned: &mut [Interned]) -> Option<StackId> {
         // The chain from this stack out to one already interned, or to the
         // thread's entry.
         let mut chain = Vec::new();
         let mut next = Some(stack);
         let mut prefix = None;
         while let Some(at) = next {
-            if let Some(&done) = interned.get(&at) {
-                prefix = done;
-                if done.is_none() {
+            match interned.get(at.index()).copied().unwrap_or_default() {
+                Interned::Done(id) => {
+                    prefix = Some(id);
+                    break;
+                }
+                Interned::Uncaptured => {
                     // NOTE: an ancestor was not captured, so neither is this.
-                    chain.iter().for_each(|&s| _ = interned.insert(s, None));
+                    mark_uncaptured(interned, &chain);
                     return None;
                 }
-                break;
+                Interned::Unvisited => {}
             }
             // NOTE: a stack's parent was entered first, so its id is the
             // smaller. Anything else is not a stack a probe sent, and is not
             // followed, so a bad parent cannot send this round for ever.
             let sent = self
                 .stacks
-                .get(&at)
+                .get(at)
                 .filter(|sent| sent.parent.is_none_or(|parent| parent < at));
             let Some(sent) = sent else {
-                interned.insert(at, None);
-                chain.iter().for_each(|&s| _ = interned.insert(s, None));
+                chain.push(at);
+                mark_uncaptured(interned, &chain);
                 return None;
             };
             chain.push(at);
@@ -732,12 +778,12 @@ impl Ingest<'_> {
 
         // Outermost first: each stack extends the one it is nested in.
         for &at in chain.iter().rev() {
-            let frames = self.stacks[&at].frames.clone();
+            let frames = self.stacks.get(at).expect("in the chain").frames.clone();
             for &address in frames.iter().rev() {
                 let frame = self.probe_frame(address);
                 prefix = Some(self.recorder.tables_mut().stacks.push(prefix, frame));
             }
-            interned.insert(at, prefix);
+            interned[at.index()] = prefix.map_or(Interned::Uncaptured, Interned::Done);
         }
         prefix
     }
@@ -924,6 +970,37 @@ impl EventSink for Ingest<'_> {
 /// avoid re-interning a constant.
 pub type InternedName = Symbol;
 
+/// Mark every stack in `chain` as not captured. An id past the end of
+/// `interned` was never sent, so there is nothing to mark.
+fn mark_uncaptured(interned: &mut [Interned], chain: &[StackRef]) {
+    for stack in chain {
+        if let Some(slot) = interned.get_mut(stack.index()) {
+            *slot = Interned::Uncaptured;
+        }
+    }
+}
+
+/// How many calls each function had from each stack, as `(func, stack, calls)`.
+///
+/// A sort and one pass over the runs, rather than a hash map: the pairs are
+/// eight bytes each, and a capture holds far more calls than distinct pairs.
+fn count_by_stack(calls: &CallIndex) -> Vec<(FuncId, Option<StackRef>, u64)> {
+    let mut pairs: Vec<(FuncId, Option<StackRef>)> = calls
+        .threads()
+        .flat_map(|(_, thread)| thread.rows())
+        .flat_map(|row| row.iter())
+        // NOTE: a call already running when recording began was entered
+        // unseen, so there is no stack of it to count.
+        .filter(|slot| !slot.open.left)
+        .map(|slot| (slot.func, slot.stack))
+        .collect();
+    pairs.sort_unstable();
+    pairs
+        .chunk_by(|a, b| a == b)
+        .map(|run| (run[0].0, run[0].1, run.len() as u64))
+        .collect()
+}
+
 /// Thread ids seen in a capture, for callers that want them without walking the
 /// whole event stream.
 pub fn threads_in(capture: &Capture) -> Vec<ThreadId> {
@@ -933,4 +1010,43 @@ pub fn threads_in(capture: &Capture) -> Vec<ThreadId> {
 /// Timestamp the session considers "now" on the capture clock.
 pub fn now() -> Nanos {
     clock::now()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sent(parent: u32, frames: &[u64]) -> ProbeStack {
+        ProbeStack {
+            parent: StackRef::new(parent),
+            frames: frames.into(),
+        }
+    }
+
+    fn id(id: u32) -> StackRef {
+        StackRef::new(id).expect("a non-zero id")
+    }
+
+    #[test]
+    fn sent_stacks_arrive_in_any_order_and_leave_gaps() {
+        let mut stacks = SentStacks::default();
+        stacks.insert(id(3), sent(1, &[0x30]));
+        stacks.insert(id(1), sent(0, &[0x10]));
+
+        assert_eq!(stacks.len(), 3, "a slot for every id up to the largest");
+        assert_eq!(stacks.get(id(3)).map(|s| s.parent), Some(StackRef::new(1)));
+        assert_eq!(stacks.get(id(1)).map(|s| &*s.frames), Some(&[0x10][..]));
+        assert!(stacks.get(id(2)).is_none(), "2 never arrived");
+        assert!(stacks.get(id(9)).is_none(), "nor did anything past the end");
+    }
+
+    #[test]
+    fn a_sent_stack_with_a_corrupt_id_is_not_kept() {
+        let mut stacks = SentStacks::default();
+        let corrupt = id(u32::try_from(SentStacks::MAX_GAP).expect("fits") + 1);
+        stacks.insert(corrupt, sent(0, &[0x10]));
+
+        assert_eq!(stacks.len(), 0, "the table did not grow to fit it");
+        assert!(stacks.get(corrupt).is_none());
+    }
 }

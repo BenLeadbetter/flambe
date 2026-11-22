@@ -35,6 +35,22 @@ impl StackRef {
     pub fn get(self) -> u32 {
         self.0.get()
     }
+
+    /// Where this stack goes in a table indexed by id.
+    ///
+    /// A backend hands ids out from a counter starting at 1 (see
+    /// `new_stack_id` in the Frida probe), so a session's ids are dense and a
+    /// `Vec` indexed by them needs no hashing.
+    pub(crate) fn index(self) -> usize {
+        (self.get() - 1) as usize
+    }
+
+    /// The stack at `index` in a table indexed by id: the inverse of
+    /// [`StackRef::index`].
+    pub(crate) fn from_index(index: usize) -> StackRef {
+        let id = u32::try_from(index + 1).expect("a stack index from a u32 id");
+        StackRef::new(id).expect("index + 1 is not 0")
+    }
 }
 
 /// One way a function was reached, and how many of its calls came that way.
@@ -63,9 +79,11 @@ impl Callers {
     pub(crate) fn new(
         counted: impl IntoIterator<Item = (FuncId, Option<StackId>, u64)>,
     ) -> Callers {
-        let mut grouped: std::collections::BTreeMap<FuncId, Vec<Caller>> = Default::default();
+        use flambe_flat::FlatEntry;
+
+        let mut grouped: flambe_flat::FlatMap<FuncId, Vec<Caller>> = Default::default();
         for (func, stack, calls) in counted {
-            let callers = grouped.entry(func).or_default();
+            let callers = grouped.entry(func).or_insert_default();
             match callers.iter_mut().find(|c| c.stack == stack) {
                 Some(caller) => caller.calls += calls,
                 None => callers.push(Caller { stack, calls }),

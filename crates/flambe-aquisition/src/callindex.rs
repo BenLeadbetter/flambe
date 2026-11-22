@@ -34,9 +34,10 @@
 //! call takes a level below the lowest so far, and a depth is a level counted
 //! from the lowest. Rows already filed keep their level.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::Arc;
 
+use flambe_flat::FlatMap;
 use rpds::{RedBlackTreeMapSync, VectorSync};
 
 use crate::callers::StackRef;
@@ -391,7 +392,7 @@ impl ThreadMatch {
 /// [`Recorder`](crate::Recorder).
 #[derive(Debug, Default)]
 pub(crate) struct CallMatcher {
-    threads: BTreeMap<ThreadId, ThreadMatch>,
+    threads: FlatMap<ThreadId, ThreadMatch>,
     out_of_order: u64,
 }
 
@@ -399,12 +400,14 @@ impl CallMatcher {
     /// Match one event, an entry made from `stack` if it is one. Anything but
     /// an entry or a return is ignored.
     pub(crate) fn push(&mut self, event: &Event, stack: Option<StackRef>) {
+        use flambe_flat::FlatEntry;
+
         let (func, enter) = match event.kind {
             EventKind::FunctionEnter(func) => (func, true),
             EventKind::FunctionExit(func) => (func, false),
             _ => return,
         };
-        let thread = self.threads.entry(event.thread).or_default();
+        let thread = self.threads.entry(event.thread).or_insert_default();
         let at = if event.timestamp < thread.last {
             self.out_of_order += 1;
             thread.last

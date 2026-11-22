@@ -7,8 +7,6 @@
 //! they must agree, so one is canonical and the other is converted before it
 //! leaves its backend.
 
-use std::collections::HashMap;
-
 /// The canonical thread identity: the **Mach thread port name** in the target
 /// task.
 ///
@@ -51,7 +49,7 @@ pub enum ThreadIdSpace {
 pub struct ThreadNormaliser {
     space: ThreadIdSpace,
     /// Only populated for non-canonical spaces.
-    to_mach: HashMap<u64, ThreadId>,
+    to_mach: flambe_flat::FlatMap<u64, ThreadId>,
 }
 
 impl ThreadNormaliser {
@@ -59,7 +57,7 @@ impl ThreadNormaliser {
     pub fn identity() -> Self {
         ThreadNormaliser {
             space: ThreadIdSpace::MachPort,
-            to_mach: HashMap::new(),
+            to_mach: Default::default(),
         }
     }
 
@@ -67,7 +65,7 @@ impl ThreadNormaliser {
     pub fn pthread() -> Self {
         ThreadNormaliser {
             space: ThreadIdSpace::PthreadThreadId,
-            to_mach: HashMap::new(),
+            to_mach: Default::default(),
         }
     }
 

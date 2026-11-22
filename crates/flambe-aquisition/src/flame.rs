@@ -36,8 +36,7 @@
 //! starts a column on. Without both rules, a run of short calls drew as
 //! brackets overwriting each other (found in the first live run).
 
-use std::collections::BTreeMap;
-
+use flambe_flat::{FlatEntry, FlatMap};
 use rpds::VectorSync;
 
 use crate::callindex::{CallIndex, CallRow};
@@ -110,13 +109,13 @@ pub struct FlameChart {
 struct RowBuilder {
     calls: Vec<Span>,
     /// Calls inside a single column, by column.
-    dense: BTreeMap<u16, u32>,
+    dense: FlatMap<u16, u32>,
 }
 
 impl RowBuilder {
     /// Count a call that starts and ends inside `column`.
     fn dense(&mut self, column: u16) {
-        *self.dense.entry(column).or_default() += 1;
+        *self.dense.entry(column).or_insert_default() += 1;
     }
 }
 
@@ -241,7 +240,7 @@ impl FlameChart {
     /// ```
     pub fn from_intervals(intervals: &Intervals, scale: TimeScale) -> FlameChart {
         let (lo, hi) = scale.range();
-        let mut rows: BTreeMap<(ThreadId, u16), RowBuilder> = BTreeMap::new();
+        let mut rows: FlatMap<(ThreadId, u16), RowBuilder> = FlatMap::default();
         for interval in intervals.iter() {
             if interval.end < lo || interval.start > hi {
                 continue;
@@ -251,7 +250,9 @@ impl FlameChart {
             let (start, end) = (interval.start.max(lo), interval.end.min(hi));
             let from = scale.column_of(start);
             let to = scale.column_of(end);
-            let row = rows.entry((interval.thread, interval.depth)).or_default();
+            let row = rows
+                .entry((interval.thread, interval.depth))
+                .or_insert_default();
             let cut = interval.open.left || interval.open.right;
             if !cut && from == to {
                 row.dense(from);
@@ -273,7 +274,7 @@ impl FlameChart {
                 // were open, so depths come contiguous; an empty row fills any
                 // gap regardless, so a row's index is always its depth.
                 let mut band = VectorSync::new_sync();
-                for ((_, depth), built) in rows.range((thread, 0)..=(thread, u16::MAX)) {
+                for ((_, depth), built) in rows_of(&rows, thread) {
                     while band.len() < usize::from(*depth) {
                         band.push_back_mut(Row::default());
                     }
@@ -374,13 +375,24 @@ fn lay_out(row: &CallRow, scale: TimeScale, seen: (Nanos, Nanos)) -> RowBuilder 
         last = last.min(next_open + 1);
         // Positions `i + 1 .. last - 1` start and end in column `to`.
         if last > i + 2 {
-            *out.dense.entry(to).or_default() += (last - 1 - (i + 1)) as u32;
+            *out.dense.entry(to).or_insert_default() += (last - 1 - (i + 1)) as u32;
             i = last - 1;
         } else {
             i += 1;
         }
     }
     out
+}
+
+/// `thread`'s rows, by depth: one contiguous run of the sorted map.
+fn rows_of(
+    rows: &FlatMap<(ThreadId, u16), RowBuilder>,
+    thread: ThreadId,
+) -> &[((ThreadId, u16), RowBuilder)] {
+    let rows = rows.as_slice();
+    let start = rows.partition_point(|((t, _), _)| *t < thread);
+    let end = rows.partition_point(|((t, _), _)| *t <= thread);
+    &rows[start..end]
 }
 
 /// A row's calls and its dense columns, merged into runs, ordered by first

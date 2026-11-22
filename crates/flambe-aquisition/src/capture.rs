@@ -20,10 +20,10 @@
 //! rather than derived, because a derived one would deep-compare the event
 //! arrays and turn every UI tick into a full scan.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use flambe_flat::FlatMap;
 use rpds::{HashTrieMapSync, RedBlackTreeMapSync, VectorSync};
 
 use crate::callers::{Caller, Callers, StackRef};
@@ -193,7 +193,8 @@ impl serde::Serialize for Capture {
             span: Option<(Nanos, Nanos)>,
             threads: usize,
             /// The user's threads that have names, by id.
-            thread_names: BTreeMap<u32, &'a str>,
+            #[serde(serialize_with = "flambe_flat::serde::as_map")]
+            thread_names: FlatMap<u32, &'a str>,
             counts: EventCounts,
             dropped: u64,
         }
@@ -396,7 +397,7 @@ pub struct Recorder {
     matcher: CallMatcher,
     states: StateFiler,
     /// Names given to threads no event has come from yet, for when one does.
-    unseen_names: BTreeMap<ThreadId, Symbol>,
+    unseen_names: FlatMap<ThreadId, Symbol>,
     stacks: HashTrieMapSync<StackRef, StackId>,
     callers: Callers,
 }
@@ -414,7 +415,7 @@ impl Recorder {
             dropped: 0,
             matcher: CallMatcher::default(),
             states: StateFiler::default(),
-            unseen_names: BTreeMap::new(),
+            unseen_names: FlatMap::default(),
             stacks: HashTrieMapSync::new_sync(),
             callers: Callers::default(),
         }
@@ -678,14 +679,16 @@ pub fn function_stats(
     capture: &Capture,
     window: &Window,
 ) -> RedBlackTreeMapSync<FuncId, FunctionStats> {
+    use flambe_flat::FlatEntry;
+
     let matched = calls(capture, window);
 
-    // The working map is a local, so it is the fast `std` one; only the value
+    // The working map is a local, so it is a flat one; only the value
     // that leaves for the model is persistent.
-    let mut stats: BTreeMap<FuncId, FunctionStats> = BTreeMap::new();
+    let mut stats: FlatMap<FuncId, FunctionStats> = FlatMap::default();
     for call in matched.calls.iter() {
         let elapsed = call.duration();
-        let s = stats.entry(call.func).or_default();
+        let s = stats.entry(call.func).or_insert_default();
         s.calls += 1;
         s.total += elapsed;
         s.min = if s.calls == 1 {
@@ -696,7 +699,7 @@ pub fn function_stats(
         s.max = s.max.max(elapsed);
     }
     for unclosed in matched.unclosed.iter() {
-        stats.entry(unclosed.func).or_default().unclosed += 1;
+        stats.entry(unclosed.func).or_insert_default().unclosed += 1;
     }
 
     stats.into_iter().collect()

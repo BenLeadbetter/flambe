@@ -21,8 +21,6 @@
 //! means the same range of nanoseconds in the picture and in the selection.
 //! Two hand-rolled divisions would disagree by one at the edges.
 
-use std::collections::HashMap;
-
 use rpds::VectorSync;
 
 use crate::capture::Capture;
@@ -210,7 +208,7 @@ impl Lanes {
     pub fn from_events(capture: &Capture, window: &Window, columns: u16) -> Option<Lanes> {
         let scale = TimeScale::new(window.resolved_range(capture)?, columns)?;
         let threads: Vec<ThreadId> = window.threads(capture).collect();
-        let index: HashMap<ThreadId, usize> =
+        let index: flambe_flat::FlatMap<ThreadId, usize> =
             threads.iter().enumerate().map(|(i, &t)| (t, i)).collect();
         let mut grid = vec![Bucket::default(); threads.len() * usize::from(columns)];
 

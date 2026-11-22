@@ -1,0 +1,5 @@
+disallowed-methods = [
+    # NOTE: unlike std's, litemap's `or_default` builds the default even when
+    # the entry is occupied: an allocation per call for a value that allocates.
+    { path = "litemap::map::Entry::or_default", reason = "it builds the default even for an occupied entry; use `flambe_flat::FlatEntry::or_insert_default`" },
+]

@@ -19,7 +19,6 @@
 //! with a live session can fill those in — see
 //! [`crate::backend::Backend::symbolicate_remote`].
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -111,7 +110,9 @@ struct ModuleSymbols {
     /// `(file address, index into names)`, sorted by address.
     addresses: Vec<(u64, u32)>,
     names: Vec<String>,
-    by_name: HashMap<String, u64>,
+    /// `(index into names, file address)`, sorted by name, one per name: the
+    /// first symbol of that name in the table.
+    by_name: Box<[(u32, u64)]>,
     /// The module's preferred base in the file — for Mach-O, `__TEXT`'s vmaddr.
     /// The runtime slide is `module.base - preferred_base`.
     preferred_base: u64,
@@ -122,13 +123,12 @@ impl ModuleSymbols {
         with_object(path, |obj| {
             let mut names = Vec::new();
             let mut addresses = Vec::new();
-            let mut by_name = HashMap::new();
             for (address, raw) in text_symbols(obj) {
                 let index = names.len() as u32;
                 addresses.push((address, index));
-                by_name.entry(raw.to_string()).or_insert(address);
                 names.push(raw.to_string());
             }
+            let by_name = by_name(&names, &addresses);
             addresses.sort_by_key(|(a, _)| *a);
 
             ModuleSymbols {
@@ -152,6 +152,28 @@ impl ModuleSymbols {
             file_address - start,
         ))
     }
+
+    /// The file address of the first symbol named exactly `name`.
+    fn address_of(&self, name: &str) -> Option<u64> {
+        let found = self
+            .by_name
+            .binary_search_by(|&(index, _)| self.names[index as usize].as_str().cmp(name));
+        found.ok().map(|at| self.by_name[at].1)
+    }
+}
+
+/// The symbols as `(index into names, file address)`, sorted by name with one
+/// entry per name, the first in table order.
+///
+/// `addresses` is in table order, so `addresses[i]` is `names[i]`'s symbol.
+fn by_name(names: &[String], addresses: &[(u64, u32)]) -> Box<[(u32, u64)]> {
+    let mut by_name: Vec<(u32, u64)> = addresses.iter().map(|&(a, i)| (i, a)).collect();
+    let name = |&(index, _): &(u32, u64)| names[index as usize].as_str();
+    // NOTE: a stable sort keeps a name's symbols in table order, so the dedup
+    // keeps the first, as the symbol a name finds always has been.
+    by_name.sort_by(|a, b| name(a).cmp(name(b)));
+    by_name.dedup_by(|a, b| name(a) == name(b));
+    by_name.into_boxed_slice()
 }
 
 /// Map the file at `path`, parse the slice for this architecture, and hand it
@@ -314,7 +336,7 @@ pub enum SymbolError {
 pub struct SymbolIndex {
     modules: ModuleMap,
     /// Keyed by module base. `None` means "we tried and could not".
-    tables: HashMap<u64, Option<ModuleSymbols>>,
+    tables: flambe_flat::FlatMap<u64, Option<ModuleSymbols>>,
     failures: Vec<(Arc<str>, String)>,
 }
 
@@ -322,7 +344,7 @@ impl SymbolIndex {
     pub fn new(modules: ModuleMap) -> Self {
         SymbolIndex {
             modules,
-            tables: HashMap::new(),
+            tables: Default::default(),
             failures: Vec::new(),
         }
     }
@@ -442,10 +464,8 @@ impl SymbolIndex {
         let table = self.table_for(module_base)?;
         let underscored = format!("_{name}");
         let file_address = table
-            .by_name
-            .get(name)
-            .or_else(|| table.by_name.get(&underscored))
-            .copied()?;
+            .address_of(name)
+            .or_else(|| table.address_of(&underscored))?;
         let slide = module_base.wrapping_sub(table.preferred_base);
         Some(file_address.wrapping_add(slide))
     }
@@ -521,9 +541,23 @@ pub struct FunctionList {
 impl FunctionList {
     /// Deduplicate by address, keeping the first name in `entries` order, then
     /// sort by name.
+    ///
+    /// ```
+    /// use flambe_aquisition::{FunctionEntry, FunctionList};
+    ///
+    /// let entry = |name: &str, address| FunctionEntry { name: name.into(), address };
+    /// let list = FunctionList::new(
+    ///     "demo".into(),
+    ///     vec![entry("zeta", 0x20), entry("beta", 0x10), entry("alias", 0x20)],
+    /// );
+    /// let names: Vec<&str> = list.entries().iter().map(|e| &*e.name).collect();
+    /// assert_eq!(names, ["beta", "zeta"], "`alias` came after `zeta` at 0x20");
+    /// ```
     pub fn new(module: Arc<str>, mut entries: Vec<FunctionEntry>) -> FunctionList {
-        let mut seen = std::collections::HashSet::new();
-        entries.retain(|e| seen.insert(e.address));
+        // NOTE: a stable sort keeps an address's names in `entries` order, so
+        // the dedup keeps the first.
+        entries.sort_by_key(|e| e.address);
+        entries.dedup_by_key(|e| e.address);
         entries.sort_by(|a, b| a.name.cmp(&b.name).then(a.address.cmp(&b.address)));
         let mut by_address: Vec<u32> = (0..entries.len() as u32).collect();
         by_address.sort_unstable_by_key(|&i| entries[i as usize].address);
@@ -726,6 +760,24 @@ mod tests {
     }
 
     #[test]
+    fn a_name_finds_its_first_symbol() {
+        let names: Vec<String> = ["dup", "solo", "dup", "abc"].map(String::from).into();
+        // NOTE: in table order, so `addresses[i]` is `names[i]`'s symbol.
+        let addresses = [(0x30, 0), (0x10, 1), (0x20, 2), (0x40, 3)];
+        let table = ModuleSymbols {
+            by_name: by_name(&names, &addresses),
+            addresses: addresses.into(),
+            names,
+            preferred_base: 0,
+        };
+        assert_eq!(table.by_name.len(), 3, "one entry per name");
+        assert_eq!(table.address_of("dup"), Some(0x30), "the first `dup`");
+        assert_eq!(table.address_of("solo"), Some(0x10));
+        assert_eq!(table.address_of("abc"), Some(0x40));
+        assert_eq!(table.address_of("missing"), None);
+    }
+
+    #[test]
     fn the_module_map_finds_the_containing_module() {
         let map = ModuleMap::new(vec![
             module("libsystem.dylib", 0x1_8000_0000, 0x1000),
@@ -823,8 +875,8 @@ mod tests {
         // `a_locally_defined_marker_function` below is a private fn in this
         // crate's test binary: local, mangled, and not exported.
         let found = table
-            .by_name
-            .keys()
+            .names
+            .iter()
             .find(|name| name.contains("a_locally_defined_marker_function"));
         let name = found.expect("local symbol missing from the symbol table");
         assert!(
@@ -833,7 +885,7 @@ mod tests {
         );
 
         // And it resolves back to itself through the address lookup.
-        let address = table.by_name[name];
+        let address = table.address_of(name).expect("found by name");
         let (resolved, offset) = table.lookup(address).expect("address lookup");
         assert_eq!(resolved, name);
         assert_eq!(offset, 0);
@@ -860,12 +912,12 @@ mod tests {
 
         // And an address resolves back to the symbol it came from, once slid.
         let name = table
-            .by_name
-            .keys()
+            .names
+            .iter()
             .find(|n| n.contains("a_locally_defined_marker_function"))
             .expect("marker symbol")
             .clone();
-        let file_address = table.by_name[&name];
+        let file_address = table.address_of(&name).expect("found by name");
         assert!(
             file_address > table.preferred_base,
             "symbol values are vmaddrs, not offsets"

@@ -887,6 +887,7 @@ dependencies = [
  "cpp_demangle",
  "criterion",
  "flambe-aquisition",
+ "flambe-flat",
  "flambe-walk",
  "frida",
  "libc",
@@ -899,6 +900,15 @@ dependencies = [
  "thiserror 2.0.20",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "flambe-flat"
+version = "0.1.0"
+dependencies = [
+ "litemap",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

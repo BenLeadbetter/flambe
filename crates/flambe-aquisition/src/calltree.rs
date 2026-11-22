@@ -28,7 +28,7 @@
 //! trees built from the same capture snapshot through the same window are the
 //! same tree, and nothing else needs to be established.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use rpds::{RedBlackTreeMapSync, VectorSync};
@@ -197,6 +197,11 @@ struct Builder<'a> {
     nodes: Vec<CallTreeNode>,
     roots: Vec<NodeId>,
     /// `(parent, func)` to the node that pair already has.
+    ///
+    /// NOTE: a hash map, not a flat one. A tree of an offline sampled profile
+    /// reaches 10^5 nodes, they are added one at a time in no order, and every
+    /// frame of every sample looks one up, so a sorted `Vec` would make each
+    /// added node an O(n) move.
     index: HashMap<(Option<NodeId>, FuncId), NodeId>,
     frames: Vec<FuncId>,
     total_samples: u64,
@@ -307,7 +312,7 @@ impl<'a> Builder<'a> {
         if instrumented.is_empty() {
             return;
         }
-        let instrumented: HashSet<FuncId> = instrumented.iter().copied().collect();
+        let instrumented: flambe_flat::FlatSet<FuncId> = instrumented.iter().copied().collect();
         // A per-thread tree gets that thread's calls, not the program's. Using
         // the whole capture's figures here would put one thread's total on
         // another thread's node — the same class of error that makes call
