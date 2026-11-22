@@ -1,7 +1,7 @@
 //! A ring of fixed-size records in shared memory: the layout, and how the host
 //! reads it while the target writes it.
 //!
-//! The writer is the agent's compiled-C probe (`backends/frida/agent.js`), and
+//! The writer is the agent's compiled-C probe (`backends/frida/probe.c`), and
 //! the layout here is the contract between the two. Change one, change the
 //! other, and bump [`VERSION`]: the agent checks the header the host wrote and
 //! refuses a ring it does not understand.
@@ -372,7 +372,7 @@ pub(crate) mod writer {
         /// Fill in and commit a reserved slot.
         pub fn commit(&self, n: u64, record: Record) {
             let slot = self.slot(n);
-            // SAFETY: the slot is inside the ring; this mirrors agent.js.
+            // SAFETY: the slot is inside the ring; this mirrors probe.c.
             unsafe {
                 slot.add(RECORD_TAG)
                     .cast::<u32>()

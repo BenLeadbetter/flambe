@@ -92,6 +92,23 @@ use stacks::StackAssembler;
 
 const AGENT: &str = include_str!("agent.js");
 
+/// The probe's C, compiled by Frida's tcc in the target.
+///
+/// NOTE: it is a file of its own so that it reads, diffs and formats as C. A
+/// CModule takes its source as a string and tcc can include only Frida's own
+/// headers, so the host embeds it in the agent script ([`agent_script`]).
+const PROBE_C: &str = include_str!("probe.c");
+
+/// The agent script with [`PROBE_C`] defined, as the agent expects.
+///
+/// NOTE: the definition is appended, not prepended, so that the agent's
+/// `'use strict'` stays its first statement. A JSON string is also a JS string
+/// literal.
+fn agent_script() -> String {
+    let probe_c = Value::String(PROBE_C.to_owned());
+    format!("{AGENT}\nconst PROBE_C = {probe_c};\n")
+}
+
 /// Instrumentation ring: 2^20 records of 24 bytes, 24 MiB in the target and
 /// mapped again in the host.
 ///
@@ -1201,7 +1218,7 @@ fn agent_thread(
     };
 
     let mut options = ScriptOption::default();
-    let mut script = match session.create_script(AGENT, &mut options) {
+    let mut script = match session.create_script(&agent_script(), &mut options) {
         Ok(script) => script,
         Err(e) => {
             let _ = ready.send(Err(AcquisitionError::Attach {

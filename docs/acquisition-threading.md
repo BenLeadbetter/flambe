@@ -6,13 +6,13 @@ shape.
 
 ## Five contexts
 
-| #   | Context                 | Thread                                   | Rate                      | Language                 | May allocate? |
-| --- | ----------------------- | ---------------------------------------- | ------------------------- | ------------------------ | ------------- |
-| 1   | Probe bodies, sampler   | **the target's own threads**             | per event (up to MHz)     | compiled C in `agent.js` | **never**     |
-| 2   | Ring → RPC reply        | Frida's JS thread, **inside the target** | per poll                  | QuickJS                  | freely        |
-| 3   | Batch ingest, interning | whoever calls `Session::poll`            | per poll, loops per event | Rust                     | not per event |
-| 4   | Frida actor             | one owned `std::thread`                  | per command               | Rust                     | freely        |
-| 5   | Publish                 | the store's thread                       | per poll                  | Rust                     | one `Arc`     |
+| #   | Context                 | Thread                                   | Rate                      | Language                | May allocate? |
+| --- | ----------------------- | ---------------------------------------- | ------------------------- | ----------------------- | ------------- |
+| 1   | Probe bodies, sampler   | **the target's own threads**             | per event (up to MHz)     | compiled C in `probe.c` | **never**     |
+| 2   | Ring → RPC reply        | Frida's JS thread, **inside the target** | per poll                  | QuickJS                 | freely        |
+| 3   | Batch ingest, interning | whoever calls `Session::poll`            | per poll, loops per event | Rust                    | not per event |
+| 4   | Frida actor             | one owned `std::thread`                  | per command               | Rust                    | freely        |
+| 5   | Publish                 | the store's thread                       | per poll                  | Rust                    | one `Arc`     |
 
 "Per poll" is UI rate — tens of times a second, set by whoever drives
 `Session::poll`, not by the target.

@@ -325,7 +325,7 @@ is split in two. An **index** is kept as events arrive, each event matched once.
   per call. That added 35 ns per event and made each query cost 2.3 ms; with blocks
   the figures are 7 ns and 0.6 ms.
 - **The matcher needs one thread's events in time order**, and gets them. The agent
-  reserves a ring slot before it reads the clock (`agent.js`, `push_event`), and the
+  reserves a ring slot before it reads the clock (`probe.c`, `push_event`), and the
   host reads slots in order. An event that breaks this is counted
   (`calls_out_of_order` on the freeze line, with a `warn!`) and matched at the time of
   the event before it.

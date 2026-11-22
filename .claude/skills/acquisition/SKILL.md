@@ -62,7 +62,7 @@ capped Flambé at ~230k events/s (`docs/spike-shared-memory.md`). The `drain` RP
 only the fallback for when the agent cannot map the region.
 
 The record layout and commit protocol are defined once, in `src/shared/ring.rs`, and the
-C writer in `backends/frida/agent.js` must match it. Change both together and bump
+C writer in `backends/frida/probe.c` must match it. Change both together and bump
 `ring::VERSION`. The per-platform part is only creating and mapping a named region
 (`shared/posix.rs`; Windows would be a named file mapping), so keep everything else
 platform-neutral.
