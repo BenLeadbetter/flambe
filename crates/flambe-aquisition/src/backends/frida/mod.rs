@@ -92,22 +92,29 @@ use stacks::StackAssembler;
 
 const AGENT: &str = include_str!("agent.js");
 
-/// The probe's C, compiled by Frida's tcc in the target.
+/// The probe's C, but for its stack walk, compiled by Frida's tcc in the
+/// target behind [`flambe_walk::C_SOURCE`] ([`probe_c`]).
 ///
 /// NOTE: it is a file of its own so that it reads, diffs and formats as C. A
 /// CModule takes its source as a string and tcc can include only Frida's own
 /// headers, so the host embeds it in the agent script ([`agent_script`]).
 const PROBE_C: &str = include_str!("probe.c");
 
-/// The agent script with [`PROBE_C`] and the assembled walk defined, as the
-/// agent expects.
+/// The agent script with the probe's C ([`probe_c`]) and the assembled walk
+/// defined, as the agent expects.
 ///
 /// NOTE: the definitions are appended, not prepended, so that the agent's
 /// `'use strict'` stays its first statement. JSON is also a JS literal.
 fn agent_script() -> String {
-    let probe_c = Value::String(PROBE_C.to_owned());
+    let probe_c = Value::String(probe_c());
     let walk = walk_literal();
     format!("{AGENT}\nconst PROBE_C = {probe_c};\nconst WALK = {walk};\n")
+}
+
+/// The probe's whole C source: the stack walk, which defines what the rest
+/// uses of it, then the rest.
+fn probe_c() -> String {
+    format!("{}\n{PROBE_C}", flambe_walk::C_SOURCE)
 }
 
 /// The host's assembled stack walk as the agent's `WALK`: its architecture and

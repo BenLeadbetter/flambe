@@ -1,23 +1,30 @@
-//! The probe's stack walk, as machine code for the host to copy into the target.
+//! The probe's stack walk, in C and as machine code for the host to copy into
+//! the target.
 //!
 //! Flambé's probe is C, compiled by Frida's tcc inside the target, and tcc does
 //! not optimise: its walk of the frame-pointer chain costs ~4x what an
-//! optimising compiler's would (issue #35). So the walk is also written here in
-//! assembly, which rustc assembles into the host's own text like any other
-//! code. The host reads those bytes back ([`code`]) and sends them to the agent,
-//! which copies them into an executable page in the target and checks them
-//! against the C walk before using them.
+//! optimising compiler's would (issue #35). So the walk is written twice here:
+//! in C ([`C_SOURCE`], `walk.c`), which the host puts ahead of the rest of the
+//! probe, and in assembly (`arm64.s`), which rustc assembles into the host's
+//! own text like any other code. The host reads those bytes back ([`code`])
+//! and sends them to the agent, which copies them into an executable page in
+//! the target and checks them against the C walk before using them.
 //!
 //! NOTE: that copy is why the assembly must be position-independent, and is
 //! the one unusual thing about this crate. Code pages are readable, and a walk
 //! that branches only within itself and touches no data runs wherever it lands.
 //!
-//! Because the walk is linked into the host, it can also be called here
-//! ([`walk`]), so it is tested natively, against a Rust port of the C walk,
-//! without a target or Frida.
+//! Both walks are also linked into the host: the assembled one is callable
+//! here ([`walk`]), and the build script compiles `walk.c` natively. So the
+//! tests hold the one to the other, bit for bit, without a target or Frida.
 //!
 //! Another architecture is one more assembly file behind `cfg(target_arch)`.
 //! Where there is none, [`code`] is `None` and the probe uses the C walk.
+
+/// The probe's C walk, `flambe_walk_c()`, which tcc compiles in the target as
+/// part of the probe. It defines `PC_MASK` and `MIX` for the rest of the probe
+/// too.
+pub const C_SOURCE: &str = include_str!("walk.c");
 
 #[cfg(target_arch = "aarch64")]
 mod arm64 {

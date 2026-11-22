@@ -822,6 +822,7 @@ dependencies = [
 name = "flambe-walk"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "libc",
 ]
 

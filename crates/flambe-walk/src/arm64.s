@@ -1,9 +1,10 @@
-// The probe's stack walk, flambe_walk_c() in flambe-aquisition's probe.c, as
-// arm64 assembly. The host copies these bytes into the target (see lib.rs).
+// The probe's stack walk, flambe_walk_c() in walk.c, as arm64 assembly. The
+// host copies these bytes into the target (see lib.rs).
 //
 // NOTE: it must do exactly what flambe_walk_c() does, frame for frame and bit
-// for bit of the hash. This crate's tests hold it to a Rust port of that walk,
-// and the agent's checkWalk() holds it to the C itself before it is used.
+// for bit of the hash. This crate's tests hold it to walk.c compiled natively,
+// and the agent's checkWalk() holds it to tcc's build of walk.c before it is
+// used.
 //
 // NOTE: the bytes run wherever they are copied to, so the code must stay
 // position-independent: it branches only to its own numeric labels, and has

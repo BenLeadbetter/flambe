@@ -123,8 +123,9 @@ let t0 = null;
 let natives = {};
 
 /*
- * The probe's C source: probe.c, with the parameters it leaves to the agent
- * defined ahead of it.
+ * The probe's C source: flambe-walk's walk.c then probe.c, which the host
+ * joins as PROBE_C, with the parameters they leave to the agent defined ahead
+ * of them.
  *
  * NOTE: PROBE_C is not defined here, nor WALK (see loadWalk()). The host
  * appends their definitions to this script (agent_script() in mod.rs); they

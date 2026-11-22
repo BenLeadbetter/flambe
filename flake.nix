@@ -49,6 +49,11 @@
           env = {
             UV_PYTHON = "${pkgs.python3}/bin/python3";
             UV_PYTHON_DOWNLOADS = "never";
+            # NOTE: the cc crate (flambe-walk's build script) passes
+            # --target=arm64-apple-macosx, which is this shell's own target spelt
+            # Rust's way, and Nix's clang wrapper warns on every build that it
+            # differs from arm64-apple-darwin.
+            NIX_CC_WRAPPER_SUPPRESS_TARGET_WARNING = "1";
           };
 
           shellHook = ''

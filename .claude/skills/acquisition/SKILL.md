@@ -67,10 +67,10 @@ C writer in `backends/frida/probe.c` must match it. Change both together and bum
 (`shared/posix.rs`; Windows would be a named file mapping), so keep everything else
 platform-neutral.
 
-The probe's stack walk is written twice too: in C (`flambe_walk_c()` in `probe.c`) and
-in assembly, in the `flambe-walk` crate, which the host copies into the target. Change
-both together; `flambe-walk`'s tests hold the assembly to a Rust port of the C walk,
-so change that port with them.
+The probe's stack walk is written twice too, both in the `flambe-walk` crate: in C
+(`walk.c`, which the host puts ahead of `probe.c`) and in assembly (`arm64.s`, which the
+host copies into the target). Change both together; `flambe-walk`'s tests compile
+`walk.c` natively and hold the assembly to it bit for bit.
 
 ## Platform reality
 

@@ -1,11 +1,13 @@
 /*
  * The probe: Flambé's CModule, compiled by Frida's tcc inside the target. The
- * host embeds this file in the agent script, and the agent's probeSource()
- * (agent.js) defines its parameters ahead of it.
+ * host embeds this file in the agent script behind the stack walk
+ * (flambe-walk's walk.c), and the agent's probeSource() (agent.js) defines its
+ * parameters ahead of both.
  *
  * NOTE: tcc resolves #include only against Frida's built-in headers, so this
- * file can't include one of ours. The agent defines ICAPACITY, PCAPACITY,
- * SCAPACITY, MAX_DENY, CLOCK_UPTIME_RAW, MAX_HELD and MAX_FRAMES.
+ * file can't include one of ours; walk.c comes ahead of it instead, and
+ * defines flambe_walk_c(), PC_MASK and MIX. The agent defines ICAPACITY,
+ * PCAPACITY, SCAPACITY, MAX_DENY, CLOCK_UPTIME_RAW, MAX_HELD and MAX_FRAMES.
  */
 
 #include <gum/guminterceptor.h>
@@ -31,6 +33,12 @@
 #ifndef MAX_FRAMES
 #error "MAX_FRAMES is defined by the agent"
 #endif
+#ifndef PC_MASK
+#error "PC_MASK is defined by flambe-walk's walk.c"
+#endif
+#ifndef MIX
+#error "MIX is defined by flambe-walk's walk.c"
+#endif
 
 #define IMASK (ICAPACITY - 1)
 #define PMASK (PCAPACITY - 1)
@@ -44,8 +52,6 @@
 #define ARM_THREAD_STATE64 6
 #define ARM_THREAD_STATE64_COUNT 68
 #define ARM_PC_SLOT 32
-/* User addresses fit in 47 bits; above them is a pointer signature. */
-#define PC_MASK 0x00007fffffffffffULL
 
 /* How far past a function's start Gum may rewrite its prologue. */
 #define PROLOGUE_SPAN 32
@@ -158,8 +164,8 @@ extern int pthread_setspecific (gulong key, gpointer value);
 extern gpointer pthread_self (void);
 extern gpointer pthread_get_stackaddr_np (gpointer thread);
 
-/* The walk as machine code the host assembled: see loadWalk() and the
- * flambe-walk crate. */
+/* The walk as machine code the host assembled, which does exactly what
+ * flambe_walk_c() does: see loadWalk() and the flambe-walk crate. */
 extern guint walk_assembled (gsize lr, gsize fp, gsize sp, gsize top,
                              gsize stop_fp, gsize * frames, guint64 * hash,
                              gsize max_frames);
@@ -291,71 +297,6 @@ tls_get (void)
     }
   }
   return t;
-}
-
-/*
- * NOTE: a macro, not a function: tcc does not inline, and a call per frame was
- * a third of the walk in the spike.
- */
-#define MIX(h, v) do { (h) ^= (v); (h) *= 0x9E3779B97F4A7C15ULL; (h) ^= (h) >> 29; } while (0)
-
-/*
- * Walk the frame-pointer chain from the probed function's caller outwards,
- * into frames, and hash what it finds into *hash. Returns how many frames.
- *
- * At entry the probed function has not run its prologue, so the saved
- * registers are its caller's: lr is the return address into the caller, and
- * fp is the caller's frame record, a {caller's fp, return address} pair. Each
- * further frame is two loads. A record is only read if it lies on this
- * thread's stack (from sp up to top), above the one before it, so a broken
- * chain ends the walk rather than faulting.
- *
- * With stop_fp, the walk ends at the frame record whose saved fp is stop_fp.
- * That record belongs to the enclosing instrumented call, and Frida replaced
- * its return address with its own on-leave trampoline, so the return address
- * in it is no caller at all.
- *
- * The bounds are checked so that none can wrap: a corrupt saved fp just
- * below 2^64 must not pass as f + 16 <= top. top is a stack's top, never
- * below 16.
- *
- * NOTE: this is the reference for walk_assembled() (flambe-walk's arm64.s),
- * which must do exactly this, and the walk wherever that one is not in use.
- * It takes registers, not a GumCpuContext, so that the assembled one need
- * know nothing of Gum's types, and max_frames, so that it need not be built
- * for one.
- */
-guint
-flambe_walk_c (gsize lr, gsize fp, gsize sp, gsize top, gsize stop_fp,
-               gsize * frames, guint64 * hash, gsize max_frames)
-{
-  guint64 h = *hash;
-  gsize floor = sp;
-  gsize f = fp;
-  guint n = 1;
-
-  frames[0] = lr & PC_MASK;
-  MIX (h, frames[0]);
-
-  while ((f & 7) == 0 && f >= floor && f <= top - 16 && n != max_frames)
-  {
-    gsize * record = (gsize *) f;
-    gsize next = record[0];
-
-    if (stop_fp != 0 && next == stop_fp)
-      break;
-    /* The outermost record, the thread's entry point, returns to nothing. */
-    if (record[1] == 0)
-      break;
-    frames[n] = record[1] & PC_MASK;
-    MIX (h, frames[n]);
-    n++;
-    floor = f + 16;
-    f = next;
-  }
-
-  *hash = h;
-  return n;
 }
 
 /*

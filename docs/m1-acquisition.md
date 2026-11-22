@@ -512,15 +512,16 @@ the probe except the walk, the one loop that runs once per frame. The spike
 measured it at ~5.5 ns a frame under tcc and ~1 ns under `cc -O2`.
 
 **So the walk is also written in assembly, and the host copies it in.** The
-`flambe-walk` crate holds `flambe_walk_c()`'s loop as arm64 assembly
-(`arm64.s`), which rustc assembles into the host's own code with `global_asm!`.
-The host reads those bytes back and appends them to the agent script, as it does
-`probe.c`. The agent copies them into a page of its own (`loadWalk()`). The probe
+`flambe-walk` crate holds both walks: the C one, `flambe_walk_c()` (`walk.c`),
+which the host puts ahead of `probe.c` for tcc to compile with the rest of the
+probe, and the same loop as arm64 assembly (`arm64.s`), which rustc assembles
+into the host's own code with `global_asm!`. The host reads those bytes back and
+appends them to the agent script, as it does the probe's C. The agent copies them into a page of its own (`loadWalk()`). The probe
 calls them through a symbol linked into the CModule, as libSystem's functions
 are, once a flag in agent memory says it may.
 
 - **No compiler at run time, nothing shipped.** rustc's own assembler builds it,
-  with no build script, so the bytes are inside the `flambe` binary. A compiled
+  so the bytes are inside the `flambe` binary. A compiled
   probe would have been a Mach-O to build and ship per platform, with Gum's
   structs declared by hand.
 - **Position-independent.** The walk branches only to its own labels, and has no
@@ -530,11 +531,18 @@ are, once a flag in agent memory says it may.
 - **No Gum types.** It takes registers (lr, fp, sp, the stack's top, the stop
   fp, where to put the frames, the hash, the frame limit), not a
   `GumCpuContext`. So a Frida upgrade cannot change what it reads.
-- **Tested in the host.** The walk is linked into the host, so `flambe-walk`'s
-  tests call it directly. They check it against a Rust port of the C walk, on a
-  case for each way a walk ends and on 20,000 random broken chains. A one-word
-  mistake in the assembly fails them in milliseconds; they caught one while
-  this was written, a mis-split hash constant.
+- **Tested in the host, against the C itself.** The walk is linked into the
+  host, and `flambe-walk`'s build script compiles `walk.c` with the system clang,
+  so the tests call both. They must agree bit for bit: the same frame count, the
+  same hash, the same frames buffer, and nothing written past what each
+  reports. The tests cover a case for each way a walk ends and each bound's
+  edge, and 100,000 random chains with random seeds, return addresses from all
+  64 bits, random frame limits and stop fps, and saved fps broken in every way
+  the bounds must catch. A one-word mistake in either walk fails them in
+  milliseconds: each of 15 deliberate ones did, and the tests caught a real one
+  while the assembly was written, a mis-split hash constant. The C is compiled
+  by clang there and by tcc in the target; it is plain unsigned C, which means
+  the same to both, and the check below covers tcc's build.
 - **Checked again in the target.** `checkWalk()` runs it and the C walk on
   synthetic frame chains, the same cases, and they must give the same frames and
   the same hash. On any difference the probe keeps the C walk.
