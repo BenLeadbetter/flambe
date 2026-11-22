@@ -126,6 +126,38 @@ pub enum Transport {
     Rpc,
 }
 
+/// How the probe walks the stack at each instrumented call.
+///
+/// NOTE: the probe is C that Frida compiles with tcc inside the target, and
+/// tcc does not optimise, which matters most in the walk: ~5.5 ns a frame
+/// against ~1 ns optimised (issue #35). So on arm64 the agent writes the walk
+/// as machine code itself, checks it against the C one, and uses it if it
+/// agrees. The C walk is the fallback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StackWalk {
+    /// The walk the agent wrote as machine code.
+    Generated,
+    /// The C walk, compiled by tcc with the rest of the probe.
+    Compiled,
+}
+
+/// What to ask for when attaching. Each is only asked for: what the backend
+/// got is on [`FridaBackend::transport`] and [`FridaBackend::stack_walk`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AttachOptions {
+    pub transport: Transport,
+    pub stack_walk: StackWalk,
+}
+
+impl Default for AttachOptions {
+    fn default() -> AttachOptions {
+        AttachOptions {
+            transport: Transport::SharedMemory,
+            stack_walk: StackWalk::Generated,
+        }
+    }
+}
+
 /// The rings, when they are shared.
 struct SharedRings {
     events: RingReader,
@@ -342,6 +374,9 @@ pub(crate) struct AgentInfo {
     pub shared: bool,
     /// Why it did not, if it did not.
     pub fallback: Option<String>,
+    pub stack_walk: StackWalk,
+    /// Why the probe walks stacks in C, if it does.
+    pub walk_fallback: Option<String>,
 }
 
 /// The Frida backend.
@@ -376,7 +411,7 @@ impl FridaBackend {
     /// Attach, never spawn: "without relaunching the target" is the whole
     /// premise, and a spawn-based path would quietly weaken it.
     pub fn attach(pid: u32) -> Result<FridaBackend> {
-        FridaBackend::attach_with(pid, Transport::SharedMemory)
+        FridaBackend::attach_with_options(pid, AttachOptions::default())
     }
 
     /// Attach, asking for events to arrive by `transport`.
@@ -384,6 +419,21 @@ impl FridaBackend {
     /// Shared memory is only asked for: if it cannot be had, the backend falls
     /// back to RPC and logs why. [`FridaBackend::transport`] says what it got.
     pub fn attach_with(pid: u32, transport: Transport) -> Result<FridaBackend> {
+        FridaBackend::attach_with_options(
+            pid,
+            AttachOptions {
+                transport,
+                ..AttachOptions::default()
+            },
+        )
+    }
+
+    /// Attach, asking for what `options` says.
+    pub fn attach_with_options(pid: u32, options: AttachOptions) -> Result<FridaBackend> {
+        let AttachOptions {
+            transport,
+            stack_walk,
+        } = options;
         let ([iring, pring, sring], size) =
             ring::stack([INSTRUMENTATION_CAPACITY, STATE_CAPACITY, STACK_CAPACITY]);
         let region = match transport {
@@ -408,6 +458,10 @@ impl FridaBackend {
                 { "offset": sring.offset, "capacity": sring.capacity },
             ],
             "maxFrames": stacks::MAX_FRAMES,
+            "walk": match stack_walk {
+                StackWalk::Generated => "generated",
+                StackWalk::Compiled => "compiled",
+            },
         });
 
         let (request_tx, request_rx) = channel::<Request>();
@@ -452,11 +506,13 @@ impl FridaBackend {
             (None, _) => None,
         };
 
+        log_stack_walk(pid, stack_walk, &agent);
         info!(
             pid,
             frida = %agent.frida_version,
             arch = %agent.arch,
             transport = ?if rings.is_some() { Transport::SharedMemory } else { Transport::Rpc },
+            stack_walk = ?agent.stack_walk,
             "attached"
         );
 
@@ -503,6 +559,11 @@ impl FridaBackend {
         } else {
             Transport::Rpc
         }
+    }
+
+    /// How the probe walks stacks in this target.
+    pub fn stack_walk(&self) -> StackWalk {
+        self.agent.stack_walk
     }
 
     /// Read the shared rings into `sink`. Asks nothing of the target.
@@ -1319,7 +1380,26 @@ fn parse_agent_info(value: &Value) -> Result<AgentInfo> {
             .get("fallback")
             .and_then(Value::as_str)
             .map(str::to_string),
+        stack_walk: match value.get("walk").and_then(Value::as_str) {
+            Some("generated") => StackWalk::Generated,
+            _ => StackWalk::Compiled,
+        },
+        walk_fallback: value
+            .get("walkFallback")
+            .and_then(Value::as_str)
+            .map(str::to_string),
     })
+}
+
+/// Say why the probe walks stacks in C, when that was not asked for.
+fn log_stack_walk(pid: u32, wanted: StackWalk, agent: &AgentInfo) {
+    if wanted == StackWalk::Generated && agent.stack_walk == StackWalk::Compiled {
+        warn!(
+            pid,
+            reason = agent.walk_fallback.as_deref().unwrap_or("none given"),
+            "the probe walks stacks in C, which is slower at depth"
+        );
+    }
 }
 
 fn parse_module(value: &Value) -> Option<Module> {

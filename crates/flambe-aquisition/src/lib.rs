@@ -138,6 +138,7 @@ pub use window::Window;
 #[cfg(target_os = "macos")]
 pub mod frida {
     pub use crate::backends::frida::{
-        DEFAULT_POLL_INTERVAL, FridaBackend, Transport, helper_process_count,
+        AttachOptions, DEFAULT_POLL_INTERVAL, FridaBackend, StackWalk, Transport,
+        helper_process_count,
     };
 }

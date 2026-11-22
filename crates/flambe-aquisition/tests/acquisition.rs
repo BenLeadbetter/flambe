@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
-use flambe_aquisition::frida::{FridaBackend, Transport};
+use flambe_aquisition::frida::{AttachOptions, FridaBackend, StackWalk, Transport};
 use flambe_aquisition::{
     Capture, EventKind, FuncId, FunctionSpec, ProbeId, Session, Window, capture::function_stats,
     read_functions,
@@ -459,6 +459,54 @@ fn a_stack_stopped_at_an_instrumented_caller_is_joined_to_its_stack() {
     }
     assert!(joined > 10, "c was reached through b: {c:#?}");
     assert_eq!(session.stats().calls_without_stack, 0);
+}
+
+/// The stacks of c in `target` by `stack_walk`, with c instrumented alone, so
+/// that the walk goes all the way to the thread's entry.
+fn stacks_of_c(target: &Target, stack_walk: StackWalk) -> BTreeMap<Vec<String>, u64> {
+    let options = AttachOptions {
+        stack_walk,
+        ..AttachOptions::default()
+    };
+    let backend = FridaBackend::attach_with_options(target.pid, options).expect("attach");
+    assert_eq!(backend.stack_walk(), stack_walk, "the walk asked for");
+    let mut session = Session::with_backend(target.pid, Box::new(backend)).expect("session");
+    session
+        .instrument(&FunctionSpec::Name("flambe_probe_c".into()))
+        .expect("instrument c");
+    let capture = record(&mut session, Duration::from_millis(600));
+    assert_eq!(session.stats().calls_without_stack, 0, "{stack_walk:?}");
+    callers(&capture, "flambe_probe_c")
+        .into_iter()
+        .map(|(frames, calls)| (frames.expect("every stack is captured"), calls))
+        .collect()
+}
+
+/// The probe's generated walk (issue #35) is the one in use, and finds what
+/// the C walk finds, every frame of a deep stack.
+#[test]
+fn the_generated_walk_finds_what_the_c_walk_finds() {
+    let _guard = serialised();
+    let deep = ["--depth", "20"];
+    let generated = stacks_of_c(
+        &skip_if_unbuildable!(Target::launch_with(&deep)),
+        StackWalk::Generated,
+    );
+    let compiled = stacks_of_c(
+        &skip_if_unbuildable!(Target::launch_with(&deep)),
+        StackWalk::Compiled,
+    );
+
+    let stacks = |by: &BTreeMap<Vec<String>, u64>| by.keys().cloned().collect::<BTreeSet<_>>();
+    assert_eq!(stacks(&generated), stacks(&compiled));
+    for frames in generated.keys() {
+        let descents = frames.iter().filter(|f| *f == "flambe_descend").count();
+        assert_eq!(descents, 20, "{frames:?}");
+        assert!(
+            !frames.iter().any(|f| f.starts_with('<')),
+            "no placeholder frame: {frames:?}"
+        );
+    }
 }
 
 #[test]

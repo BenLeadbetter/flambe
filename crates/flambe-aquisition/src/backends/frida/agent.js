@@ -110,6 +110,15 @@ let letGo = null;
 const reportedNames = new Map();  // Mach thread port -> name
 let unreportedNames = {};
 
+// The stack walk in use: 'generated' or 'compiled', and why not the generated
+// one if not. See chooseWalk().
+let walk = null;
+let walkFallback = null;
+// Kept here so that the code and the flag outlive setup(): Frida frees what
+// Memory.alloc gave once nothing refers to it.
+let walkCode = null;
+let walkOn = null;
+
 let t0 = null;
 let natives = {};
 
@@ -219,6 +228,8 @@ extern SRec srecords[];
 extern volatile gssize shead;
 extern volatile guint32 stacks_epoch;
 extern volatile gint next_stack_id;
+/* Nonzero once the generated walk has passed its check; see chooseWalk(). */
+extern volatile gint walk_generated_on;
 extern gulong tls_key;
 extern guint32 deny_list[];
 extern gint deny_count;
@@ -247,6 +258,10 @@ extern gpointer pthread_getspecific (gulong key);
 extern int pthread_setspecific (gulong key, gpointer value);
 extern gpointer pthread_self (void);
 extern gpointer pthread_get_stackaddr_np (gpointer thread);
+
+/* The walk as machine code the agent wrote: see emitWalk(). */
+extern guint walk_generated (gsize lr, gsize fp, gsize sp, gsize top,
+                             gsize stop_fp, gsize * frames, guint64 * hash);
 
 void flambe_resume (guint * held, gint n);
 
@@ -391,23 +406,28 @@ tls_get (void)
  * registers are its caller's: lr is the return address into the caller, and
  * fp is the caller's frame record, a {caller's fp, return address} pair. Each
  * further frame is two loads. A record is only read if it lies on this
- * thread's stack, above the one before it, so a broken chain ends the walk
- * rather than faulting.
+ * thread's stack (from sp up to top), above the one before it, so a broken
+ * chain ends the walk rather than faulting.
  *
  * With stop_fp, the walk ends at the frame record whose saved fp is stop_fp.
  * That record belongs to the enclosing instrumented call, and Frida replaced
  * its return address with its own on-leave trampoline, so the return address
  * in it is no caller at all.
+ *
+ * NOTE: this is the reference for walk_generated(), which must do exactly
+ * this, and the walk wherever that one is not in use. It takes registers, not
+ * a GumCpuContext, so that the generated one need know nothing of Gum's types.
  */
-static guint
-walk (GumCpuContext * cpu, gsize top, gsize stop_fp, gsize * frames, guint64 * hash)
+guint
+flambe_walk_c (gsize lr, gsize fp, gsize sp, gsize top, gsize stop_fp,
+               gsize * frames, guint64 * hash)
 {
   guint64 h = *hash;
-  gsize floor = cpu->sp;
-  gsize f = cpu->fp;
+  gsize floor = sp;
+  gsize f = fp;
   guint n = 1;
 
-  frames[0] = cpu->lr & PC_MASK;
+  frames[0] = lr & PC_MASK;
   MIX (h, frames[0]);
 
   while ((f & 7) == 0 && f >= floor && f + 16 <= top && n != MAX_FRAMES)
@@ -534,7 +554,9 @@ take_stack (GumInvocationContext * ic, Tls * t)
   {
     /* The parent is part of what the stack is, so it is part of the hash. */
     MIX (hash, parent);
-    n = walk (cpu, t->stack_top, stop_fp, frames, &hash);
+    n = walk_generated_on
+        ? walk_generated (cpu->lr, cpu->fp, cpu->sp, t->stack_top, stop_fp, frames, &hash)
+        : flambe_walk_c (cpu->lr, cpu->fp, cpu->sp, t->stack_top, stop_fp, frames, &hash);
     /* 0 marks an empty entry in the table. */
     if (hash == 0)
       hash = 1;
@@ -1198,6 +1220,205 @@ function checkHeader(header, capacity) {
   }
 }
 
+/*
+ * The stack walk, flambe_walk_c() in cSource, as arm64 machine code.
+ *
+ * tcc does not optimise: it keeps every local in memory, so the C walk costs
+ * ~5.5 ns a frame where an optimising compiler's costs ~1 (issue #35). This
+ * is the loop an optimising compiler would make, written with Frida's own code
+ * writer, so there is no compiler to find and nothing to ship. Another
+ * architecture needs only this function again, with its own writer.
+ *
+ * NOTE: it must do exactly what flambe_walk_c() does, frame for frame and
+ * bit for bit of the hash: checkWalk() holds it to that before it is used.
+ *
+ * FIXME: CModule's `toolchain: 'external'` would compile the whole probe with
+ * the system clang at -O2, and so make this unnecessary, but from a host built
+ * on frida-core-devkit (as the frida crate is) it never runs clang:
+ * https://github.com/frida/frida/issues/3820. Once that is fixed, measure it
+ * against this walk (issue #35).
+ *
+ * Arguments as flambe_walk_c()'s, in x0-x6: lr, fp, sp, top, stop_fp, frames,
+ * hash. Returns the frame count in w0. Uses only x0-x16, which a callee may
+ * clobber, and no stack.
+ */
+function emitWalk(maxFrames) {
+  const code = Memory.alloc(Process.pageSize);
+  Memory.patchCode(code, Process.pageSize, function (c) {
+    const w = new Arm64Writer(c, { pc: code });
+    // The arithmetic, encoded by hand: the writer does not have all of it.
+    // Registers by number. >>> 0 keeps each word unsigned.
+    // NOTE: each encoding was checked against clang's assembler, and
+    // checkWalk() is what catches one that is wrong: a bad tst once passed
+    // every case but "misaligned".
+    const and = (d, n, m) => w.putInstruction((0x8a000000 | (m << 16) | (n << 5) | d) >>> 0);
+    const eor = (d, n, m) => w.putInstruction((0xca000000 | (m << 16) | (n << 5) | d) >>> 0);
+    // madd xd, xn, xm, xzr
+    const mul = (d, n, m) => w.putInstruction((0x9b007c00 | (m << 16) | (n << 5) | d) >>> 0);
+    // ubfm xd, xn, #shift, #63
+    const lsr = (d, n, shift) => w.putInstruction((0xd340fc00 | (shift << 16) | (n << 5) | d) >>> 0);
+    // ands xzr, xn, #7
+    const tstLow3 = n => w.putInstruction((0xf240081f | (n << 5)) >>> 0);
+    // MIX: h ^= v; h *= K; h ^= h >> 29. h in x7, K in x11.
+    const mix = function (v) {
+      eor(7, 7, v);
+      mul(7, 7, 11);
+      lsr(16, 7, 29);
+      eor(7, 7, 16);
+    };
+
+    w.putLdrRegRegOffset('x7', 'x6', 0);             // h = *hash
+    w.putMovRegReg('x8', 'x2');                       // floor = sp
+    w.putLdrRegU64('x10', 1);                         // n = 1
+    w.putLdrRegU64('x11', uint64('0x9E3779B97F4A7C15'));
+    w.putLdrRegU64('x12', uint64('0x00007fffffffffff')); // PC_MASK
+    w.putLdrRegU64('x15', maxFrames);
+
+    and(13, 0, 12);                                   // frames[0] = lr & PC_MASK
+    w.putStrRegRegOffset('x13', 'x5', 0);
+    w.putAddRegRegImm('x5', 'x5', 8);
+    mix(13);
+
+    // f is x1. Each check ends the walk as flambe_walk_c()'s loop condition does.
+    w.putLabel('loop');
+    tstLow3(1);                                       // (f & 7) == 0
+    w.putBCondLabel('ne', 'done');
+    w.putCmpRegReg('x1', 'x8');                       // f >= floor
+    w.putBCondLabel('lo', 'done');
+    w.putAddRegRegImm('x13', 'x1', 16);               // f + 16 <= top
+    w.putCmpRegReg('x13', 'x3');
+    w.putBCondLabel('hi', 'done');
+    w.putCmpRegReg('x10', 'x15');                     // n != MAX_FRAMES
+    w.putBCondLabel('eq', 'done');
+
+    w.putLdrRegRegOffset('x13', 'x1', 0);             // next = record[0]
+    w.putCbzRegLabel('x4', 'no_stop');                // stop_fp != 0 &&
+    w.putCmpRegReg('x13', 'x4');                      //   next == stop_fp
+    w.putBCondLabel('eq', 'done');
+    w.putLabel('no_stop');
+    w.putLdrRegRegOffset('x14', 'x1', 8);             // record[1] == 0
+    w.putCbzRegLabel('x14', 'done');
+
+    and(14, 14, 12);                                  // frames[n] = record[1] & PC_MASK
+    w.putStrRegRegOffset('x14', 'x5', 0);
+    w.putAddRegRegImm('x5', 'x5', 8);
+    mix(14);
+    w.putAddRegRegImm('x10', 'x10', 1);               // n++
+    w.putAddRegRegImm('x8', 'x1', 16);                // floor = f + 16
+    w.putMovRegReg('x1', 'x13');                      // f = next
+    w.putBLabel('loop');
+
+    w.putLabel('done');
+    w.putStrRegRegOffset('x7', 'x6', 0);              // *hash = h
+    w.putMovRegReg('x0', 'x10');
+    w.putRet();
+    w.flush();
+  });
+  return code;
+}
+
+/*
+ * Frame chains to hold the generated walk to the C one with, one for each way
+ * a walk can end. Each is {fp, sp, top, stop, lr} over records laid out in
+ * `memory`, like a stack: record i at memory + 16 i, its saved fp the next
+ * record's address and its return address with signature bits above the
+ * address, which the walk must mask off.
+ */
+function walkCases(maxFrames) {
+  const count = maxFrames + 8;
+  const memory = Memory.alloc(16 * (count + 1));
+  const record = i => memory.add(16 * i);
+  const lr = ptr('0xa5a5000000001000');
+  const build = function (edit) {
+    for (let i = 0; i !== count; i++) {
+      record(i).writePointer(record(i + 1));
+      record(i).add(8).writePointer(lr.add(4 * (i + 1)));
+    }
+    record(count - 1).add(8).writePointer(ptr(0));
+    edit();
+  };
+  const top = record(count + 1);
+  const whole = { fp: record(0), sp: record(0), top: top, stop: ptr(0), lr: lr };
+  return [
+    // Every frame up to MAX_FRAMES, and no further.
+    ['too deep', () => {}, whole],
+    // The thread's outermost frame, which returns to nothing.
+    ['outermost', () => record(5).add(8).writePointer(ptr(0)), whole],
+    // At the enclosing instrumented call.
+    ['stop', () => {}, Object.assign({}, whole, { stop: record(4) })],
+    // A saved fp of 0 is not a stop when there is no stop_fp.
+    ['null fp, no stop', () => record(3).writePointer(ptr(0)), whole],
+    ['misaligned', () => record(3).writePointer(record(4).add(4)), whole],
+    ['downwards', () => record(3).writePointer(record(1)), whole],
+    ['past the top', () => {}, Object.assign({}, whole, { top: record(6).add(8) })],
+    ['below sp', () => {}, Object.assign({}, whole, { sp: record(1) })],
+    ['no records', () => {}, Object.assign({}, whole, { fp: ptr(0) })],
+  ].map(([name, edit, args]) => ({ name: name, build: () => build(edit), args: args, memory: memory }));
+}
+
+/*
+ * Why the generated walk does not do what the C one does on every case of
+ * walkCases(), or null if it does: the same frames, and the same hash.
+ */
+function checkWalk(generated, compiled, maxFrames) {
+  const types = ['uint', ['pointer', 'pointer', 'pointer', 'pointer', 'pointer', 'pointer', 'pointer']];
+  const walks = [
+    new NativeFunction(generated.sign(), types[0], types[1]),
+    new NativeFunction(compiled, types[0], types[1]),
+  ];
+  for (const c of walkCases(maxFrames)) {
+    const results = walks.map(function (walkFn) {
+      c.build();
+      const frames = Memory.alloc(8 * maxFrames);
+      const hash = Memory.alloc(8);
+      hash.writeU64(uint64('0x0123456789abcdef'));
+      const a = c.args;
+      const n = walkFn(a.lr, a.fp, a.sp, a.top, a.stop, frames, hash);
+      const out = [];
+      for (let i = 0; i !== Math.min(n, maxFrames); i++) out.push(frames.add(8 * i).readU64().toString(16));
+      return { n: n, frames: out.join(','), hash: hash.readU64().toString(16) };
+    });
+    const [g, c2] = results;
+    if (g.n !== c2.n || g.frames !== c2.frames || g.hash !== c2.hash) {
+      return `on "${c.name}" it gave ${g.n} frames, hash ${g.hash}, and the C walk ${c2.n}, hash ${c2.hash}`;
+    }
+  }
+  return null;
+}
+
+/*
+ * Turn the generated walk on if it may be and if it does what the C one does,
+ * and set `walk` and `walkFallback` to say which is in use.
+ */
+function chooseWalk(wanted, maxFrames, emitError) {
+  if (wanted === 'compiled') {
+    walk = 'compiled';
+    walkFallback = 'the host asked for it';
+    return;
+  }
+  if (walkCode === null) {
+    walk = 'compiled';
+    walkFallback = emitError !== null
+      ? 'the generated walk could not be written: ' + emitError
+      : `there is no generated walk for ${Process.arch}`;
+    return;
+  }
+  let reason;
+  try {
+    reason = checkWalk(walkCode, cm.flambe_walk_c, maxFrames);
+  } catch (e) {
+    reason = 'its check failed: ' + e.message;
+  }
+  if (reason !== null) {
+    walk = 'compiled';
+    walkFallback = 'the generated walk is wrong ' + reason;
+    return;
+  }
+  walkOn.writeS32(1);
+  walk = 'generated';
+  walkFallback = null;
+}
+
 function setup(layout) {
   const iring = layout.rings[0];
   const pring = layout.rings[1];
@@ -1259,6 +1480,19 @@ function setup(layout) {
   intervalUs.writeS32(1000);
   const nextStackId = Memory.alloc(4);
   nextStackId.writeS32(0);
+  walkOn = Memory.alloc(4);
+  walkOn.writeS32(0);
+  // NOTE: the probe calls walk_generated only once walkOn is set, so where
+  // there is none, any address links it: this one is never called.
+  walkCode = null;
+  let walkEmitError = null;
+  if (Process.arch === 'arm64') {
+    try {
+      walkCode = emitWalk(layout.maxFrames);
+    } catch (e) {
+      walkEmitError = e.message;
+    }
+  }
   const tlsKey = Memory.alloc(8);
 
   // tcc resolves gum's symbols on its own but not libSystem's, so every
@@ -1272,6 +1506,7 @@ function setup(layout) {
     interval_us: intervalUs,
     srecords: srecords, shead: shead, stacks_epoch: sepoch,
     next_stack_id: nextStackId, tls_key: tlsKey,
+    walk_generated_on: walkOn, walk_generated: walkCode === null ? walkOn : walkCode,
   };
   const missing = [];
   for (const name of NATIVE_SYMBOLS) {
@@ -1300,6 +1535,7 @@ function setup(layout) {
     throw new Error('pthread_key_create failed');
   }
   natives.stacksFini = new NativeFunction(cm.flambe_stacks_fini, 'void', []);
+  chooseWalk(layout.walk, layout.maxFrames, walkEmitError);
   natives.quiesce = new NativeFunction(cm.flambe_quiesce, 'int',
     ['pointer', 'int', 'pointer', 'int', 'pointer', 'int']);
   natives.resume = new NativeFunction(cm.flambe_resume, 'void', ['pointer', 'int']);
@@ -1317,6 +1553,8 @@ function setup(layout) {
     fridaVersion: Frida.version,
     transport: transport,
     fallback: fallback,
+    walk: walk,
+    walkFallback: walkFallback,
     mainModule: main === null ? null
       : { name: main.name, path: main.path || null,
           base: main.base.toString(), size: main.size },

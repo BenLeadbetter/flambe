@@ -197,6 +197,10 @@ because no Frida headers are available outside tcc.
 
 What that would take in Flambé:
 
+> **Not built.** Issue #35 generates only the walk as machine code instead, at
+> runtime with Frida's `Arm64Writer`, so nothing is shipped per platform. See
+> [m1-acquisition.md](m1-acquisition.md#the-walk-as-generated-machine-code-issue-35).
+
 - **A build step.** A `build.rs` would compile the probe with the host's C compiler and
   embed the dylib, as `agent.js` is embedded now. Flambé builds only on macOS on Apple
   Silicon, where `cc` is always present.

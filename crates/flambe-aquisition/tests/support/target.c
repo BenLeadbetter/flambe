@@ -9,6 +9,11 @@
  *
  *   flambe_detour -> flambe_probe_c
  *
+ * and with `--depth N`, N frames of flambe_descend above flambe_probe_a, for a
+ * walk that has a long way to go:
+ *
+ *   flambe_descend x N -> flambe_probe_a -> ...
+ *
  * Compiled by the test at run time rather than checked in built, so the test
  * exercises the real thing -- attach to an unmodified, already-running process
  * -- on whatever machine it runs on.
@@ -47,6 +52,9 @@ static int work_iterations = 20000;
 /* Whether each loop also takes the detour to the leaf. */
 static int detour;
 
+/* Frames of flambe_descend above flambe_probe_a. */
+static int depth;
+
 __attribute__((noinline)) void flambe_probe_c(void) {
   int i;
   calls_c++;
@@ -68,6 +76,22 @@ __attribute__((noinline)) void flambe_probe_a(void) {
  * the tests that list those see the same three. */
 __attribute__((noinline)) void flambe_detour(void) {
   flambe_probe_c();
+}
+
+/* Not a tail call, so that each level keeps its frame. */
+__attribute__((noinline)) void flambe_descend(int n) {
+  if (n == 0)
+    flambe_probe_a();
+  else
+    flambe_descend(n - 1);
+  sink += 1;
+}
+
+static void call_probes(void) {
+  if (depth > 0)
+    flambe_descend(depth - 1);
+  else
+    flambe_probe_a();
 }
 
 /* Never instrumented by the test: it is the check that we get only what we ask
@@ -126,7 +150,7 @@ static void *worker(void *arg) {
   /* NOTE: macOS names only the calling thread. The tests look for it. */
   pthread_setname_np("flambe-worker");
   while (!stop_flag) {
-    flambe_probe_a();
+    call_probes();
     if (detour)
       flambe_detour();
     flambe_never_instrumented();
@@ -145,6 +169,8 @@ int main(int argc, char **argv) {
       work_iterations = atoi(argv[++i]);
     else if (strcmp(argv[i], "--detour") == 0)
       detour = 1;
+    else if (strcmp(argv[i], "--depth") == 0 && i + 1 < argc)
+      depth = atoi(argv[++i]);
   }
 
   signal(SIGINT, on_signal);
@@ -157,7 +183,7 @@ int main(int argc, char **argv) {
 
   pthread_create(&t, NULL, worker, NULL);
   while (!stop_flag) {
-    flambe_probe_a();
+    call_probes();
     if (detour)
       flambe_detour();
     flambe_never_instrumented();

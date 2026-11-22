@@ -443,8 +443,8 @@ calls the target makes against its own task, as the M1 sampler's were.
 The call-stack tab shows how an instrumented call was reached, callers nobody
 instrumented included. So at each entry the probe takes the stack the call was
 made from. This is the design [spike-call-stacks.md](spike-call-stacks.md)
-settled on, built on the tcc CModule. The precompiled probe it recommends is a
-separate step.
+settled on, built on the tcc CModule, with the walk itself generated as machine
+code (below).
 
 **What the probe does.** At entry it walks the frame-pointer chain from the
 caller outwards, at most 64 frames, and stops at the nearest instrumented caller.
@@ -501,10 +501,67 @@ In this shape the walks are short. c's walk stops at b after one frame, and b's
 reaches `main` in about three. So the stack costs less than the run-to-run noise,
 about ±4 ns.
 
-The spike measured deeper walks under tcc at about 5.5 ns a frame, and those
-numbers still stand. The precompiled probe is what makes deep stacks cheap.
 `shared_rings_carry_a_busy_target_without_dropping_anything` still carries every
-event with stacks on.
+event with stacks on. Deep walks are where the cost is, and the next section is
+what keeps it down.
+
+### The walk as generated machine code (issue #35)
+
+tcc does not optimise: it keeps every local in memory. That is cheap everywhere in
+the probe except the walk, the one loop that runs once per frame. The spike
+measured it at ~5.5 ns a frame under tcc and ~1 ns under `cc -O2`.
+
+**So the agent writes the walk itself.** On arm64, `emitWalk()` in `agent.js`
+writes the loop `flambe_walk_c()` is, as an optimising compiler would make it,
+with Frida's `Arm64Writer`, into a page of its own. The probe calls it through a
+symbol linked into the CModule, as libSystem's functions are, once a flag in
+agent memory says it may.
+
+- **No compiler, nothing shipped.** The code is written at setup, from JS. A
+  compiled probe would have been a Mach-O to build and ship per platform, with
+  Gum's structs declared by hand.
+- **No Gum types.** It takes registers (lr, fp, sp, the stack's top, the stop
+  fp, where to put the frames, the hash), not a `GumCpuContext`. So a Frida
+  upgrade cannot change what it reads.
+- **Checked before it is used.** `checkWalk()` runs it and the C walk on
+  synthetic frame chains, one for each way a walk ends: too deep, the outermost
+  frame, the stop, a null fp, a misaligned or downward fp, past the top, below
+  sp, no records. They must give the same frames and the same hash. On any
+  difference the probe keeps the C walk. That check caught a real bug while
+  this was written: a wrong `tst` encoding that passed every case but
+  "misaligned".
+- **The C walk is the fallback.** It is used if the code cannot be written,
+  the check fails, the target is not arm64, or the host asks for it
+  (`AttachOptions::stack_walk`). The backend reports which walk is in use
+  (`FridaBackend::stack_walk`) and logs a warning, with the reason, when it falls
+  back. Another architecture needs only its own `emitWalk()`, with its writer.
+- **Permissions.** None new on this machine: the page is made executable with
+  `Memory.patchCode`, as Frida does for the code it writes into a target. A
+  hardened target should need what the tcc probe needs (`get-task-allow`,
+  `allow-unsigned-executable-memory`), since both are code Frida writes, but that
+  is untested, as is an arm64e target (issue #30). Where it fails, the probe
+  falls back to the C walk and says why.
+
+Frida's external toolchain, `CModule`'s `toolchain: 'external'` (system clang,
+`-O2`), was tried first. On Frida 17.9.5 it fails every compile inside the target,
+even of a trivial or invalid source, with no compiler error (see #35).
+
+**Measured.** Integration target `--fast --depth N`, release build, Apple M3 Pro,
+c instrumented alone so the walk goes to the thread's entry. Added ns per call of
+c, median of three interleaved runs (`m1-measure`):
+
+| frames above `flambe_probe_a` | generated | C (tcc) |
+| ----------------------------: | --------: | ------: |
+|                             0 |    129 ns |  131 ns |
+|                            20 |    133 ns |  178 ns |
+|                            50 |    158 ns |  239 ns |
+|                     per frame |    0.6 ns |  2.2 ns |
+
+The generated walk is at the spike's `cc -O2` figure. At 50 frames the stack adds
+~30 ns to a call, where tcc's added ~110. tcc's 2.2 ns a frame is below the
+spike's 5.5 ns. The shipped C walk is tuned for tcc (`MIX` is a macro), and the
+shape differs, which likely accounts for it. `the_generated_walk_finds_what_the_c_walk_finds` asserts that
+both walks find the same stacks of a 20-deep target in a live process.
 
 **Correct on the integration target.** With only c instrumented and `--detour` on
 (c reached through b and through `flambe_detour`), a 600 ms capture shows four

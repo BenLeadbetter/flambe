@@ -251,6 +251,71 @@ fn build_target() -> std::path::PathBuf {
     binary
 }
 
+/// The calls/s of the tight loop at `depth` (`--fast --depth`), with c
+/// instrumented alone and its stacks walked by `walk`, or with nothing
+/// attached. Undrained, as the per-boundary figure is.
+fn deep_rate(binary: &std::path::Path, depth: u32, walk: Option<frida::StackWalk>) -> f64 {
+    let depth = depth.to_string();
+    let target = Target::launch_with(binary, &["--fast", "--depth", &depth]);
+    let session = walk.map(|stack_walk| {
+        let options = frida::AttachOptions {
+            stack_walk,
+            ..frida::AttachOptions::default()
+        };
+        let backend =
+            frida::FridaBackend::attach_with_options(target.pid, options).expect("attach");
+        assert_eq!(backend.stack_walk(), stack_walk, "the walk asked for");
+        let mut s = Session::with_backend(target.pid, Box::new(backend)).expect("session");
+        s.set_polling_enabled(false).expect("disable polling");
+        s.instrument(&FunctionSpec::Name("flambe_probe_c".into()))
+            .expect("instrument");
+        s.start_capture().expect("start");
+        s
+    });
+    let before = target.counters_after(uptime());
+    std::thread::sleep(Duration::from_secs(1));
+    let after = target.counters_after(uptime());
+    // Detach first: see Target::stop.
+    if let Some(mut s) = session {
+        let _ = s.freeze();
+        drop(s);
+    }
+    target.stop();
+    rate(before, after)
+}
+
+/// What the stack at each instrumented call costs, against how far the walk
+/// has to go, by each of the probe's walks (issue #35).
+fn stack_walk_at_depth(binary: &std::path::Path) {
+    use frida::StackWalk;
+
+    const DEPTHS: [u32; 3] = [0, 20, 50];
+    const WALKS: [Option<StackWalk>; 3] =
+        [None, Some(StackWalk::Generated), Some(StackWalk::Compiled)];
+    let rates = medians(DEPTHS.len() * WALKS.len(), |i| {
+        deep_rate(binary, DEPTHS[i / WALKS.len()], WALKS[i % WALKS.len()])
+    });
+    let added = |depth: usize, walk: usize| {
+        let base = rates[depth * WALKS.len()];
+        let probed = rates[depth * WALKS.len() + walk];
+        (1.0 / probed - 1.0 / base) * 1e9
+    };
+
+    println!("## The stack walk at depth (tight loop, c alone instrumented)");
+    println!("frames above a     generated      C (tcc)   added ns per call of c");
+    for (d, depth) in DEPTHS.iter().enumerate() {
+        println!("{depth:>16} {:>12.0} {:>12.0}", added(d, 1), added(d, 2));
+    }
+    let last = DEPTHS.len() - 1;
+    let span = f64::from(DEPTHS[last] - DEPTHS[0]);
+    println!(
+        "per frame        {:>12.1} {:>12.1}",
+        (added(last, 1) - added(0, 1)) / span,
+        (added(last, 2) - added(0, 2)) / span
+    );
+    println!();
+}
+
 fn percentile(sorted: &[u64], p: f64) -> u64 {
     if sorted.is_empty() {
         return 0;
@@ -584,6 +649,8 @@ fn main() {
             .unwrap_or(0.0)
     );
     println!();
+
+    stack_walk_at_depth(&binary);
 
     println!("## Drain");
     let counts = instrumented_capture.counts();
