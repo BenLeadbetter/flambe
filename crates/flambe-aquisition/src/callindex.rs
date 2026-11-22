@@ -400,14 +400,12 @@ impl CallMatcher {
     /// Match one event, an entry made from `stack` if it is one. Anything but
     /// an entry or a return is ignored.
     pub(crate) fn push(&mut self, event: &Event, stack: Option<StackRef>) {
-        use flambe_flat::FlatEntry;
-
         let (func, enter) = match event.kind {
             EventKind::FunctionEnter(func) => (func, true),
             EventKind::FunctionExit(func) => (func, false),
             _ => return,
         };
-        let thread = self.threads.entry(event.thread).or_insert_default();
+        let thread = self.threads.entry(event.thread).or_default();
         let at = if event.timestamp < thread.last {
             self.out_of_order += 1;
             thread.last

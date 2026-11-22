@@ -36,7 +36,7 @@
 //! starts a column on. Without both rules, a run of short calls drew as
 //! brackets overwriting each other (found in the first live run).
 
-use flambe_flat::{FlatEntry, FlatMap};
+use flambe_flat::FlatMap;
 use rpds::VectorSync;
 
 use crate::callindex::{CallIndex, CallRow};
@@ -115,7 +115,7 @@ struct RowBuilder {
 impl RowBuilder {
     /// Count a call that starts and ends inside `column`.
     fn dense(&mut self, column: u16) {
-        *self.dense.entry(column).or_insert_default() += 1;
+        *self.dense.entry(column).or_default() += 1;
     }
 }
 
@@ -250,9 +250,7 @@ impl FlameChart {
             let (start, end) = (interval.start.max(lo), interval.end.min(hi));
             let from = scale.column_of(start);
             let to = scale.column_of(end);
-            let row = rows
-                .entry((interval.thread, interval.depth))
-                .or_insert_default();
+            let row = rows.entry((interval.thread, interval.depth)).or_default();
             let cut = interval.open.left || interval.open.right;
             if !cut && from == to {
                 row.dense(from);
@@ -375,7 +373,7 @@ fn lay_out(row: &CallRow, scale: TimeScale, seen: (Nanos, Nanos)) -> RowBuilder 
         last = last.min(next_open + 1);
         // Positions `i + 1 .. last - 1` start and end in column `to`.
         if last > i + 2 {
-            *out.dense.entry(to).or_insert_default() += (last - 1 - (i + 1)) as u32;
+            *out.dense.entry(to).or_default() += (last - 1 - (i + 1)) as u32;
             i = last - 1;
         } else {
             i += 1;

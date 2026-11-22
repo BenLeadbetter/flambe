@@ -217,8 +217,6 @@ impl<'a> Exporter<'a> {
     }
 
     fn threads(&mut self) -> Vec<Thread> {
-        use flambe_flat::FlatEntry;
-
         let pid = self.capture.meta().pid;
         let matched = calls(self.capture, self.window);
 
@@ -232,7 +230,7 @@ impl<'a> Exporter<'a> {
                 EventKind::Sample(stack) => {
                     samples
                         .entry(event.thread)
-                        .or_insert_default()
+                        .or_default()
                         .push((event.timestamp, stack.0));
                 }
                 EventKind::ThreadSwitch { state } => {
@@ -242,7 +240,7 @@ impl<'a> Exporter<'a> {
                     }
                     states
                         .entry(event.thread)
-                        .or_insert_default()
+                        .or_default()
                         .push((event.timestamp, state));
                 }
                 _ => {}
@@ -253,7 +251,7 @@ impl<'a> Exporter<'a> {
         // Marker names are string-table indices, and the tables are already
         // written, so a call marker reuses the function's own name index.
         for call in matched.calls.iter() {
-            let table = markers_by_thread.entry(call.thread).or_insert_default();
+            let table = markers_by_thread.entry(call.thread).or_default();
             let name_index = self.name_index(call.func);
             table.category.push(schema::category::INSTRUMENTED);
             table.data.push(Some(serde_json::json!({
@@ -273,7 +271,7 @@ impl<'a> Exporter<'a> {
         // whole one and not dropped.
         for half in matched.unclosed.iter() {
             use crate::calls::UnclosedReason::*;
-            let table = markers_by_thread.entry(half.thread).or_insert_default();
+            let table = markers_by_thread.entry(half.thread).or_default();
             let name_index = self.name_index(half.func);
             let (marker_phase, start, end) = match half.reason {
                 NoEntry => (phase::INTERVAL_END, 0.0, self.ms(half.at)),

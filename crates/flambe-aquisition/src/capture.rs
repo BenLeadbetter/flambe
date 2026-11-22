@@ -679,8 +679,6 @@ pub fn function_stats(
     capture: &Capture,
     window: &Window,
 ) -> RedBlackTreeMapSync<FuncId, FunctionStats> {
-    use flambe_flat::FlatEntry;
-
     let matched = calls(capture, window);
 
     // The working map is a local, so it is a flat one; only the value
@@ -688,7 +686,7 @@ pub fn function_stats(
     let mut stats: FlatMap<FuncId, FunctionStats> = FlatMap::default();
     for call in matched.calls.iter() {
         let elapsed = call.duration();
-        let s = stats.entry(call.func).or_insert_default();
+        let s = stats.entry(call.func).or_default();
         s.calls += 1;
         s.total += elapsed;
         s.min = if s.calls == 1 {
@@ -699,7 +697,7 @@ pub fn function_stats(
         s.max = s.max.max(elapsed);
     }
     for unclosed in matched.unclosed.iter() {
-        stats.entry(unclosed.func).or_insert_default().unclosed += 1;
+        stats.entry(unclosed.func).or_default().unclosed += 1;
     }
 
     stats.into_iter().collect()

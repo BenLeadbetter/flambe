@@ -21,7 +21,7 @@
 //! [`CallMatch::unclosed`] rather than invented, dropped, or attributed to
 //! whatever else happened to be open.
 
-use flambe_flat::{FlatEntry, FlatMap};
+use flambe_flat::FlatMap;
 use rpds::{RedBlackTreeMapSync, VectorSync};
 
 use crate::capture::{Capture, CaptureId};
@@ -95,7 +95,7 @@ impl CallMatch {
     pub fn unclosed_by_function(&self) -> RedBlackTreeMapSync<FuncId, u64> {
         let mut counts: FlatMap<FuncId, u64> = FlatMap::default();
         for u in self.unclosed.iter() {
-            *counts.entry(u.func).or_insert_default() += 1;
+            *counts.entry(u.func).or_default() += 1;
         }
         counts.into_iter().collect()
     }
@@ -120,11 +120,11 @@ pub fn calls(capture: &Capture, window: &Window) -> CallMatch {
         match event.kind {
             EventKind::FunctionEnter(func) => {
                 open.entry(event.thread)
-                    .or_insert_default()
+                    .or_default()
                     .push((func, event.timestamp));
             }
             EventKind::FunctionExit(func) => {
-                let stack = open.entry(event.thread).or_insert_default();
+                let stack = open.entry(event.thread).or_default();
                 // The innermost open call of this function is the one that is
                 // returning, so recursion pairs correctly.
                 match stack.iter().rposition(|(open_func, _)| *open_func == func) {
@@ -364,18 +364,16 @@ pub fn intervals(capture: &Capture, window: &Window) -> Intervals {
         let mut open: FlatMap<ThreadId, Vec<FuncId>> = FlatMap::default();
         for event in &ordered {
             match event.kind {
-                EventKind::FunctionEnter(func) => {
-                    open.entry(event.thread).or_insert_default().push(func)
-                }
+                EventKind::FunctionEnter(func) => open.entry(event.thread).or_default().push(func),
                 EventKind::FunctionExit(func) => {
-                    let stack = open.entry(event.thread).or_insert_default();
+                    let stack = open.entry(event.thread).or_default();
                     match stack.iter().rposition(|f| *f == func) {
                         Some(position) => stack.truncate(position),
                         // NOTE: the seed sits below everything open, so its
                         // return abandons all of it, as the second pass does.
                         None => {
                             stack.clear();
-                            seeds.entry(event.thread).or_insert_default().push(func);
+                            seeds.entry(event.thread).or_default().push(func);
                         }
                     }
                 }
@@ -409,15 +407,13 @@ pub fn intervals(capture: &Capture, window: &Window) -> Intervals {
 
     for event in ordered {
         match event.kind {
-            EventKind::FunctionEnter(func) => {
-                open.entry(event.thread).or_insert_default().push(Frame {
-                    func,
-                    start: event.timestamp,
-                    left: false,
-                })
-            }
+            EventKind::FunctionEnter(func) => open.entry(event.thread).or_default().push(Frame {
+                func,
+                start: event.timestamp,
+                left: false,
+            }),
             EventKind::FunctionExit(func) => {
-                let stack = open.entry(event.thread).or_insert_default();
+                let stack = open.entry(event.thread).or_default();
                 // NOTE: every return matches now, since the first pass seeded
                 // the ones that had no entry. A miss would mean the two passes
                 // disagree, so it is skipped rather than invented.

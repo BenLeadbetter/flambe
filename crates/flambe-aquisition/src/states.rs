@@ -138,12 +138,10 @@ pub(crate) struct StateFiler {
 impl StateFiler {
     /// File one event. Anything but a run state is ignored.
     pub(crate) fn push(&mut self, event: &Event) {
-        use flambe_flat::FlatEntry;
-
         let EventKind::ThreadSwitch { state } = event.kind else {
             return;
         };
-        let row = self.threads.entry(event.thread).or_insert_default();
+        let row = self.threads.entry(event.thread).or_default();
         let at = event.timestamp.max(row.last);
         row.last = at;
         row.tail.push(State { at, state });

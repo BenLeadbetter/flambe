@@ -79,11 +79,9 @@ impl Callers {
     pub(crate) fn new(
         counted: impl IntoIterator<Item = (FuncId, Option<StackId>, u64)>,
     ) -> Callers {
-        use flambe_flat::FlatEntry;
-
         let mut grouped: flambe_flat::FlatMap<FuncId, Vec<Caller>> = Default::default();
         for (func, stack, calls) in counted {
-            let callers = grouped.entry(func).or_insert_default();
+            let callers = grouped.entry(func).or_default();
             match callers.iter_mut().find(|c| c.stack == stack) {
                 Some(caller) => caller.calls += calls,
                 None => callers.push(Caller { stack, calls }),
