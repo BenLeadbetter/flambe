@@ -13,17 +13,15 @@ use std::time::{Duration, Instant};
 
 use std::sync::Arc;
 
-use tracing::{debug, info, warn};
-use uniflow::{Context, Effect};
-
-use crate::acquisition::Failure;
-use crate::action::{Action, Op};
-use crate::browser::{self, Shown};
-use crate::callstack::CallStack;
-use crate::deps::Deps;
-use crate::model::{Functions, Model, Notice, Pane, Phase, Probe, Tab};
-use crate::viewport::{self, Viewport};
-use flambe_aquisition::{CallRef, FunctionList, ProbeId};
+use crate::{
+    acquisition::{Acquisition, Failure},
+    action::{Action, Op},
+    browser::{self, Shown},
+    callstack::{CallStack, FrameRef},
+    deps::{Deps, FilterScans, FunctionSource},
+    model::{Functions, Model, Notice, Pane, Phase, Probe, Tab, Target},
+    viewport::{self, Viewport},
+};
 
 /// How often the poll loop drains the target while recording.
 ///
@@ -48,166 +46,53 @@ pub enum Command {
     /// `scan` is the answer's ticket: see [`crate::Browser::scan`].
     Filter {
         scan: u64,
-        functions: FunctionList,
+        functions: flambe_aquisition::FunctionList,
         filter: Arc<str>,
         within: Shown,
     },
     /// Instrument these functions, in order: one, or a batch.
     Instrument(Vec<u64>),
     /// Remove these probes, each with its function's address, in order.
-    Uninstrument(Vec<(u64, ProbeId)>),
+    Uninstrument(Vec<(u64, flambe_aquisition::ProbeId)>),
 }
 
 /// The pure reducer.
 pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
     let command = match action {
-        Action::Attach(pid) => {
-            if model.phase != Phase::Detached {
-                model.notice = Some(Notice::warning("already attached to a process"));
-                None
-            } else {
-                model.phase = Phase::Attaching { pid };
-                Some(Command::Attach(pid))
-            }
-        }
-        Action::Attached(target) => {
-            if model.quitting {
-                // NOTE: the user quit while we were attaching. Let go at once.
-                model.target = Some(target);
-                model.phase = Phase::Detaching;
-                Some(Command::Detach)
-            } else {
-                model.target = Some(target);
-                model.phase = Phase::Idle;
-                model.notice = None;
-                model.functions = Functions::Loading;
-                Some(Command::LoadFunctions)
-            }
-        }
-        Action::ToggleRecording => match model.phase {
-            Phase::Idle => {
-                model.phase = Phase::Starting;
-                Some(Command::Start)
-            }
-            Phase::Recording { .. } => {
-                model.phase = Phase::Freezing;
-                Some(Command::Freeze)
-            }
-            Phase::Detached => {
-                model.notice = Some(Notice::warning("not attached to a process"));
-                None
-            }
-            // A start, freeze, attach or detach is already in flight. Asking
-            // again would race it.
-            _ => None,
-        },
-        Action::RecordingStarted(id) => {
-            if model.phase == Phase::Starting {
-                model.phase = Phase::Recording { capture: id };
-                model.capture = None;
-                model.selected = None;
-                model.call_stack = None;
-                model.viewport = Viewport::Follow {
-                    per_column: viewport::DEFAULT,
-                };
-                model.notice = None;
-                Some(Command::Poll)
-            } else {
-                None
-            }
-        }
+        Action::Attach(pid) => attach(&mut model, pid),
+        Action::Attached(target) => attached(&mut model, target),
+        Action::ToggleRecording => toggle_recording(&mut model),
+        Action::RecordingStarted(id) => recording_started(&mut model, id),
         Action::CaptureAdvanced(capture) => {
-            // Only take a snapshot of the capture we are recording, and only a
-            // newer one. A poll that finished just as the user froze can land
-            // after `CaptureFrozen`, and must not replace the frozen capture.
-            let current = match model.phase {
-                Phase::Recording { capture: id } => capture.id() == id,
-                _ => false,
-            };
-            let newer = model.capture.as_ref().is_none_or(|old| {
-                old.id() != capture.id() || capture.generation() > old.generation()
-            });
-            if current && newer {
-                model.capture = Some(capture);
-            }
+            capture_advanced(&mut model, capture);
             None
         }
         Action::CaptureFrozen(capture) => {
             model.capture = Some(capture);
             model.phase = Phase::Idle;
-            // NOTE: inspecting begins from the whole capture.
+            // Inspecting begins from the whole capture.
             model.viewport = Viewport::Fit;
             None
         }
-        Action::AcquisitionFailed { op, message } => {
-            model.notice = Some(Notice::error(message));
-            match op {
-                Op::Attach => {
-                    model.phase = Phase::Detached;
-                    forget_target(&mut model);
-                    None
-                }
-                Op::Start | Op::Freeze => {
-                    model.phase = Phase::Idle;
-                    None
-                }
-                // NOTE: the poll loop has ended, so the capture would stop
-                // updating while still claiming to record. Freeze what we have.
-                Op::Poll if model.phase.is_recording() => {
-                    model.phase = Phase::Freezing;
-                    Some(Command::Freeze)
-                }
-                Op::Poll => None,
-            }
-        }
+        Action::AcquisitionFailed { op, message } => acquisition_failed(&mut model, op, message),
         Action::SessionEnded { message, capture } => {
-            // NOTE: acquisition has already let go of the target, so there is
-            // nothing to detach. A quit waiting on a detach finishes here.
-            model.notice = Some(Notice::error(message));
-            model.phase = Phase::Detached;
-            forget_target(&mut model);
-            if capture.is_some() {
-                model.capture = capture;
-                model.viewport = Viewport::Fit;
-            }
+            session_ended(&mut model, message, capture);
             None
         }
         Action::Focus(pane) => {
-            model.focus = pane;
-            match pane {
-                Pane::Browser => model.tab = Tab::Symbols,
-                Pane::CallStack => model.tab = Tab::CallStack,
-                Pane::Timeline => {}
-            }
-            // NOTE: a filter being typed into keeps every key, so it stops
-            // when the browser loses them.
-            if pane != Pane::Browser {
-                model.browser.editing = false;
-            }
+            focus(&mut model, pane);
             None
         }
         Action::SelectCall { call, viewport } => {
-            if select_call(&mut model, call) {
-                if let Some(viewport) = viewport {
-                    set_viewport(&mut model, viewport);
-                }
+            if select_call(&mut model, call)
+                && let Some(viewport) = viewport
+            {
+                set_viewport(&mut model, viewport);
             }
             None
         }
         Action::SelectFrame { frame, extend } => {
-            if let Some(stack) = &mut model.call_stack {
-                // NOTE: only a frame the tab lists, so a remote client cannot
-                // select one that is not there.
-                if frame.is_none_or(|at| stack.frame(at).is_some()) {
-                    // NOTE: the first extending move starts the range where
-                    // the selection was. Selecting none drops it.
-                    stack.anchor = match frame {
-                        Some(_) if extend => stack.anchor.or(stack.selected),
-                        _ => None,
-                    };
-                    stack.selected = frame;
-                }
-            }
+            select_frame(&mut model, frame, extend);
             None
         }
         Action::SetViewport(viewport) => {
@@ -220,32 +105,17 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
             forget_target(&mut model);
             None
         }
-        Action::FunctionsLoaded(result) => {
-            // NOTE: a read that finishes after a detach is about a target we
-            // no longer have.
-            if model.functions == Functions::Loading {
-                model.functions = match result {
-                    Ok(list) => Functions::Loaded(list),
-                    Err(message) => Functions::Failed(message),
-                };
-                // NOTE: a filter typed before the attach, or kept from the
-                // last one, has shown nothing of this list yet.
-                show(&mut model, Shown::All, "".into(), false);
-                filter(&mut model)
-            } else {
-                None
-            }
-        }
+        Action::FunctionsLoaded(result) => functions_loaded(&mut model, result),
         Action::SetFilter(text) => {
             model.browser.filter = text;
-            // NOTE: a range is taken from the rows listed, and these are about
+            // A range is taken from the rows listed, and these are about
             // to change under it.
             model.browser.anchor = None;
             filter(&mut model)
         }
         Action::FilterInstrumented(on) => {
             model.browser.only_instrumented = on;
-            // NOTE: as for a new filter, the rows are about to change under a
+            // As for a new filter, the rows are about to change under a
             // range.
             model.browser.anchor = None;
             filter(&mut model)
@@ -256,7 +126,7 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
             shown,
             complete,
         } => {
-            // NOTE: a scan overtaken by another keypress, or by a detach,
+            // A scan overtaken by another keypress, or by a detach,
             // answers a question nobody is asking any more.
             if scan == model.browser.scan {
                 show(&mut model, shown, filter, !complete);
@@ -264,35 +134,15 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
             None
         }
         Action::EditFilter(on) => {
-            model.browser.editing = on;
-            if on {
-                model.focus = Pane::Browser;
-                model.tab = Tab::Symbols;
-            }
+            edit_filter(&mut model, on);
             None
         }
         Action::SelectFunction { address, extend } => {
-            let browser = &mut model.browser;
-            // NOTE: the first extending move starts the range where the
-            // selection was.
-            browser.anchor = if extend {
-                browser.anchor.or(browser.selected)
-            } else {
-                None
-            };
-            browser.selected = Some(address);
+            select_function(&mut model, address, extend);
             None
         }
-        Action::Instrument(address) => {
-            let command = instrument(&mut model, &[address]);
-            relist(&mut model);
-            command
-        }
-        Action::InstrumentAll(addresses) => {
-            let command = instrument(&mut model, &addresses);
-            relist(&mut model);
-            command
-        }
+        Action::Instrument(address) => instrument(&mut model, &[address]),
+        Action::InstrumentAll(addresses) => instrument(&mut model, &addresses),
         Action::Uninstrument(address) => uninstrument(&mut model, &[address]),
         Action::UninstrumentAll(addresses) => uninstrument(&mut model, &addresses),
         Action::Instrumented { address, probe } => {
@@ -302,11 +152,7 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
             None
         }
         Action::InstrumentFailed { address, message } => {
-            if model.instrumented.get(&address) == Some(&Probe::Adding) {
-                model.instrumented.remove_mut(&address);
-                relist(&mut model);
-            }
-            model.notice = Some(Notice::error(message));
+            instrument_failed(&mut model, address, message);
             None
         }
         Action::Uninstrumented { address } => {
@@ -319,10 +165,7 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
             probe,
             message,
         } => {
-            if model.instrumented.get(&address) == Some(&Probe::Removing(probe)) {
-                model.instrumented.insert_mut(address, Probe::On(probe));
-            }
-            model.notice = Some(Notice::error(message));
+            uninstrument_failed(&mut model, address, probe, message);
             None
         }
         Action::Quit => {
@@ -333,6 +176,227 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
     (model, command)
 }
 
+/// Attach to `pid`, unless a process is attached already.
+fn attach(model: &mut Model, pid: u32) -> Option<Command> {
+    if model.phase != Phase::Detached {
+        model.notice = Some(Notice::warning("already attached to a process"));
+        return None;
+    }
+    model.phase = Phase::Attaching { pid };
+    Some(Command::Attach(pid))
+}
+
+/// The attach went through: read the target's functions, or let go at once if
+/// the user quit while it was in flight.
+fn attached(model: &mut Model, target: Target) -> Option<Command> {
+    model.target = Some(target);
+    if model.quitting {
+        model.phase = Phase::Detaching;
+        return Some(Command::Detach);
+    }
+    model.phase = Phase::Idle;
+    model.notice = None;
+    model.functions = Functions::Loading;
+    Some(Command::LoadFunctions)
+}
+
+/// Start recording when idle, freeze when recording.
+fn toggle_recording(model: &mut Model) -> Option<Command> {
+    match model.phase {
+        Phase::Idle => {
+            model.phase = Phase::Starting;
+            Some(Command::Start)
+        }
+        Phase::Recording { .. } => {
+            model.phase = Phase::Freezing;
+            Some(Command::Freeze)
+        }
+        Phase::Detached => {
+            model.notice = Some(Notice::warning("not attached to a process"));
+            None
+        }
+        // A start, freeze, attach or detach is already in flight. Asking
+        // again would race it.
+        _ => None,
+    }
+}
+
+/// Recording began: drop the last capture and what was selected in it, follow
+/// the new one, and poll it.
+fn recording_started(model: &mut Model, id: flambe_aquisition::CaptureId) -> Option<Command> {
+    if model.phase != Phase::Starting {
+        return None;
+    }
+    model.phase = Phase::Recording { capture: id };
+    model.capture = None;
+    model.selected = None;
+    model.call_stack = None;
+    model.viewport = Viewport::Follow {
+        per_column: viewport::DEFAULT,
+    };
+    model.notice = None;
+    Some(Command::Poll)
+}
+
+/// Take a snapshot of the capture being recorded, if it is newer than the one
+/// shown.
+///
+/// A poll that finished just as the user froze can land after
+/// `CaptureFrozen`, and must not replace the frozen capture.
+fn capture_advanced(model: &mut Model, capture: Arc<flambe_aquisition::Capture>) {
+    let current = match model.phase {
+        Phase::Recording { capture: id } => capture.id() == id,
+        _ => false,
+    };
+    let newer = model
+        .capture
+        .as_ref()
+        .is_none_or(|old| old.id() != capture.id() || capture.generation() > old.generation());
+    if current && newer {
+        model.capture = Some(capture);
+    }
+}
+
+/// Report a failed `op`, and go back to the phase it left from.
+fn acquisition_failed(model: &mut Model, op: Op, message: Arc<str>) -> Option<Command> {
+    model.notice = Some(Notice::error(message));
+    match op {
+        Op::Attach => {
+            model.phase = Phase::Detached;
+            forget_target(model);
+            None
+        }
+        Op::Start | Op::Freeze => {
+            model.phase = Phase::Idle;
+            None
+        }
+        // The poll loop has ended, so the capture would stop updating while
+        // still claiming to record. Freeze what we have.
+        Op::Poll if model.phase.is_recording() => {
+            model.phase = Phase::Freezing;
+            Some(Command::Freeze)
+        }
+        Op::Poll => None,
+    }
+}
+
+/// The target went away, and with it the session. Keep the capture it left, if
+/// any.
+///
+/// Acquisition has already let go of the target, so there is nothing to
+/// detach. A quit waiting on a detach finishes here.
+fn session_ended(
+    model: &mut Model,
+    message: Arc<str>,
+    capture: Option<Arc<flambe_aquisition::Capture>>,
+) {
+    model.notice = Some(Notice::error(message));
+    model.phase = Phase::Detached;
+    forget_target(model);
+    if capture.is_some() {
+        model.capture = capture;
+        model.viewport = Viewport::Fit;
+    }
+}
+
+/// Move the keys to `pane`, and show the tab it lives in.
+fn focus(model: &mut Model, pane: Pane) {
+    model.focus = pane;
+    match pane {
+        Pane::Browser => model.tab = Tab::Symbols,
+        Pane::CallStack => model.tab = Tab::CallStack,
+        Pane::Timeline => {}
+    }
+    // A filter being typed into keeps every key, so it stops when the browser
+    // loses them.
+    if pane != Pane::Browser {
+        model.browser.editing = false;
+    }
+}
+
+/// Select `frame` in the selected call's stack, or none, extending the range
+/// from where the selection was if `extend`.
+fn select_frame(model: &mut Model, frame: Option<FrameRef>, extend: bool) {
+    let Some(stack) = &mut model.call_stack else {
+        return;
+    };
+    // NOTE: only a frame the tab lists, so a remote client cannot select one
+    // that is not there.
+    if frame.is_some_and(|at| stack.frame(at).is_none()) {
+        return;
+    }
+    // The first extending move starts the range where the selection was.
+    // Selecting none drops it.
+    stack.anchor = match frame {
+        Some(_) if extend => stack.anchor.or(stack.selected),
+        _ => None,
+    };
+    stack.selected = frame;
+}
+
+/// The target's functions arrived: list what the filter shows of them.
+fn functions_loaded(
+    model: &mut Model,
+    result: Result<flambe_aquisition::FunctionList, Arc<str>>,
+) -> Option<Command> {
+    // A read that finishes after a detach is about a target we no longer have.
+    if model.functions != Functions::Loading {
+        return None;
+    }
+    model.functions = match result {
+        Ok(list) => Functions::Loaded(list),
+        Err(message) => Functions::Failed(message),
+    };
+    // A filter typed before the attach, or kept from the last one, has shown
+    // nothing of this list yet.
+    show(model, Shown::All, "".into(), false);
+    filter(model)
+}
+
+/// Start or stop typing into the filter. Starting brings the browser forward.
+fn edit_filter(model: &mut Model, on: bool) {
+    model.browser.editing = on;
+    if on {
+        model.focus = Pane::Browser;
+        model.tab = Tab::Symbols;
+    }
+}
+
+/// Select the function at `address`, extending the range from where the
+/// selection was if `extend`.
+fn select_function(model: &mut Model, address: u64, extend: bool) {
+    let browser = &mut model.browser;
+    // The first extending move starts the range where the selection was.
+    browser.anchor = if extend {
+        browser.anchor.or(browser.selected)
+    } else {
+        None
+    };
+    browser.selected = Some(address);
+}
+
+/// A probe could not go in: the function leaves the instrumented set.
+fn instrument_failed(model: &mut Model, address: u64, message: Arc<str>) {
+    if model.instrumented.get(&address) == Some(&Probe::Adding) {
+        model.instrumented.remove_mut(&address);
+        relist(model);
+    }
+    model.notice = Some(Notice::error(message));
+}
+
+/// A probe could not come out: it is still on.
+fn uninstrument_failed(
+    model: &mut Model,
+    address: u64,
+    probe: flambe_aquisition::ProbeId,
+    message: Arc<str>,
+) {
+    if model.instrumented.get(&address) == Some(&Probe::Removing(probe)) {
+        model.instrumented.insert_mut(address, Probe::On(probe));
+    }
+    model.notice = Some(Notice::error(message));
+}
+
 /// Select `call`, if it is in the capture on screen, or select none.
 ///
 /// Only in a frozen capture. While recording, the capture is replaced every
@@ -340,7 +404,7 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
 /// began (see `flambe_aquisition::callindex`, "Levels").
 ///
 /// Returns whether the selection is now `call`.
-fn select_call(model: &mut Model, call: Option<CallRef>) -> bool {
+fn select_call(model: &mut Model, call: Option<flambe_aquisition::CallRef>) -> bool {
     let Some(call) = call else {
         model.selected = None;
         model.call_stack = None;
@@ -350,7 +414,7 @@ fn select_call(model: &mut Model, call: Option<CallRef>) -> bool {
     let Some(stack) = frozen.and_then(|c| CallStack::new(c, call)) else {
         return false;
     };
-    // NOTE: selecting the call already selected keeps the frame selected in
+    // Selecting the call already selected keeps the frame selected in
     // its stack.
     if model.selected != Some(call) {
         model.selected = Some(call);
@@ -389,7 +453,7 @@ fn forget_target(model: &mut Model) {
 /// which is the effect's work: the list goes on showing what it did until the
 /// answer arrives as [`Action::Filtered`].
 fn filter(model: &mut Model) -> Option<Command> {
-    // NOTE: whatever happens next, an answer still on its way is to a
+    // Whatever happens next, an answer still on its way is to a
     // question no longer asked.
     model.browser.scan += 1;
     let text = Arc::clone(&model.browser.filter);
@@ -410,7 +474,7 @@ fn filter(model: &mut Model) -> Option<Command> {
     if !browser.pending() {
         return None;
     }
-    // NOTE: only a whole answer can be searched in place of the list, and
+    // Only a whole answer can be searched in place of the list, and
     // one of only the instrumented set is not the whole of any text's.
     let narrows = !browser.partial
         && !browser.shown_only_instrumented
@@ -484,7 +548,7 @@ fn reselect(model: &mut Model) {
         model.browser.selected = None;
         return;
     };
-    // NOTE: asked of the function, not of the list. The first matches of a
+    // Asked of the function, not of the list. The first matches of a
     // scan need not hold a selection that the whole answer will.
     let kept = browser.selected.is_some_and(|address| {
         let shown = functions
@@ -500,8 +564,9 @@ fn reselect(model: &mut Model) {
     model.browser.anchor = None;
 }
 
-/// Add these functions to the instrumented set, as one command. Those already
-/// in it, or on their way in or out, are left alone.
+/// Add these functions to the instrumented set, as one command, and list it
+/// again if only it is listed. Those already in it, or on their way in or out,
+/// are left alone.
 fn instrument(model: &mut Model, addresses: &[u64]) -> Option<Command> {
     if matches!(
         model.phase,
@@ -512,12 +577,13 @@ fn instrument(model: &mut Model, addresses: &[u64]) -> Option<Command> {
     }
     let mut adding = Vec::new();
     for &address in addresses {
-        // NOTE: this also skips an address the batch names twice.
+        // This also skips an address the batch names twice.
         if !model.instrumented.contains_key(&address) {
             model.instrumented.insert_mut(address, Probe::Adding);
             adding.push(address);
         }
     }
+    relist(model);
     (!adding.is_empty()).then_some(Command::Instrument(adding))
 }
 
@@ -549,52 +615,40 @@ fn detach(model: &mut Model) -> Option<Command> {
 }
 
 /// The reducer uniflow runs: [`reduce`], then the command as an effect.
-pub fn reducer(model: Model, action: Action) -> (Model, Effect<Action, Deps>) {
+pub fn reducer(model: Model, action: Action) -> (Model, uniflow::Effect<Action, Deps>) {
     let before = model.phase;
     let (model, command) = reduce(model, action);
     if model.phase != before {
-        debug!(from = ?before, to = ?model.phase, "phase changed");
+        tracing::debug!(from = ?before, to = ?model.phase, "phase changed");
     }
-    (model, command.map_or_else(Effect::none, effect))
+    (model, command.map_or_else(uniflow::Effect::none, effect))
 }
 
 /// Turn a command into the effect that carries it out.
-pub fn effect(command: Command) -> Effect<Action, Deps> {
-    Effect::new(move |ctx: Context<Action, Deps>| async move {
-        let acquisition = ctx.deps().acquisition.clone();
+pub fn effect(command: Command) -> uniflow::Effect<Action, Deps> {
+    uniflow::Effect::new(move |context: uniflow::Context<Action, Deps>| async move {
+        let acquisition = context.deps().acquisition.clone();
         match command {
-            Command::Attach(pid) => ctx.dispatch(match acquisition.attach(pid).await {
+            Command::Attach(pid) => context.dispatch(match acquisition.attach(pid).await {
                 Ok(target) => Action::Attached(target),
                 Err(failure) => failed(Op::Attach, failure),
             }),
-            Command::Start => ctx.dispatch(match acquisition.start().await {
+            Command::Start => context.dispatch(match acquisition.start().await {
                 Ok(id) => Action::RecordingStarted(id),
                 Err(failure) => failed(Op::Start, failure),
             }),
-            Command::Poll => loop {
-                let began = Instant::now();
-                match acquisition.poll().await {
-                    Ok(Some(capture)) => ctx.dispatch(Action::CaptureAdvanced(capture)),
-                    // Not recording any more: the freeze has happened.
-                    Ok(None) => break,
-                    Err(failure) => {
-                        ctx.dispatch(failed(Op::Poll, failure));
-                        break;
-                    }
-                }
-                tokio::time::sleep(POLL_INTERVAL.saturating_sub(began.elapsed())).await;
-            },
-            Command::Freeze => ctx.dispatch(match acquisition.freeze().await {
+            Command::Poll => poll(&context, &acquisition).await,
+            Command::Freeze => context.dispatch(match acquisition.freeze().await {
                 Ok(capture) => Action::CaptureFrozen(capture),
                 Err(failure) => failed(Op::Freeze, failure),
             }),
             Command::Detach => {
                 acquisition.detach().await;
-                ctx.dispatch(Action::Detached);
+                context.dispatch(Action::Detached);
             }
             Command::LoadFunctions => {
-                let read = ctx.deps().functions.clone();
-                ctx.dispatch(Action::FunctionsLoaded(
+                let read = context.deps().functions.clone();
+                context.dispatch(Action::FunctionsLoaded(
                     load_functions(&acquisition, read).await,
                 ));
             }
@@ -603,44 +657,77 @@ pub fn effect(command: Command) -> Effect<Action, Deps> {
                 functions,
                 filter,
                 within,
-            } => scan(ctx, ticket, functions, filter, within).await,
-            // NOTE: a batch goes one function at a time, and each is answered
-            // as it lands. So its rows turn on one by one, and one that fails
-            // leaves the rest to go on.
+            } => scan(context, ticket, functions, filter, within).await,
             Command::Instrument(addresses) => {
-                for address in addresses {
-                    ctx.dispatch(match acquisition.instrument(address).await {
-                        Ok(probe) => Action::Instrumented { address, probe },
-                        Err(failure) => instrument_failed(failure, |message| {
-                            Action::InstrumentFailed { address, message }
-                        }),
-                    })
-                }
+                instrument_each(&context, &acquisition, addresses).await
             }
             Command::Uninstrument(probes) => {
-                for (address, probe) in probes {
-                    ctx.dispatch(match acquisition.uninstrument(probe).await {
-                        Ok(()) => Action::Uninstrumented { address },
-                        Err(failure) => {
-                            instrument_failed(failure, |message| Action::UninstrumentFailed {
-                                address,
-                                probe,
-                                message,
-                            })
-                        }
-                    })
-                }
+                uninstrument_each(&context, &acquisition, probes).await
             }
         }
     })
 }
 
+/// Poll the capture every [`POLL_INTERVAL`] until it stops recording, and
+/// report each snapshot.
+async fn poll(context: &uniflow::Context<Action, Deps>, acquisition: &Acquisition) {
+    loop {
+        let began = Instant::now();
+        match acquisition.poll().await {
+            Ok(Some(capture)) => context.dispatch(Action::CaptureAdvanced(capture)),
+            // Not recording any more: the freeze has happened.
+            Ok(None) => return,
+            Err(failure) => {
+                context.dispatch(failed(Op::Poll, failure));
+                return;
+            }
+        }
+        tokio::time::sleep(POLL_INTERVAL.saturating_sub(began.elapsed())).await;
+    }
+}
+
+/// Instrument a batch one function at a time, and report each as it lands. So
+/// its rows turn on one by one, and one that fails leaves the rest to go on.
+async fn instrument_each(
+    context: &uniflow::Context<Action, Deps>,
+    acquisition: &Acquisition,
+    addresses: Vec<u64>,
+) {
+    for address in addresses {
+        context.dispatch(match acquisition.instrument(address).await {
+            Ok(probe) => Action::Instrumented { address, probe },
+            Err(failure) => failed_probe(failure, |message| Action::InstrumentFailed {
+                address,
+                message,
+            }),
+        })
+    }
+}
+
+/// Remove a batch of probes one at a time, and report each as it comes off.
+async fn uninstrument_each(
+    context: &uniflow::Context<Action, Deps>,
+    acquisition: &Acquisition,
+    probes: Vec<(u64, flambe_aquisition::ProbeId)>,
+) {
+    for (address, probe) in probes {
+        context.dispatch(match acquisition.uninstrument(probe).await {
+            Ok(()) => Action::Uninstrumented { address },
+            Err(failure) => failed_probe(failure, |message| Action::UninstrumentFailed {
+                address,
+                probe,
+                message,
+            }),
+        })
+    }
+}
+
 /// Ask acquisition for the main executable, then read its functions on a
 /// blocking thread: demangling a large binary's symbol table takes a while.
 async fn load_functions(
-    acquisition: &crate::acquisition::Acquisition,
-    read: crate::deps::FunctionSource,
-) -> Result<FunctionList, Arc<str>> {
+    acquisition: &Acquisition,
+    read: FunctionSource,
+) -> Result<flambe_aquisition::FunctionList, Arc<str>> {
     let module = acquisition
         .main_module()
         .await
@@ -653,13 +740,13 @@ async fn load_functions(
         .await
         .unwrap_or_else(|e| Err(format!("reading the symbol table panicked: {e}")));
     match &result {
-        Ok(list) => info!(
+        Ok(list) => tracing::info!(
             module = %name,
             functions = list.len(),
             ms = began.elapsed().as_millis() as u64,
             "functions read"
         ),
-        Err(e) => warn!(module = %name, "could not read functions: {e}"),
+        Err(e) => tracing::warn!(module = %name, "could not read functions: {e}"),
     }
     result.map_err(Arc::from)
 }
@@ -677,80 +764,107 @@ const ROWS_PER_THREAD: usize = 4 * browser::SCAN_STEP;
 /// [`FIRST_MATCHES`], then all of them. Nothing, if a newer scan overtakes
 /// this one.
 async fn scan(
-    ctx: Context<Action, Deps>,
+    context: uniflow::Context<Action, Deps>,
     ticket: u64,
-    functions: FunctionList,
+    functions: flambe_aquisition::FunctionList,
     filter: Arc<str>,
     within: Shown,
 ) {
-    let scans = ctx.deps().scans.clone();
+    let scans = context.deps().scans.clone();
     scans.begin(ticket);
     let began = Instant::now();
     let found = tokio::task::spawn_blocking(move || {
-        let filtered = |shown: Shown, complete: bool| Action::Filtered {
-            scan: ticket,
-            filter: Arc::clone(&filter),
-            shown,
-            complete,
-        };
-        if filter.is_empty() {
-            ctx.dispatch(filtered(Shown::All, true));
-            return Some(functions.len());
-        }
-        let rows = within.len(functions.len());
-        let threads = std::thread::available_parallelism()
-            .map_or(1, |n| n.get())
-            .min(rows / ROWS_PER_THREAD)
-            .max(1);
-        let piece = rows.div_ceil(threads).max(1);
-        let scan_piece = |index: usize| {
-            let rows = (index * piece).min(rows)..((index + 1) * piece).min(rows);
-            let mut reported = false;
-            browser::scan_rows(&functions, &filter, &within, rows, |matches| {
-                if !scans.is_latest(ticket) {
-                    return ControlFlow::Break(());
-                }
-                // NOTE: only the first piece's matches are the first of the
-                // whole scan's.
-                if index == 0 && !reported && matches.len() >= FIRST_MATCHES {
-                    reported = true;
-                    ctx.dispatch(filtered(Shown::from(matches.to_vec()), false));
-                }
-                ControlFlow::Continue(())
-            })
-        };
-        let pieces: Vec<Option<Vec<u32>>> = std::thread::scope(|scope| {
-            let others: Vec<_> = (1..threads)
-                .map(|index| scope.spawn(move || scan_piece(index)))
-                .collect();
-            let first = scan_piece(0);
-            let joined = others.into_iter().map(|piece| match piece.join() {
-                Ok(piece) => piece,
-                Err(panic) => std::panic::resume_unwind(panic),
-            });
-            std::iter::once(first).chain(joined).collect()
-        });
-        // NOTE: joined in row order, so the indices stay ascending.
-        let matches = pieces.into_iter().collect::<Option<Vec<_>>>()?.concat();
-        let rows = matches.len();
-        ctx.dispatch(filtered(Shown::from(matches), true));
-        Some(rows)
+        scan_on_every_core(&context, &scans, ticket, &functions, &filter, &within)
     })
     .await;
     match found {
-        Ok(Some(rows)) => debug!(
+        Ok(Some(rows)) => tracing::debug!(
             rows,
             us = began.elapsed().as_micros() as u64,
             "functions filtered"
         ),
-        Ok(None) => debug!("a filter scan was overtaken"),
-        Err(e) => warn!("filtering the functions panicked: {e}"),
+        Ok(None) => tracing::debug!("a filter scan was overtaken"),
+        Err(e) => tracing::warn!("filtering the functions panicked: {e}"),
     }
+}
+
+/// The blocking half of [`scan`]: dispatch the first matches, then all of
+/// them, and return how many there are. `None` if a newer scan overtook this
+/// one.
+fn scan_on_every_core(
+    context: &uniflow::Context<Action, Deps>,
+    scans: &FilterScans,
+    ticket: u64,
+    functions: &flambe_aquisition::FunctionList,
+    filter: &Arc<str>,
+    within: &Shown,
+) -> Option<usize> {
+    let filtered = |shown: Shown, complete: bool| Action::Filtered {
+        scan: ticket,
+        filter: Arc::clone(filter),
+        shown,
+        complete,
+    };
+    if filter.is_empty() {
+        context.dispatch(filtered(Shown::All, true));
+        return Some(functions.len());
+    }
+    let rows = within.len(functions.len());
+    let threads = scan_threads(rows);
+    let piece = rows.div_ceil(threads).max(1);
+    let scan_piece = |index: usize| {
+        let rows = (index * piece).min(rows)..((index + 1) * piece).min(rows);
+        let mut reported = false;
+        browser::scan_rows(functions, filter, within, rows, |matches| {
+            if !scans.is_latest(ticket) {
+                return ControlFlow::Break(());
+            }
+            // Only the first piece's matches are the first of the whole
+            // scan's.
+            if index == 0 && !reported && matches.len() >= FIRST_MATCHES {
+                reported = true;
+                context.dispatch(filtered(Shown::from(matches.to_vec()), false));
+            }
+            ControlFlow::Continue(())
+        })
+    };
+    // Joined in row order, so the indices stay ascending.
+    let pieces = on_threads(threads, scan_piece);
+    let matches = pieces.into_iter().collect::<Option<Vec<_>>>()?.concat();
+    let found = matches.len();
+    context.dispatch(filtered(Shown::from(matches), true));
+    Some(found)
+}
+
+/// How many threads to scan `rows` on: one a core, but with at least
+/// [`ROWS_PER_THREAD`] rows each, and never none.
+fn scan_threads(rows: usize) -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(rows / ROWS_PER_THREAD)
+        .max(1)
+}
+
+/// Run `work` for every index below `threads`, the first on this thread and
+/// each other on one of its own, and return the results in index order.
+fn on_threads<T: Send>(threads: usize, work: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let work = &work;
+    std::thread::scope(|scope| {
+        let others: Vec<_> = (1..threads)
+            .map(|index| scope.spawn(move || work(index)))
+            .collect();
+        let first = work(0);
+        let joined = others.into_iter().map(|other| match other.join() {
+            Ok(result) => result,
+            Err(panic) => std::panic::resume_unwind(panic),
+        });
+        std::iter::once(first).chain(joined).collect()
+    })
 }
 
 /// An instrumenting call failed. An ended session is the session's news, not
 /// the probe's, so it is reported as such.
-fn instrument_failed(failure: Failure, probe: impl FnOnce(Arc<str>) -> Action) -> Action {
+fn failed_probe(failure: Failure, probe: impl FnOnce(Arc<str>) -> Action) -> Action {
     match failure {
         Failure::Failed(message) => probe(message),
         Failure::Ended { message, capture } => Action::SessionEnded { message, capture },

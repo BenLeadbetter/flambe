@@ -3,21 +3,18 @@
 
 mod support;
 
-use crossterm::event::{KeyCode, KeyModifiers};
-use flambe_app::callstack::{Frame, Way};
-use flambe_app::{Action, CallStack, FrameRef, Intent, Model, Pane, Probe};
-use flambe_aquisition::testing::Scripted;
-use flambe_aquisition::{CallRef, ProbeId, ThreadId};
+use crossterm::event::KeyCode;
+use flambe_app::callstack::Way;
+use flambe_app::{Action, FrameRef, Intent, Probe};
 use flambe_tui::Component;
 use flambe_tui::callstack::{CallStackAction, CallStackTab, Props, View};
 use ratatui::style::{Color, Modifier};
-use rpds::HashTrieMapSync;
 
 use support::harness::Harness;
 use support::{buffer, press, row, text};
 
-fn frame(name: &str, address: Option<u64>) -> Frame {
-    Frame {
+fn frame(name: &str, address: Option<u64>) -> flambe_app::callstack::Frame {
+    flambe_app::callstack::Frame {
         name: name.into(),
         address,
     }
@@ -25,8 +22,8 @@ fn frame(name: &str, address: Option<u64>) -> Frame {
 
 /// `c`, reached three ways: through `b`, through `detour` past a frame
 /// nobody can name, and from a stack that was not captured.
-fn stack(selected: Option<FrameRef>) -> CallStack {
-    CallStack {
+fn stack(selected: Option<FrameRef>) -> flambe_app::CallStack {
+    flambe_app::CallStack {
         function: "c".into(),
         ways: [
             Way {
@@ -63,7 +60,7 @@ fn at(stack: usize, frame: usize) -> FrameRef {
 }
 
 fn props(selected: Option<FrameRef>, probes: &[(u64, Probe)]) -> Props {
-    let mut instrumented = HashTrieMapSync::new_sync();
+    let mut instrumented = rpds::HashTrieMapSync::new_sync();
     for &(address, probe) in probes {
         instrumented.insert_mut(address, probe);
     }
@@ -76,8 +73,8 @@ fn props(selected: Option<FrameRef>, probes: &[(u64, Probe)]) -> Props {
 
 fn key(props: &Props, code: KeyCode) -> Option<CallStackAction> {
     let modifiers = match code {
-        KeyCode::Char(c) if c.is_uppercase() => KeyModifiers::SHIFT,
-        _ => KeyModifiers::NONE,
+        KeyCode::Char(c) if c.is_uppercase() => crossterm::event::KeyModifiers::SHIFT,
+        _ => crossterm::event::KeyModifiers::NONE,
     };
     CallStackTab::on_key(props, &View::default(), press(code, modifiers))
 }
@@ -90,27 +87,30 @@ fn select(stack: usize, frame: usize) -> Option<CallStackAction> {
 
 #[test]
 fn props_are_the_models_call_stack_and_instrumented_set() {
-    assert_eq!(CallStackTab::props(&Model::default()), Props::default());
+    assert_eq!(
+        CallStackTab::props(&flambe_app::Model::default()),
+        Props::default()
+    );
 
-    let enter = |timestamp| Scripted::EnterFrom {
+    let enter = |timestamp| flambe_aquisition::testing::Scripted::EnterFrom {
         probe: 0,
         thread: 259,
         timestamp,
         stack: 1,
     };
     let script = vec![
-        Scripted::Stack {
+        flambe_aquisition::testing::Scripted::Stack {
             id: 1,
             parent: 0,
             thread: 259,
             frames: vec![0x1_0000_0210, 0x1_0000_0310],
         },
         enter(1_000),
-        Scripted::Exit(0, 259, 1_100),
+        flambe_aquisition::testing::Scripted::Exit(0, 259, 1_100),
     ];
     let frozen = support::recorded_with(&[0x20], script, 0, true);
-    let call = CallRef {
-        thread: ThreadId(259),
+    let call = flambe_aquisition::CallRef {
+        thread: flambe_aquisition::ThreadId(259),
         depth: 0,
         index: 0,
     };
@@ -121,7 +121,7 @@ fn props_are_the_models_call_stack_and_instrumented_set() {
                 call: Some(call),
                 viewport: None,
             },
-            Action::Focus(Pane::CallStack),
+            Action::Focus(flambe_app::Pane::CallStack),
         ],
     );
     let props = CallStackTab::props(&model);
@@ -218,7 +218,7 @@ fn shift_j_and_k_or_shift_arrows_extend_a_range_a_frame_at_a_time() {
         CallStackTab::on_key(
             &props(Some(at(0, 1)), &[]),
             &View::default(),
-            press(code, KeyModifiers::SHIFT),
+            press(code, crossterm::event::KeyModifiers::SHIFT),
         )
     };
     assert_eq!(shifted(KeyCode::Down), extend(1, 0));
@@ -236,7 +236,7 @@ fn ranged(anchor: FrameRef, selected: FrameRef, probes: &[(u64, Probe)]) -> Prop
 
 #[test]
 fn i_on_a_range_toggles_all_of_it_as_one_batch() {
-    let on = Probe::On(ProbeId(1));
+    let on = Probe::On(flambe_aquisition::ProbeId(1));
     // `main`, then `detour` and `<unmapped>` in the next stack.
     assert_eq!(
         key(&ranged(at(0, 1), at(1, 1), &[]), KeyCode::Char('i')),
@@ -296,7 +296,7 @@ fn home_end_and_esc() {
 
 #[test]
 fn i_toggles_the_selected_frames_function() {
-    let on = Probe::On(ProbeId(1));
+    let on = Probe::On(flambe_aquisition::ProbeId(1));
     assert_eq!(
         key(&props(Some(at(0, 0)), &[]), KeyCode::Char('i')),
         Some(CallStackAction::Instrument(0x20))
@@ -305,7 +305,10 @@ fn i_toggles_the_selected_frames_function() {
         key(&props(Some(at(0, 0)), &[(0x20, on)]), KeyCode::Char('i')),
         Some(CallStackAction::Uninstrument(0x20))
     );
-    for pending in [Probe::Adding, Probe::Removing(ProbeId(1))] {
+    for pending in [
+        Probe::Adding,
+        Probe::Removing(flambe_aquisition::ProbeId(1)),
+    ] {
         assert_eq!(
             key(
                 &props(Some(at(0, 0)), &[(0x20, pending)]),
@@ -325,7 +328,7 @@ fn i_toggles_the_selected_frames_function() {
 
 #[test]
 fn shift_i_toggles_the_whole_stack_as_one_batch() {
-    let on = Probe::On(ProbeId(1));
+    let on = Probe::On(flambe_aquisition::ProbeId(1));
     assert_eq!(
         key(&props(Some(at(1, 1)), &[]), KeyCode::Char('I')),
         Some(CallStackAction::InstrumentAll(vec![0x40, 0x30])),
@@ -358,7 +361,7 @@ fn shift_i_toggles_the_whole_stack_as_one_batch() {
 #[test]
 fn a_function_a_stack_lists_twice_is_batched_once() {
     let recursive = Props {
-        stack: Some(CallStack {
+        stack: Some(flambe_app::CallStack {
             function: "f".into(),
             ways: [Way {
                 calls: 1,
@@ -369,7 +372,7 @@ fn a_function_a_stack_lists_twice_is_batched_once() {
             selected: Some(at(0, 0)),
             anchor: None,
         }),
-        instrumented: HashTrieMapSync::new_sync(),
+        instrumented: rpds::HashTrieMapSync::new_sync(),
         focused: true,
     };
     assert_eq!(
@@ -431,7 +434,7 @@ fn with_no_call_it_says_how_to_choose_one() {
 
 #[test]
 fn each_stack_is_its_share_of_the_calls_then_its_frames() {
-    let on = Probe::On(ProbeId(1));
+    let on = Probe::On(flambe_aquisition::ProbeId(1));
     let drawn = draw(&props(None, &[(0x30, on), (0x40, Probe::Adding)]), 50, 14);
     let rows: Vec<String> = (1..12)
         .map(|y| row(&drawn, y).trim_end().to_string())
@@ -496,7 +499,7 @@ fn a_range_is_shaded_and_counted() {
 #[test]
 fn a_tiny_share_is_not_rounded_to_nothing() {
     let props = Props {
-        stack: Some(CallStack {
+        stack: Some(flambe_app::CallStack {
             function: "c".into(),
             ways: [
                 Way {
@@ -582,11 +585,11 @@ fn extend_to(at: FrameRef) -> Action {
     }
 }
 
-fn focused(stack: CallStack) -> Model {
-    Model {
+fn focused(stack: flambe_app::CallStack) -> flambe_app::Model {
+    flambe_app::Model {
         call_stack: Some(stack),
-        focus: Pane::CallStack,
-        ..Model::default()
+        focus: flambe_app::Pane::CallStack,
+        ..flambe_app::Model::default()
     }
 }
 
@@ -628,9 +631,9 @@ fn mounted_keys_reach_the_store_as_its_actions() {
 
 #[test]
 fn mounted_it_follows_the_model_underneath() {
-    let ui = Harness::<CallStackTab>::new(Model {
-        focus: Pane::CallStack,
-        ..Model::default()
+    let ui = Harness::<CallStackTab>::new(flambe_app::Model {
+        focus: flambe_app::Pane::CallStack,
+        ..flambe_app::Model::default()
     });
     assert!(text(&ui.draw(70, 6)).contains("Select a call"));
     assert!(!ui.press(KeyCode::Char('j')), "no call, no frames");
@@ -641,7 +644,9 @@ fn mounted_it_follows_the_model_underneath() {
     assert!(drawn[(5, 4)].modifier.contains(Modifier::REVERSED));
 
     let mut model = ui.model();
-    model.instrumented.insert_mut(0x30, Probe::On(ProbeId(1)));
+    model
+        .instrumented
+        .insert_mut(0x30, Probe::On(flambe_aquisition::ProbeId(1)));
     ui.set(model);
     assert!(ui.press(KeyCode::Char('i')));
     assert_eq!(ui.sent(), [Action::Uninstrument(0x30)]);

@@ -20,12 +20,14 @@
 
 use std::sync::Arc;
 
-use crate::callers::StackRef;
-use crate::clock::Nanos;
-use crate::cost::ProbeCost;
-use crate::event::RunState;
-use crate::symbols::{ModuleMap, ResolvedFrame};
-use crate::thread::{ThreadId, ThreadIdSpace};
+use crate::{
+    callers::StackRef,
+    clock::Nanos,
+    cost::ProbeCost,
+    event::RunState,
+    symbols::{Module, ModuleMap, ResolvedFrame, SymbolError},
+    thread::{ThreadId, ThreadIdSpace},
+};
 
 /// Identifies one probe on the live target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -221,7 +223,7 @@ pub enum AcquisitionError {
     Unsupported(String),
 
     #[error(transparent)]
-    Symbol(#[from] crate::symbols::SymbolError),
+    Symbol(#[from] SymbolError),
 
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -308,7 +310,7 @@ pub trait Backend: Send {
     fn modules(&mut self) -> Result<ModuleMap>;
 
     /// The target's main executable, if the backend knows which module it is.
-    fn main_module(&self) -> Option<crate::symbols::Module> {
+    fn main_module(&self) -> Option<Module> {
         None
     }
 

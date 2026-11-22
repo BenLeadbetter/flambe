@@ -13,12 +13,8 @@
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use flambe_aquisition::{CallRef, Capture};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
 /// How the selected call's function was reached, and the frame selected in it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct CallStack {
     /// The function called.
     pub function: Arc<str>,
@@ -34,7 +30,7 @@ pub struct CallStack {
 }
 
 /// One distinct stack the function was called from.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Way {
     /// How many of the function's calls in the capture came this way.
     pub calls: u64,
@@ -46,7 +42,7 @@ pub struct Way {
 }
 
 /// One caller in a stack.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Frame {
     pub name: Arc<str>,
     /// Where the function starts, which is what is instrumented. `None` when
@@ -57,7 +53,9 @@ pub struct Frame {
 
 /// A frame in the call-stack tab: the `frame`th caller (nearest `0`) in the
 /// `stack`th way the function was reached (most common `0`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 pub struct FrameRef {
     pub stack: usize,
     pub frame: usize,
@@ -95,7 +93,10 @@ impl CallStack {
     /// assert!(stack.ways[1].this_call, "the selected call's stack never arrived");
     /// # Ok::<_, Box<dyn std::error::Error>>(())
     /// ```
-    pub fn new(capture: &Capture, call: CallRef) -> Option<CallStack> {
+    pub fn new(
+        capture: &flambe_aquisition::Capture,
+        call: flambe_aquisition::CallRef,
+    ) -> Option<CallStack> {
         let slot = capture.calls().call(call)?;
         let this = slot.stack.and_then(|stack| capture.stack(stack));
         let ways = capture

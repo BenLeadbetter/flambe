@@ -24,18 +24,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use flambe_flat::FlatMap;
-use rpds::{HashTrieMapSync, RedBlackTreeMapSync, VectorSync};
 
-use crate::callers::{Caller, Callers, StackRef};
-use crate::callindex::{CallIndex, CallMatcher};
-use crate::calls::calls;
-use crate::clock::{DurationNanos, Nanos};
-use crate::cost::ProbeCost;
-use crate::event::{Event, EventCounts, EventLog};
-use crate::intern::{FuncId, Function, FunctionTable, StackId, StackTable, StringInterner, Symbol};
-use crate::states::{StateFiler, StateIndex};
-use crate::thread::ThreadId;
-use crate::window::Window;
+use crate::{
+    callers::{Caller, Callers, StackRef},
+    callindex::{CallIndex, CallMatcher},
+    calls::calls,
+    clock::{DurationNanos, Nanos},
+    cost::ProbeCost,
+    event::{Event, EventCounts, EventLog},
+    intern::{FuncId, Function, FunctionTable, StackId, StackTable, StringInterner, Symbol},
+    states::{StateFiler, StateIndex},
+    thread::ThreadId,
+    window::Window,
+};
 
 /// Rows per sealed chunk. The unit of copying at snapshot time: 64 Ki rows is
 /// 1.5 MiB, so a snapshot copies at most that no matter how large the capture.
@@ -113,7 +114,7 @@ pub struct CaptureMeta {
     /// is a property of the backend, not a constant.
     pub probe_cost: ProbeCost,
     /// The functions instrumented while this capture was recording.
-    pub instrumented: VectorSync<FuncId>,
+    pub instrumented: rpds::VectorSync<FuncId>,
 }
 
 /// A recorded window over a process: the event stream plus everything needed to
@@ -127,14 +128,14 @@ pub struct Capture {
     generation: u64,
     meta: CaptureMeta,
     tables: Arc<Tables>,
-    threads: RedBlackTreeMapSync<ThreadId, ThreadInfo>,
-    chunks: VectorSync<Arc<EventLog>>,
+    threads: rpds::RedBlackTreeMapSync<ThreadId, ThreadInfo>,
+    chunks: rpds::VectorSync<Arc<EventLog>>,
     counts: EventCounts,
     span: Option<(Nanos, Nanos)>,
     dropped: u64,
     calls: CallIndex,
     states: StateIndex,
-    stacks: HashTrieMapSync<StackRef, StackId>,
+    stacks: rpds::HashTrieMapSync<StackRef, StackId>,
     callers: Callers,
 }
 
@@ -206,7 +207,7 @@ impl serde::Serialize for Capture {
             frozen: self.is_frozen(),
             duration_ns: self.duration(),
             span: self.span,
-            // NOTE: the user's threads, as the header counts them.
+            // The user's threads, as the header counts them.
             threads: self.threads().filter(|t| !t.is_agent).count(),
             thread_names: self
                 .threads()
@@ -291,8 +292,8 @@ impl Capture {
         self.tables.functions.get(id)
     }
 
-    pub fn string(&self, sym: Symbol) -> Option<&str> {
-        self.tables.strings.resolve(sym)
+    pub fn string(&self, symbol: Symbol) -> Option<&str> {
+        self.tables.strings.resolve(symbol)
     }
 
     /// The display name of a function, or `"<unknown>"`.
@@ -360,7 +361,7 @@ impl Capture {
     ///         (frames, caller.calls)
     ///     })
     ///     .collect();
-    /// // NOTE: the module has no symbols, so a frame is named by where it is:
+    /// // The module has no symbols, so a frame is named by where it is:
     /// // a byte before its return address, which is inside the call.
     /// assert_eq!(callers, [
     ///     (Some(vec!["fake+0x20f", "fake+0x30f"]), 2),
@@ -390,15 +391,15 @@ pub struct Recorder {
     generation: u64,
     meta: CaptureMeta,
     tables: Arc<Tables>,
-    threads: RedBlackTreeMapSync<ThreadId, ThreadInfo>,
-    sealed: VectorSync<Arc<EventLog>>,
+    threads: rpds::RedBlackTreeMapSync<ThreadId, ThreadInfo>,
+    sealed: rpds::VectorSync<Arc<EventLog>>,
     tail: EventLog,
     dropped: u64,
     matcher: CallMatcher,
     states: StateFiler,
     /// Names given to threads no event has come from yet, for when one does.
     unseen_names: FlatMap<ThreadId, Symbol>,
-    stacks: HashTrieMapSync<StackRef, StackId>,
+    stacks: rpds::HashTrieMapSync<StackRef, StackId>,
     callers: Callers,
 }
 
@@ -409,14 +410,14 @@ impl Recorder {
             generation: 0,
             meta,
             tables: Arc::new(Tables::default()),
-            threads: RedBlackTreeMapSync::new_sync(),
-            sealed: VectorSync::new_sync(),
+            threads: rpds::RedBlackTreeMapSync::new_sync(),
+            sealed: rpds::VectorSync::new_sync(),
             tail: EventLog::with_capacity(CHUNK_ROWS.min(4096)),
             dropped: 0,
             matcher: CallMatcher::default(),
             states: StateFiler::default(),
             unseen_names: FlatMap::default(),
-            stacks: HashTrieMapSync::new_sync(),
+            stacks: rpds::HashTrieMapSync::new_sync(),
             callers: Callers::default(),
         }
     }
@@ -449,7 +450,7 @@ impl Recorder {
 
     /// Append one event, which if it is an entry was made from `stack`.
     ///
-    /// NOTE: the stack goes to the call, not to the event log. A call is what
+    /// The stack goes to the call, not to the event log. A call is what
     /// a stack is asked of, and the log's rows stay as they are.
     pub fn push_with_stack(&mut self, event: Event, stack: Option<StackRef>) {
         if self.tail.len() >= CHUNK_ROWS {
@@ -468,7 +469,11 @@ impl Recorder {
 
     /// The interned stacks of the capture's calls, and how each function was
     /// reached. Set as the capture freezes.
-    pub fn set_stacks(&mut self, stacks: HashTrieMapSync<StackRef, StackId>, callers: Callers) {
+    pub fn set_stacks(
+        &mut self,
+        stacks: rpds::HashTrieMapSync<StackRef, StackId>,
+        callers: Callers,
+    ) {
         self.stacks = stacks;
         self.callers = callers;
     }
@@ -678,7 +683,7 @@ impl FunctionStats {
 pub fn function_stats(
     capture: &Capture,
     window: &Window,
-) -> RedBlackTreeMapSync<FuncId, FunctionStats> {
+) -> rpds::RedBlackTreeMapSync<FuncId, FunctionStats> {
     let matched = calls(capture, window);
 
     // The working map is a local, so it is a flat one; only the value
@@ -706,8 +711,7 @@ pub fn function_stats(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::EventKind;
-    use crate::intern::Function;
+    use crate::{event::EventKind, intern::Function};
 
     fn meta() -> CaptureMeta {
         CaptureMeta {
@@ -717,7 +721,7 @@ mod tests {
             frozen_at: None,
             wall_clock_unix_nanos: None,
             probe_cost: ProbeCost::UNKNOWN,
-            instrumented: VectorSync::new_sync(),
+            instrumented: rpds::VectorSync::new_sync(),
         }
     }
 

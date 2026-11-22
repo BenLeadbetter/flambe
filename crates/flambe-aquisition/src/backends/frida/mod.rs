@@ -72,30 +72,32 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use frida::{Frida, Message, ScriptHandler, ScriptOption};
 use serde_json::{Value, json};
-use tracing::{debug, error, info, warn};
+use tracing::{error, info, warn};
 
-use crate::backend::{
-    AcquisitionError, Backend, BackendInfo, Capabilities, DrainReport, EventSink, FunctionSpec,
-    InstrumentedFunction, ProbeId, RawEvent, Result, SchedulingFidelity,
+use crate::{
+    backend::{
+        AcquisitionError, Backend, BackendInfo, Capabilities, DrainReport, EventSink, FunctionSpec,
+        InstrumentedFunction, ProbeId, RawEvent, Result, SchedulingFidelity,
+    },
+    callers::StackRef,
+    clock::Nanos,
+    cost::ProbeCost,
+    event::RunState,
+    shared::{
+        SharedRegion,
+        ring::{self, Record, RingLayout, RingReader, Uncommitted},
+    },
+    symbols::{Module, ModuleMap, ResolvedFrame, SymbolIndex, demangle},
+    thread::{ThreadId, ThreadIdSpace},
 };
-use crate::callers::StackRef;
-use crate::clock::Nanos;
-use crate::cost::ProbeCost;
-use crate::event::RunState;
-use crate::shared::SharedRegion;
-use crate::shared::ring::{self, Record, RingLayout, RingReader, Uncommitted};
-use crate::symbols::{Module, ModuleMap, ResolvedFrame, SymbolIndex};
-use crate::thread::{ThreadId, ThreadIdSpace};
-use stacks::StackAssembler;
 
 const AGENT: &str = include_str!("agent.js");
 
 /// The probe's C, but for its stack walk, compiled by Frida's tcc in the
 /// target behind [`flambe_walk::C_SOURCE`] ([`probe_c`]).
 ///
-/// NOTE: it is a file of its own so that it reads, diffs and formats as C. A
+/// It is a file of its own so that it reads, diffs and formats as C. A
 /// CModule takes its source as a string and tcc can include only Frida's own
 /// headers, so the host embeds it in the agent script ([`agent_script`]).
 const PROBE_C: &str = include_str!("probe.c");
@@ -129,7 +131,7 @@ fn walk_literal() -> Value {
 /// Instrumentation ring: 2^20 records of 24 bytes, 24 MiB in the target and
 /// mapped again in the host.
 ///
-/// NOTE: with shared memory, reading is no longer the limit; this is. The
+/// With shared memory, reading is no longer the limit; this is. The
 /// writers must not lap the reader between drains, ~33 ms apart. Measured in
 /// release (`docs/spike-shared-memory.md`): 2^18 dropped events above ~3M
 /// events/s, 2^20 carries 5.5M with none dropped, and 2^21 carried 15.9M, the
@@ -162,7 +164,7 @@ pub enum Transport {
 
 /// How the probe walks the stack at each instrumented call.
 ///
-/// NOTE: the probe is C that Frida compiles with tcc inside the target, and
+/// The probe is C that Frida compiles with tcc inside the target, and
 /// tcc does not optimise, which matters most in the walk: ~2 ns a frame
 /// against ~0.6 ns optimised (issue #35). So the host also has the walk in
 /// assembly (the `flambe-walk` crate), and the agent copies it into the target,
@@ -209,7 +211,7 @@ pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(1);
 
 /// The longest the host waits on any one call into the target.
 ///
-/// NOTE: the slowest call measured is a drain under a heavy instrumented set,
+/// The slowest call measured is a drain under a heavy instrumented set,
 /// at a mean of 76 ms (`docs/m1-acquisition.md`), so this is over twenty times
 /// that. It is also how long a quit can take when the target dies mid-call.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(2);
@@ -219,11 +221,11 @@ pub const CALL_TIMEOUT: Duration = Duration::from_secs(2);
 /// Deliberately one per process: `Frida` is a unit struct whose real content is
 /// frida-core's global state, and obtaining it repeatedly is what multiplies
 /// `frida-helper` processes.
-fn runtime() -> &'static Frida {
-    static RUNTIME: OnceLock<Frida> = OnceLock::new();
+fn runtime() -> &'static frida::Frida {
+    static RUNTIME: OnceLock<frida::Frida> = OnceLock::new();
     // SAFETY: `frida_init` is idempotent and documented as safe to call more
     // than once; `OnceLock` means we call it exactly once regardless.
-    RUNTIME.get_or_init(|| unsafe { Frida::obtain() })
+    RUNTIME.get_or_init(|| unsafe { frida::Frida::obtain() })
 }
 
 /// The process-wide `DeviceManager`, closed only at process exit.
@@ -435,7 +437,7 @@ pub struct FridaBackend {
     /// Thread names the agent has reported and the sink has not been given.
     names: Vec<(ThreadId, String)>,
     /// Stacks part way through being read, across reads of either transport.
-    assembler: StackAssembler,
+    assembler: stacks::StackAssembler,
     /// Stacks the host could not read whole, this attachment.
     stacks_lost: u64,
 }
@@ -469,77 +471,15 @@ impl FridaBackend {
             transport,
             stack_walk,
         } = options;
-        let ([iring, pring, sring], size) =
+        let (layouts, size) =
             ring::stack([INSTRUMENTATION_CAPACITY, STATE_CAPACITY, STACK_CAPACITY]);
         let region = match transport {
-            Transport::SharedMemory => match shared_rings(size, [iring, pring, sring]) {
-                Ok(region) => Some(region),
-                Err(e) => {
-                    warn!(
-                        pid,
-                        "could not create the shared rings, so events come over RPC: {e}"
-                    );
-                    None
-                }
-            },
+            Transport::SharedMemory => create_region(pid, size, layouts),
             Transport::Rpc => None,
         };
-        let layout = json!({
-            "name": region.as_ref().map(SharedRegion::name),
-            "size": size,
-            "rings": [
-                { "offset": iring.offset, "capacity": iring.capacity },
-                { "offset": pring.offset, "capacity": pring.capacity },
-                { "offset": sring.offset, "capacity": sring.capacity },
-            ],
-            "maxFrames": stacks::MAX_FRAMES,
-            "walk": match stack_walk {
-                StackWalk::Assembled => "assembled",
-                StackWalk::Compiled => "compiled",
-            },
-        });
-
-        let (request_tx, request_rx) = channel::<Request>();
-        let (ready_tx, ready_rx) = channel::<Result<AgentInfo>>();
-
-        let worker = std::thread::Builder::new()
-            .name(format!("flambe-frida-{pid}"))
-            .spawn(move || agent_thread(pid, layout, request_rx, ready_tx))
-            .map_err(AcquisitionError::Io)?;
-
-        let agent = match ready_rx.recv() {
-            Ok(result) => result?,
-            Err(_) => {
-                return Err(AcquisitionError::Attach {
-                    pid,
-                    message: "agent thread died before reporting".into(),
-                });
-            }
-        };
-
-        let rings = match (region, agent.shared) {
-            (Some(region), true) => match read_rings(region, [iring, pring, sring]) {
-                Ok(rings) => Some(rings),
-                Err(e) => {
-                    // NOTE: the agent's rings are where they were; only the
-                    // host's view of them failed, and `drain` reads them anyway.
-                    warn!(
-                        pid,
-                        "could not read the shared rings, so events come over RPC: {e}"
-                    );
-                    None
-                }
-            },
-            (Some(_), false) => {
-                warn!(
-                    pid,
-                    reason = agent.fallback.as_deref().unwrap_or("none given"),
-                    "the agent could not map the shared rings, so events come over RPC"
-                );
-                None
-            }
-            (None, _) => None,
-        };
+        let layout = agent_layout(region.as_ref(), size, layouts, stack_walk);
+        let (requests, worker, agent) = spawn_agent(pid, layout)?;
+        let rings = region.and_then(|region| host_rings(pid, region, layouts, &agent));
 
         log_stack_walk(pid, stack_walk, &agent);
         info!(
@@ -553,22 +493,9 @@ impl FridaBackend {
 
         Ok(FridaBackend {
             pid,
-            info: BackendInfo {
-                name: "frida".into(),
-                engine_version: Some(Arc::from(agent.frida_version.as_str())),
-                capabilities: Capabilities {
-                    thread_states: true,
-                    instrumentation: true,
-                    live_instrumented_set: true,
-                    remote_symbolication: true,
-                },
-                probe_cost: ProbeCost::FRIDA_CMODULE,
-                scheduling_fidelity: SchedulingFidelity::Polled,
-                raw_thread_id_space: ThreadIdSpace::MachPort,
-                requires_root: false,
-            },
+            info: backend_info(&agent),
             agent,
-            requests: request_tx,
+            requests,
             worker: Some(worker),
             probes: Vec::new(),
             buffer: Some(Box::default()),
@@ -578,7 +505,7 @@ impl FridaBackend {
             polling_requested: true,
             wedged: Cell::new(false),
             names: Vec::new(),
-            assembler: StackAssembler::default(),
+            assembler: stacks::StackAssembler::default(),
             stacks_lost: 0,
         })
     }
@@ -601,10 +528,87 @@ impl FridaBackend {
         self.agent.stack_walk
     }
 
+    /// Read the shared rings into `sink`, after a call that checks the target
+    /// is still there.
+    fn events_shared(&mut self, sink: &mut dyn EventSink) -> Result<DrainReport> {
+        let rings = self.rings.as_ref().expect("events_shared needs the rings");
+        // NOTE: nothing below asks the target anything, so this is what
+        // notices that it has gone.
+        let refresh = rings.deny_refreshed.elapsed() >= DENY_REFRESH;
+        let reply = self.send(if refresh {
+            Command::RefreshDeny
+        } else {
+            Command::Alive
+        })?;
+        if let Reply::Value(value) = &reply {
+            thread_names(value, &mut self.names);
+        }
+        give_names(&mut self.names, sink);
+        let rings = self.rings.as_mut().expect("checked above");
+        if refresh {
+            rings.deny_refreshed = Instant::now();
+        }
+        let (report, lost) =
+            FridaBackend::read_shared(rings, &mut self.assembler, sink, Uncommitted::Wait);
+        self.stacks_lost += lost;
+        Ok(report)
+    }
+
+    /// Drain the agent's rings over RPC into `sink`, reusing the last drain's
+    /// buffers.
+    fn events_over_rpc(&mut self, sink: &mut dyn EventSink) -> Result<DrainReport> {
+        let buffer = self.buffer.take().unwrap_or_default();
+        let reply = self.send(Command::Drain { limit: 0, buffer });
+        let mut batch = match reply {
+            Ok(Reply::Batch(batch)) => batch,
+            Ok(_) => {
+                self.buffer = Some(Box::default());
+                return Err(AcquisitionError::Protocol {
+                    call: "drain".into(),
+                    message: "unexpected reply shape".into(),
+                });
+            }
+            Err(e) => {
+                self.buffer = Some(Box::default());
+                return Err(e);
+            }
+        };
+        self.names.append(&mut batch.thread_names);
+        give_names(&mut self.names, sink);
+        let report = self.accept_batch(&batch, sink);
+        batch.clear();
+        self.buffer = Some(batch);
+        Ok(report)
+    }
+
+    /// Hand a drained batch's events, stacks and states to `sink`.
+    fn accept_batch(&mut self, batch: &DrainBatch, sink: &mut dyn EventSink) -> DrainReport {
+        for &(kind, index, thread, timestamp) in &batch.events {
+            sink.accept(instrumentation_event(kind, index, thread, timestamp));
+        }
+        // Over RPC the agent bumps the epoch itself when the ring laps; a
+        // stack thrown away here is only counted.
+        for record in &batch.stacks {
+            self.assembler.push(record, sink);
+        }
+        self.stacks_lost += self.assembler.take_discarded();
+        for record in &batch.states {
+            sink.accept(RawEvent::ThreadState {
+                thread: ThreadId(record.thread),
+                timestamp: record.timestamp,
+                state: record.state,
+            });
+        }
+        DrainReport {
+            events: (batch.events.len() + batch.states.len()) as u64,
+            dropped: batch.events_dropped + batch.states_dropped,
+        }
+    }
+
     /// Read the shared rings into `sink`. Asks nothing of the target.
     fn read_shared(
         rings: &mut SharedRings,
-        assembler: &mut StackAssembler,
+        assembler: &mut stacks::StackAssembler,
         sink: &mut dyn EventSink,
         uncommitted: Uncommitted,
     ) -> (DrainReport, u64) {
@@ -635,7 +639,7 @@ impl FridaBackend {
         records.clear();
         let stacks = rings.stacks.read(records, uncommitted);
         if stacks.dropped > 0 {
-            // NOTE: the ring drops from the front of what it read, so a stack
+            // The ring drops from the front of what it read, so a stack
             // carried over from the last read cannot be finished.
             assembler.lost();
         }
@@ -670,11 +674,11 @@ impl FridaBackend {
         if self.wedged.get() {
             return Err(self.lost(call));
         }
-        let (tx, rx) = channel();
+        let (reply, answer) = channel();
         self.requests
-            .send(Request { command, reply: tx })
+            .send(Request { command, reply })
             .map_err(|_| AcquisitionError::NotAttached)?;
-        match rx.recv_timeout(CALL_TIMEOUT) {
+        match answer.recv_timeout(CALL_TIMEOUT) {
             Ok(reply) => reply,
             Err(RecvTimeoutError::Disconnected) => Err(AcquisitionError::NotAttached),
             Err(RecvTimeoutError::Timeout) => {
@@ -752,7 +756,11 @@ impl FridaBackend {
                 }
                 match self.resolve_in_target(name)? {
                     Some(address) => {
-                        debug!(%name, address, "resolved through the agent, not from disk");
+                        tracing::debug!(
+                            %name,
+                            address,
+                            "resolved through the agent, not from disk"
+                        );
                         Ok(address)
                     }
                     None => Err(AcquisitionError::SymbolNotFound(name.to_string())),
@@ -805,7 +813,7 @@ impl Backend for FridaBackend {
         if self.polling_requested {
             self.send_value(Command::StopPolling)?;
         }
-        // NOTE: one last look at the threads, so that a name given since the
+        // One last look at the threads, so that a name given since the
         // last refresh is in the capture. The drain that follows hands it on.
         let reply = self.send_value(Command::RefreshDeny)?;
         thread_names(&reply, &mut self.names);
@@ -858,77 +866,11 @@ impl Backend for FridaBackend {
     }
 
     fn events(&mut self, sink: &mut dyn EventSink) -> Result<DrainReport> {
-        if let Some(rings) = &self.rings {
-            // NOTE: nothing below asks the target anything, so this is what
-            // notices that it has gone.
-            let refresh = rings.deny_refreshed.elapsed() >= DENY_REFRESH;
-            let reply = self.send(if refresh {
-                Command::RefreshDeny
-            } else {
-                Command::Alive
-            })?;
-            if let Reply::Value(value) = &reply {
-                thread_names(value, &mut self.names);
-            }
-            give_names(&mut self.names, sink);
-            let rings = self.rings.as_mut().expect("checked above");
-            if refresh {
-                rings.deny_refreshed = Instant::now();
-            }
-            let (report, lost) =
-                FridaBackend::read_shared(rings, &mut self.assembler, sink, Uncommitted::Wait);
-            self.stacks_lost += lost;
-            return Ok(report);
+        if self.rings.is_some() {
+            self.events_shared(sink)
+        } else {
+            self.events_over_rpc(sink)
         }
-
-        let buffer = self.buffer.take().unwrap_or_default();
-        let reply = self.send(Command::Drain { limit: 0, buffer });
-        let mut batch = match reply {
-            Ok(Reply::Batch(batch)) => batch,
-            Ok(_) => {
-                self.buffer = Some(Box::default());
-                return Err(AcquisitionError::Protocol {
-                    call: "drain".into(),
-                    message: "unexpected reply shape".into(),
-                });
-            }
-            Err(e) => {
-                self.buffer = Some(Box::default());
-                return Err(e);
-            }
-        };
-
-        self.names.append(&mut batch.thread_names);
-        give_names(&mut self.names, sink);
-        let mut report = DrainReport {
-            events: 0,
-            dropped: batch.events_dropped + batch.states_dropped,
-        };
-
-        for &(kind, index, thread, timestamp) in &batch.events {
-            sink.accept(instrumentation_event(kind, index, thread, timestamp));
-            report.events += 1;
-        }
-
-        // NOTE: over RPC the agent bumps the epoch itself when the ring laps;
-        // a stack thrown away here is only counted.
-        for record in &batch.stacks {
-            self.assembler.push(record, sink);
-        }
-        self.stacks_lost += self.assembler.take_discarded();
-
-        for record in &batch.states {
-            sink.accept(RawEvent::ThreadState {
-                thread: ThreadId(record.thread),
-                timestamp: record.timestamp,
-                state: record.state,
-            });
-            report.events += 1;
-        }
-
-        batch.clear();
-        self.buffer = Some(batch);
-        Ok(report)
     }
 
     /// A last read of the shared rings. A record the target never finished
@@ -988,7 +930,7 @@ impl Backend for FridaBackend {
                     module: Arc::from(module),
                     raw_name: name.map(Arc::from),
                     name: name.map(|n| {
-                        crate::symbols::demangle(n)
+                        demangle(n)
                             .map(Arc::from)
                             .unwrap_or_else(|| Arc::from(n.trim_start_matches('_')))
                     }),
@@ -1115,7 +1057,7 @@ impl Drop for FridaBackend {
                 "frida agent thread panicked"
             );
         }
-        debug!(pid = self.pid, "detached");
+        tracing::debug!(pid = self.pid, "detached");
     }
 }
 
@@ -1137,7 +1079,7 @@ fn process_exists(pid: u32) -> bool {
         return true;
     }
     const ESRCH: i32 = 3;
-    // NOTE: EPERM means it exists but is not ours to signal.
+    // EPERM means it exists but is not ours to signal.
     std::io::Error::last_os_error().raw_os_error() != Some(ESRCH)
 }
 
@@ -1186,8 +1128,8 @@ fn run_state(raw: u64) -> RunState {
 /// surface as the failed RPC call that caused them.
 struct NoMessages;
 
-impl ScriptHandler for NoMessages {
-    fn on_message(&mut self, _message: Message, _data: Option<Vec<u8>>) {}
+impl frida::ScriptHandler for NoMessages {
+    fn on_message(&mut self, _message: frida::Message, _data: Option<Vec<u8>>) {}
 }
 
 /// The thread that owns everything frida-core.
@@ -1197,113 +1139,107 @@ fn agent_thread(
     requests: Receiver<Request>,
     ready: Sender<Result<AgentInfo>>,
 ) {
-    let device = match device_manager()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .0
-        .ok_or_else(|| "the process is exiting".to_string())
-        // SAFETY: the pointer is from `Box::into_raw` and is only ever destroyed
-        // by `close_device_manager`, at exit, after taking it out from under
-        // this lock. While it is `Some` it is valid, and everything else only
-        // reads through it.
-        .and_then(|manager| {
-            unsafe { &*manager }
-                .get_local_device()
-                .map_err(|e| e.to_string())
-        }) {
-        Ok(device) => device,
-        Err(e) => {
-            let _ = ready.send(Err(AcquisitionError::Attach {
-                pid,
-                message: format!("no local device: {e}"),
-            }));
-            return;
-        }
+    let attach_failed = |message| {
+        let _ = ready.send(Err(AcquisitionError::Attach { pid, message }));
     };
-
+    let device = match local_device() {
+        Ok(device) => device,
+        Err(e) => return attach_failed(format!("no local device: {e}")),
+    };
     // Bound to a variable rather than used inline: M0 found the crate's
     // lifetimes are strict enough that a temporary here does not outlive the
     // script created from it.
     let session = match device.attach(pid) {
         Ok(session) => session,
-        Err(e) => {
-            let _ = ready.send(Err(AcquisitionError::Attach {
-                pid,
-                message: e.to_string(),
-            }));
-            return;
-        }
+        Err(e) => return attach_failed(e.to_string()),
     };
-
-    let mut options = ScriptOption::default();
-    let mut script = match session.create_script(&agent_script(), &mut options) {
+    let mut script = match load_agent(&session) {
         Ok(script) => script,
-        Err(e) => {
-            let _ = ready.send(Err(AcquisitionError::Attach {
-                pid,
-                message: format!("creating the agent script: {e}"),
-            }));
+        Err(message) => {
+            attach_failed(message);
             let _ = session.detach();
             return;
         }
     };
-    if let Err(e) = script.handle_message(NoMessages) {
-        let _ = ready.send(Err(AcquisitionError::Attach {
-            pid,
-            message: format!("registering the agent message handler: {e}"),
-        }));
-        let _ = session.detach();
-        return;
-    }
-    if let Err(e) = script.load() {
-        let _ = ready.send(Err(AcquisitionError::Attach {
-            pid,
-            message: format!("loading the agent script: {e}"),
-        }));
-        let _ = session.detach();
-        return;
-    }
 
+    match setup(&mut script, layout) {
+        Ok(info) => {
+            let epoch = info.epoch;
+            if ready.send(Ok(info)).is_ok() {
+                serve(&mut script, &session, pid, epoch, &requests);
+            }
+        }
+        Err(e) => {
+            let _ = ready.send(Err(e));
+        }
+    }
+    teardown(&mut script, &session);
+}
+
+/// This machine, as frida-core sees it, from the process-wide device manager.
+fn local_device() -> std::result::Result<frida::Device<'static>, String> {
+    let manager = device_manager()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .0
+        .ok_or_else(|| "the process is exiting".to_string())?;
+    // SAFETY: the pointer is from `Box::into_raw` and is only ever destroyed
+    // by `close_device_manager`, at exit, after taking it out from under the
+    // lock. While it is `Some` it is valid, and everything else only reads
+    // through it.
+    unsafe { &*manager }
+        .get_local_device()
+        .map_err(|e| e.to_string())
+}
+
+/// Create the agent script in `session` and load it, or say what failed.
+fn load_agent<'a>(
+    session: &'a frida::Session<'a>,
+) -> std::result::Result<frida::Script<'a>, String> {
+    let mut options = frida::ScriptOption::default();
+    let mut script = session
+        .create_script(&agent_script(), &mut options)
+        .map_err(|e| format!("creating the agent script: {e}"))?;
+    script
+        .handle_message(NoMessages)
+        .map_err(|e| format!("registering the agent message handler: {e}"))?;
+    script
+        .load()
+        .map_err(|e| format!("loading the agent script: {e}"))?;
+    Ok(script)
+}
+
+/// Call the agent's `setup` with the shared-memory `layout`, and read what it
+/// says about itself.
+fn setup(script: &mut frida::Script<'_>, layout: Value) -> Result<AgentInfo> {
     // No message handler is registered. That is deliberate: the crate's
     // streaming path is unsound in 0.17.2 (it reinterprets the handler pointer),
     // so the agent never calls send() and the host only ever pulls.
-    let info = match script.exports.call("setup", Some(json!([layout]))) {
-        Ok(Some(value)) => match parse_agent_info(&value) {
-            Ok(info) => info,
-            Err(e) => {
-                let _ = ready.send(Err(e));
-                teardown(&mut script, &session);
-                return;
-            }
-        },
-        Ok(None) => {
-            let _ = ready.send(Err(AcquisitionError::Protocol {
-                call: "setup".into(),
-                message: "agent returned nothing".into(),
-            }));
-            teardown(&mut script, &session);
-            return;
-        }
-        Err(e) => {
-            let _ = ready.send(Err(AcquisitionError::Agent {
-                call: "setup".into(),
-                message: e.to_string(),
-            }));
-            teardown(&mut script, &session);
-            return;
-        }
-    };
-
-    let epoch = info.epoch;
-    if ready.send(Ok(info)).is_err() {
-        teardown(&mut script, &session);
-        return;
+    match script.exports.call("setup", Some(json!([layout]))) {
+        Ok(Some(value)) => parse_agent_info(&value),
+        Ok(None) => Err(AcquisitionError::Protocol {
+            call: "setup".into(),
+            message: "agent returned nothing".into(),
+        }),
+        Err(e) => Err(AcquisitionError::Agent {
+            call: "setup".into(),
+            message: e.to_string(),
+        }),
     }
+}
 
+/// Answer requests until a shutdown, or until the backend is dropped.
+fn serve(
+    script: &mut frida::Script<'_>,
+    session: &frida::Session<'_>,
+    pid: u32,
+    epoch: Nanos,
+    requests: &Receiver<Request>,
+) {
     while let Ok(Request { command, reply }) = requests.recv() {
         if matches!(command, Command::Shutdown) {
             let _ = reply.send(Ok(Reply::Done));
-            break;
+            return;
         }
         // NOTE: a call into a target that has gone may never return (see the
         // module docs), so check first. Checking after too turns a call that
@@ -1311,7 +1247,7 @@ fn agent_thread(
         let result = if session.is_detached() {
             Err(AcquisitionError::TargetExited { pid })
         } else {
-            handle(&mut script, epoch, command).map_err(|e| {
+            handle(script, epoch, command).map_err(|e| {
                 if session.is_detached() {
                     AcquisitionError::TargetExited { pid }
                 } else {
@@ -1322,8 +1258,6 @@ fn agent_thread(
         // A dropped receiver means the caller gave up; that is not fatal.
         let _ = reply.send(result);
     }
-
-    teardown(&mut script, &session);
 }
 
 fn teardown(script: &mut frida::Script<'_>, session: &frida::Session<'_>) {
@@ -1518,11 +1452,6 @@ fn instrumentation_event(
 }
 
 fn parse_drain(value: &Value, epoch: Nanos, batch: &mut DrainBatch) -> Result<()> {
-    let protocol = |message: &str| AcquisitionError::Protocol {
-        call: "drain".into(),
-        message: message.to_string(),
-    };
-
     if let Some(names) = value.get("names").and_then(Value::as_array) {
         batch.names = names
             .iter()
@@ -1530,66 +1459,79 @@ fn parse_drain(value: &Value, epoch: Nanos, batch: &mut DrainBatch) -> Result<()
             .collect();
     }
     thread_names(value, &mut batch.thread_names);
-    batch.events_dropped = value
-        .get("eventsDropped")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    batch.states_dropped = value
-        .get("statesDropped")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    batch.pending = value
-        .get("eventsPending")
-        .and_then(Value::as_u64)
-        .unwrap_or(0)
-        + value
-            .get("statesPending")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
+    batch.events_dropped = count(value, "eventsDropped");
+    batch.states_dropped = count(value, "statesDropped");
+    batch.pending = count(value, "eventsPending") + count(value, "statesPending");
+    parse_events(value, epoch, &mut batch.events)?;
+    parse_states(value, epoch, &mut batch.states)?;
+    parse_stacks(value, &mut batch.stacks)
+}
 
+/// A count in a drain reply, 0 if the agent left it out.
+fn count(value: &Value, key: &str) -> u64 {
+    value.get(key).and_then(Value::as_u64).unwrap_or(0)
+}
+
+/// A drain reply that is not what the agent should have sent.
+fn drain_protocol(message: &str) -> AcquisitionError {
+    AcquisitionError::Protocol {
+        call: "drain".into(),
+        message: message.to_string(),
+    }
+}
+
+/// The instrumentation events, as quads of kind, probe index, thread and time
+/// since `epoch`.
+fn parse_events(value: &Value, epoch: Nanos, into: &mut Vec<(u32, u32, u32, Nanos)>) -> Result<()> {
     let quads = value
         .get("quads")
         .and_then(Value::as_array)
-        .ok_or_else(|| protocol("no instrumentation events array"))?;
+        .ok_or_else(|| drain_protocol("no instrumentation events array"))?;
     if quads.len() % 4 != 0 {
-        return Err(protocol(
+        return Err(drain_protocol(
             "instrumentation events are not a multiple of four",
         ));
     }
-    batch.events.reserve(quads.len() / 4);
+    into.reserve(quads.len() / 4);
     for quad in quads.chunks_exact(4) {
-        let kind = quad[0].as_u64().ok_or_else(|| protocol("bad event kind"))? as u32;
-        let index = quad[1]
-            .as_u64()
-            .ok_or_else(|| protocol("bad probe index"))? as u32;
-        let thread = quad[2].as_u64().ok_or_else(|| protocol("bad thread id"))? as u32;
-        let delta = quad[3].as_u64().ok_or_else(|| protocol("bad timestamp"))?;
-        batch.events.push((kind, index, thread, epoch + delta));
+        let field = |i: usize, what: &str| quad[i].as_u64().ok_or_else(|| drain_protocol(what));
+        let kind = field(0, "bad event kind")? as u32;
+        let index = field(1, "bad probe index")? as u32;
+        let thread = field(2, "bad thread id")? as u32;
+        let delta = field(3, "bad timestamp")?;
+        into.push((kind, index, thread, epoch + delta));
     }
+    Ok(())
+}
 
+/// The thread states, as triples of time since `epoch`, thread and run state.
+fn parse_states(value: &Value, epoch: Nanos, into: &mut Vec<StateRecord>) -> Result<()> {
     let flat = value
         .get("states")
         .and_then(Value::as_array)
-        .ok_or_else(|| protocol("no thread states array"))?;
+        .ok_or_else(|| drain_protocol("no thread states array"))?;
     if flat.len() % 3 != 0 {
-        return Err(protocol("thread states are not a multiple of three"));
+        return Err(drain_protocol("thread states are not a multiple of three"));
     }
-    batch.states.reserve(flat.len() / 3);
+    into.reserve(flat.len() / 3);
     for triple in flat.chunks_exact(3) {
         let delta = triple[0]
             .as_u64()
-            .ok_or_else(|| protocol("bad thread state time"))?;
+            .ok_or_else(|| drain_protocol("bad thread state time"))?;
         let thread = triple[1]
             .as_u64()
-            .ok_or_else(|| protocol("bad thread state thread"))? as u32;
-        let state = run_state(triple[2].as_u64().unwrap_or(0));
-        batch.states.push(StateRecord {
+            .ok_or_else(|| drain_protocol("bad thread state thread"))? as u32;
+        into.push(StateRecord {
             timestamp: epoch + delta,
             thread,
-            state,
+            state: run_state(triple[2].as_u64().unwrap_or(0)),
         });
     }
+    Ok(())
+}
 
+/// The stacks ring's records, as quads.
+fn parse_stacks(value: &Value, into: &mut Vec<Record>) -> Result<()> {
     // NOTE: quads of the stacks ring's records as they lie, with no epoch
     // added: a stack record's `ts` is an id or an address, not a time. An
     // agent from before stacks sends none.
@@ -1598,12 +1540,16 @@ fn parse_drain(value: &Value, epoch: Nanos, batch: &mut DrainBatch) -> Result<()
         .and_then(Value::as_array)
         .map_or(&[][..], Vec::as_slice);
     if stacks.len() % 4 != 0 {
-        return Err(protocol("stack records are not a multiple of four"));
+        return Err(drain_protocol("stack records are not a multiple of four"));
     }
-    batch.stacks.reserve(stacks.len() / 4);
+    into.reserve(stacks.len() / 4);
     for quad in stacks.chunks_exact(4) {
-        let field = |i: usize| quad[i].as_u64().ok_or_else(|| protocol("bad stack record"));
-        batch.stacks.push(Record {
+        let field = |i: usize| {
+            quad[i]
+                .as_u64()
+                .ok_or_else(|| drain_protocol("bad stack record"))
+        };
+        into.push(Record {
             tag: field(0)? as u32,
             value: field(1)? as u32,
             thread: field(2)? as u32,
@@ -1611,6 +1557,106 @@ fn parse_drain(value: &Value, epoch: Nanos, batch: &mut DrainBatch) -> Result<()
         });
     }
     Ok(())
+}
+
+/// The region for the agent's rings, set up empty, or `None` (and why, in the
+/// log) if it cannot be had and events must come over RPC.
+fn create_region(pid: u32, size: usize, layouts: [RingLayout; 3]) -> Option<SharedRegion> {
+    shared_rings(size, layouts)
+        .inspect_err(|e| {
+            warn!(
+                pid,
+                "could not create the shared rings, so events come over RPC: {e}"
+            );
+        })
+        .ok()
+}
+
+/// What the agent's `setup` is told: where the rings are, if there is a region,
+/// and how to walk stacks.
+fn agent_layout(
+    region: Option<&SharedRegion>,
+    size: usize,
+    [iring, pring, sring]: [RingLayout; 3],
+    stack_walk: StackWalk,
+) -> Value {
+    json!({
+        "name": region.map(SharedRegion::name),
+        "size": size,
+        "rings": [
+            { "offset": iring.offset, "capacity": iring.capacity },
+            { "offset": pring.offset, "capacity": pring.capacity },
+            { "offset": sring.offset, "capacity": sring.capacity },
+        ],
+        "maxFrames": stacks::MAX_FRAMES,
+        "walk": match stack_walk {
+            StackWalk::Assembled => "assembled",
+            StackWalk::Compiled => "compiled",
+        },
+    })
+}
+
+/// Start the agent thread, and wait for it to attach and set up the agent.
+/// Returns where to send it requests, the thread, and what the agent said about
+/// itself.
+fn spawn_agent(pid: u32, layout: Value) -> Result<(Sender<Request>, JoinHandle<()>, AgentInfo)> {
+    let (request_tx, request_rx) = channel::<Request>();
+    let (ready_tx, ready_rx) = channel::<Result<AgentInfo>>();
+    let worker = std::thread::Builder::new()
+        .name(format!("flambe-frida-{pid}"))
+        .spawn(move || agent_thread(pid, layout, request_rx, ready_tx))
+        .map_err(AcquisitionError::Io)?;
+    let agent = ready_rx.recv().map_err(|_| AcquisitionError::Attach {
+        pid,
+        message: "agent thread died before reporting".into(),
+    })??;
+    Ok((request_tx, worker, agent))
+}
+
+/// The host's view of the agent's rings in `region`, or `None` (and why, in the
+/// log) if events must come over RPC after all.
+fn host_rings(
+    pid: u32,
+    region: SharedRegion,
+    layouts: [RingLayout; 3],
+    agent: &AgentInfo,
+) -> Option<SharedRings> {
+    if !agent.shared {
+        warn!(
+            pid,
+            reason = agent.fallback.as_deref().unwrap_or("none given"),
+            "the agent could not map the shared rings, so events come over RPC"
+        );
+        return None;
+    }
+    // The agent's rings are where they were; only the host's view of them can
+    // fail here, and `drain` reads them anyway.
+    read_rings(region, layouts)
+        .inspect_err(|e| {
+            warn!(
+                pid,
+                "could not read the shared rings, so events come over RPC: {e}"
+            );
+        })
+        .ok()
+}
+
+/// What the Frida backend can do, with the agent's engine version.
+fn backend_info(agent: &AgentInfo) -> BackendInfo {
+    BackendInfo {
+        name: "frida".into(),
+        engine_version: Some(Arc::from(agent.frida_version.as_str())),
+        capabilities: Capabilities {
+            thread_states: true,
+            instrumentation: true,
+            live_instrumented_set: true,
+            remote_symbolication: true,
+        },
+        probe_cost: ProbeCost::FRIDA_CMODULE,
+        scheduling_fidelity: SchedulingFidelity::Polled,
+        raw_thread_id_space: ThreadIdSpace::MachPort,
+        requires_root: false,
+    }
 }
 
 /// A region holding rings laid out as `layout`, headers written.

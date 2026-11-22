@@ -3,7 +3,7 @@
 //! Every field is plain data, an `Arc`, or a persistent structure, so cloning a
 //! [`Model`] is reference-count bumps and comparing one is cheap. The capture in
 //! particular compares by `(id, generation)`, never by its events — see
-//! [`Capture`]'s `PartialEq`. `tests/value.rs` asserts both properties.
+//! [`Capture`](flambe_aquisition::Capture)'s `PartialEq`. `tests/value.rs` asserts both properties.
 //!
 //! The model is also what remote control reports: it derives `Serialize`, so a
 //! new field reaches remote clients with no further work. A capture serialises
@@ -11,15 +11,9 @@
 
 use std::sync::Arc;
 
-use flambe_aquisition::{BackendInfo, CallRef, Capture, CaptureId, FunctionList, ProbeId};
-use rpds::HashTrieMapSync;
-use schemars::JsonSchema;
-use serde::Deserialize;
 use serde::Serialize;
 
-use crate::browser::Browser;
-use crate::callstack::CallStack;
-use crate::viewport::Viewport;
+use crate::{browser::Browser, callstack::CallStack, viewport::Viewport};
 
 /// Where the attachment and the recording are.
 ///
@@ -37,7 +31,7 @@ pub enum Phase {
     Idle,
     Starting,
     Recording {
-        capture: CaptureId,
+        capture: flambe_aquisition::CaptureId,
     },
     Freezing,
     Detaching,
@@ -53,7 +47,7 @@ impl Phase {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Target {
     pub pid: u32,
-    pub backend: BackendInfo,
+    pub backend: flambe_aquisition::BackendInfo,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -93,13 +87,13 @@ pub enum Functions {
     NotLoaded,
     /// Being read from the executable on disk.
     Loading,
-    /// Serialises as a summary: see [`FunctionList`].
-    Loaded(FunctionList),
+    /// Serialises as a summary: see [`FunctionList`](flambe_aquisition::FunctionList).
+    Loaded(flambe_aquisition::FunctionList),
     Failed(Arc<str>),
 }
 
 impl Functions {
-    pub fn loaded(&self) -> Option<&FunctionList> {
+    pub fn loaded(&self) -> Option<&flambe_aquisition::FunctionList> {
         match self {
             Functions::Loaded(list) => Some(list),
             _ => None,
@@ -108,7 +102,9 @@ impl Functions {
 }
 
 /// The panes that take keys: one has the focus at a time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 pub enum Pane {
     /// The thread lanes and the flame chart.
     Timeline,
@@ -134,12 +130,15 @@ pub enum Probe {
     /// Asked for; the target has not answered yet.
     Adding,
     /// On the live target.
-    On(#[serde(serialize_with = "probe_index")] ProbeId),
+    On(#[serde(serialize_with = "probe_index")] flambe_aquisition::ProbeId),
     /// Asked to come off; the target has not answered yet.
-    Removing(#[serde(serialize_with = "probe_index")] ProbeId),
+    Removing(#[serde(serialize_with = "probe_index")] flambe_aquisition::ProbeId),
 }
 
-fn probe_index<S: serde::Serializer>(probe: &ProbeId, serializer: S) -> Result<S::Ok, S::Error> {
+fn probe_index<S: serde::Serializer>(
+    probe: &flambe_aquisition::ProbeId,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
     serializer.serialize_u32(probe.0)
 }
 
@@ -148,10 +147,10 @@ pub struct Model {
     pub phase: Phase,
     pub target: Option<Target>,
     /// The latest snapshot while recording, or the last frozen capture.
-    pub capture: Option<Arc<Capture>>,
+    pub capture: Option<Arc<flambe_aquisition::Capture>>,
     /// The call selected in the flame chart, in the capture on screen. Only
     /// ever one, and only in a frozen capture.
-    pub selected: Option<CallRef>,
+    pub selected: Option<flambe_aquisition::CallRef>,
     /// How the selected call was reached, for the call-stack tab. Built
     /// when a call is selected, and `None` when none is.
     pub call_stack: Option<CallStack>,
@@ -167,7 +166,7 @@ pub struct Model {
     pub functions: Functions,
     pub browser: Browser,
     /// The instrumented set, keyed by function address.
-    pub instrumented: HashTrieMapSync<u64, Probe>,
+    pub instrumented: rpds::HashTrieMapSync<u64, Probe>,
     /// The user asked to quit. The binary exits once this is set and the phase
     /// is back to [`Phase::Detached`], so the target is let go of first.
     pub quitting: bool,

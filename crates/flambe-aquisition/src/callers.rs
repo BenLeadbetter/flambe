@@ -15,8 +15,6 @@
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use rpds::RedBlackTreeMapSync;
-
 use crate::intern::{FuncId, StackId};
 
 /// A stack as the backend named it, before it is interned into a capture.
@@ -68,7 +66,7 @@ pub struct Caller {
 /// Persistent, so cloning a capture copies a pointer.
 #[derive(Debug, Clone, Default)]
 pub struct Callers {
-    by_function: RedBlackTreeMapSync<FuncId, Arc<[Caller]>>,
+    by_function: rpds::RedBlackTreeMapSync<FuncId, Arc<[Caller]>>,
 }
 
 impl Callers {
@@ -91,7 +89,7 @@ impl Callers {
             by_function: grouped
                 .into_iter()
                 .map(|(func, mut callers)| {
-                    // NOTE: ties broken by stack, so the order is the same on
+                    // Ties broken by stack, so the order is the same on
                     // every run, and calls with no stack last.
                     callers
                         .sort_by_key(|c| (std::cmp::Reverse(c.calls), c.stack.is_none(), c.stack));

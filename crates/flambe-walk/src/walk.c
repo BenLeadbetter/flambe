@@ -40,7 +40,7 @@
  * below 2^64 must not pass as f + 16 <= top. top is a stack's top, never
  * below 16.
  *
- * NOTE: this is the reference for walk_assembled() (arm64.s), which must do
+ * This is the reference for walk_assembled() (arm64.s), which must do
  * exactly this, and the walk wherever that one is not in use. It takes
  * registers, not a GumCpuContext, so that the assembled one need know nothing
  * of Gum's types, and max_frames, so that it need not be built for one.

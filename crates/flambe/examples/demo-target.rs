@@ -30,7 +30,7 @@ const WORK: u64 = 20_000;
 
 static WORK_ITERATIONS: AtomicU64 = AtomicU64::new(WORK);
 
-// NOTE: `no_mangle` and `extern "C"` keep the symbol names plain, so they can
+// `no_mangle` and `extern "C"` keep the symbol names plain, so they can
 // be instrumented by name, as in the C target. `inline(never)` keeps each one a
 // real function with its own frame, at any optimisation level.
 #[unsafe(no_mangle)]
@@ -105,7 +105,7 @@ fn main() {
             .expect("sleeper thread");
     }
 
-    // NOTE: the main thread works too, and without `--sleeper` there is no
+    // The main thread works too, and without `--sleeper` there is no
     // third thread, so the capture has exactly two threads to check the poll
     // rate against.
     work();

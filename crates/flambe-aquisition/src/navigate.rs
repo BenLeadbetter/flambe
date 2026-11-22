@@ -6,14 +6,14 @@
 //! depth and a position in that row. Positions are stable in a frozen
 //! capture, which is the only one a call can be selected in.
 
-use serde::Serialize;
-
-use crate::callindex::{CallIndex, CallRow, Slot};
-use crate::clock::Nanos;
-use crate::thread::ThreadId;
+use crate::{
+    callindex::{CallIndex, CallRow, Slot},
+    clock::Nanos,
+    thread::ThreadId,
+};
 
 /// One call in a capture's [`CallIndex`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
 pub struct CallRef {
     pub thread: ThreadId,
     /// Depth of nesting, outermost `0`, as the flame chart's rows count it.
@@ -210,7 +210,7 @@ impl CallIndex {
             index,
         };
         let band = threads.iter().position(|&t| t == from.thread);
-        // NOTE: calls on a row can start at the same instant (a call that
+        // Calls on a row can start at the same instant (a call that
         // returns at once, then the next), so one per call is not left to the
         // search over columns of a nanosecond.
         let exact = grid.width <= 1;
@@ -367,7 +367,7 @@ impl CallIndex {
 
 /// The call on `row` running at `time`, or else the one closest to it.
 fn nearest(row: &CallRow, time: Nanos) -> Option<usize> {
-    // NOTE: calls on a row do not overlap, so they are ordered by end too:
+    // Calls on a row do not overlap, so they are ordered by end too:
     // the first that ends at or after `time` is running then, or after it.
     let after = row.search(0, |s| s.end < time);
     let later = row

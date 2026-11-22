@@ -1,44 +1,52 @@
 //! The notice line: the last thing worth telling the user that is not part of
 //! the capture.
 
-use crossterm::event::KeyEvent;
-use flambe_app::{Model, Notice, Severity};
-use ratatui::Frame;
-use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
-use ratatui::text::Span;
-use ratatui::widgets::Paragraph;
-
 use crate::component::{Component, NoAction};
 
 pub struct NoticeLine;
 
 impl Component for NoticeLine {
-    type Props = Option<Notice>;
+    type Props = Option<flambe_app::Notice>;
     type Action = NoAction;
     type View = ();
     type Key = ();
 
-    fn props(model: &Model) -> Option<Notice> {
+    fn props(model: &flambe_app::Model) -> Option<flambe_app::Notice> {
         model.notice.clone()
     }
 
     fn key(_: &Self::Props) {}
 
-    fn on_key(_: &Option<Notice>, _: &(), _: KeyEvent) -> Option<NoAction> {
+    fn on_key(
+        _: &Option<flambe_app::Notice>,
+        _: &(),
+        _: crossterm::event::KeyEvent,
+    ) -> Option<NoAction> {
         None
     }
 
-    fn render(props: &Option<Notice>, _: &mut (), frame: &mut Frame, area: Rect) {
+    fn render(
+        props: &Option<flambe_app::Notice>,
+        _: &mut (),
+        frame: &mut ratatui::Frame,
+        area: ratatui::layout::Rect,
+    ) {
         let Some(notice) = props else {
             return;
         };
         let style = match notice.severity {
-            Severity::Warning => Style::default().fg(Color::Yellow),
-            Severity::Error => Style::default().fg(Color::Red),
+            flambe_app::Severity::Warning => {
+                ratatui::style::Style::default().fg(ratatui::style::Color::Yellow)
+            }
+            flambe_app::Severity::Error => {
+                ratatui::style::Style::default().fg(ratatui::style::Color::Red)
+            }
         };
         frame.render_widget(
-            Paragraph::new(Span::styled(notice.message.to_string(), style)),
+            ratatui::widgets::Paragraph::new(ratatui::text::Span::styled(
+                notice.message.to_string(),
+                style,
+            )),
             area,
         );
     }

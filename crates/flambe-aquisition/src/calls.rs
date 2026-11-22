@@ -22,14 +22,16 @@
 //! whatever else happened to be open.
 
 use flambe_flat::FlatMap;
-use rpds::{RedBlackTreeMapSync, VectorSync};
+use rpds::VectorSync;
 
-use crate::capture::{Capture, CaptureId};
-use crate::clock::{DurationNanos, Nanos};
-use crate::event::{Event, EventKind};
-use crate::intern::FuncId;
-use crate::thread::ThreadId;
-use crate::window::Window;
+use crate::{
+    capture::{Capture, CaptureId},
+    clock::{DurationNanos, Nanos},
+    event::{Event, EventKind},
+    intern::FuncId,
+    thread::ThreadId,
+    window::Window,
+};
 
 /// One complete call: an entry matched with its return.
 ///
@@ -92,7 +94,7 @@ pub struct CallMatch {
 impl CallMatch {
     /// Half-seen calls per function, which is the form
     /// [`FunctionStats`](crate::capture::FunctionStats) reports.
-    pub fn unclosed_by_function(&self) -> RedBlackTreeMapSync<FuncId, u64> {
+    pub fn unclosed_by_function(&self) -> rpds::RedBlackTreeMapSync<FuncId, u64> {
         let mut counts: FlatMap<FuncId, u64> = FlatMap::default();
         for u in self.unclosed.iter() {
             *counts.entry(u.func).or_default() += 1;
@@ -110,74 +112,82 @@ impl CallMatch {
 /// Cost is one sort of the window's instrumentation events plus a linear pass;
 /// sampled events are skipped without being copied.
 pub fn calls(capture: &Capture, window: &Window) -> CallMatch {
-    let ordered = instrumentation(capture, window);
-
-    let mut open: FlatMap<ThreadId, Vec<(FuncId, Nanos)>> = FlatMap::default();
-    let mut calls: Vec<Call> = Vec::new();
-    let mut unclosed: Vec<Unclosed> = Vec::new();
-
-    for event in ordered {
+    let mut pairing = Pairing::default();
+    for event in instrumentation(capture, window) {
         match event.kind {
-            EventKind::FunctionEnter(func) => {
-                open.entry(event.thread)
-                    .or_default()
-                    .push((func, event.timestamp));
-            }
-            EventKind::FunctionExit(func) => {
-                let stack = open.entry(event.thread).or_default();
-                // The innermost open call of this function is the one that is
-                // returning, so recursion pairs correctly.
-                match stack.iter().rposition(|(open_func, _)| *open_func == func) {
-                    Some(position) => {
-                        let (_, entered) = stack.remove(position);
-                        // Anything that was above it can never be matched now.
-                        for (abandoned, at) in stack.split_off(position) {
-                            unclosed.push(Unclosed {
-                                func: abandoned,
-                                thread: event.thread,
-                                at,
-                                reason: UnclosedReason::Abandoned,
-                            });
-                        }
-                        calls.push(Call {
-                            func,
-                            thread: event.thread,
-                            start: entered,
-                            end: event.timestamp,
-                            depth: position.min(u16::MAX as usize) as u16,
-                        });
-                    }
-                    None => unclosed.push(Unclosed {
-                        func,
-                        thread: event.thread,
-                        at: event.timestamp,
-                        reason: UnclosedReason::NoEntry,
-                    }),
-                }
-            }
+            EventKind::FunctionEnter(func) => pairing.enter(event.thread, func, event.timestamp),
+            EventKind::FunctionExit(func) => pairing.exit(event.thread, func, event.timestamp),
             _ => {}
         }
     }
+    pairing.finish()
+}
 
-    for (thread, stack) in open {
-        for (func, at) in stack {
-            unclosed.push(Unclosed {
+/// Entries and returns being paired into calls, a thread's open calls at a
+/// time.
+#[derive(Default)]
+struct Pairing {
+    open: FlatMap<ThreadId, Vec<(FuncId, Nanos)>>,
+    calls: Vec<Call>,
+    unclosed: Vec<Unclosed>,
+}
+
+impl Pairing {
+    fn enter(&mut self, thread: ThreadId, func: FuncId, at: Nanos) {
+        self.open.entry(thread).or_default().push((func, at));
+    }
+
+    /// Close the innermost open call of `func`, which is the one returning, so
+    /// recursion pairs correctly. Anything above it can never be matched now.
+    fn exit(&mut self, thread: ThreadId, func: FuncId, at: Nanos) {
+        let stack = self.open.entry(thread).or_default();
+        let Some(position) = stack.iter().rposition(|(open, _)| *open == func) else {
+            self.unclosed.push(Unclosed {
                 func,
                 thread,
                 at,
-                reason: UnclosedReason::NeverReturned,
+                reason: UnclosedReason::NoEntry,
+            });
+            return;
+        };
+        let (_, entered) = stack.remove(position);
+        for (abandoned, at) in stack.split_off(position) {
+            self.unclosed.push(Unclosed {
+                func: abandoned,
+                thread,
+                at,
+                reason: UnclosedReason::Abandoned,
             });
         }
+        self.calls.push(Call {
+            func,
+            thread,
+            start: entered,
+            end: at,
+            depth: position.min(u16::MAX as usize) as u16,
+        });
     }
 
-    // Calls are produced in return order; publish them in call order, which is
-    // what a timeline wants and what makes the output deterministic.
-    calls.sort_by_key(|c| (c.start, c.thread, c.depth));
-    unclosed.sort_by_key(|u| (u.at, u.thread));
-
-    CallMatch {
-        calls: calls.into_iter().collect(),
-        unclosed: unclosed.into_iter().collect(),
+    /// The calls, in call order, and everything left open as never returning.
+    fn finish(mut self) -> CallMatch {
+        for (thread, stack) in self.open {
+            for (func, at) in stack {
+                self.unclosed.push(Unclosed {
+                    func,
+                    thread,
+                    at,
+                    reason: UnclosedReason::NeverReturned,
+                });
+            }
+        }
+        // Calls are produced in return order; publish them in call order, which
+        // is what a timeline wants and what makes the output deterministic.
+        self.calls.sort_by_key(|c| (c.start, c.thread, c.depth));
+        self.unclosed.sort_by_key(|u| (u.at, u.thread));
+        CallMatch {
+            calls: self.calls.into_iter().collect(),
+            unclosed: self.unclosed.into_iter().collect(),
+        }
     }
 }
 
@@ -355,39 +365,56 @@ pub fn intervals(capture: &Capture, window: &Window) -> Intervals {
         };
     };
     let ordered = instrumentation(capture, window);
+    let open = open_at_start(&ordered, from);
+    let mut found = paired_intervals(ordered, open, to);
+    found.sort_by_key(|i| (i.start, i.thread, i.depth));
+    let threads = window
+        .threads(capture)
+        .filter(|t| found.iter().any(|i| i.thread == *t))
+        .collect();
+    Intervals {
+        intervals: found.into_iter().collect(),
+        threads,
+        provenance,
+    }
+}
 
-    // NOTE: the first pass. A return that matches nothing on its thread's
-    // stack was entered before the window began. Those returns come innermost
-    // first, so reversed they are the bottom of the stack at the window's start.
+/// A call open on a thread's stack while intervals are paired.
+struct Frame {
+    func: FuncId,
+    start: Nanos,
+    /// Entered before the window began, so the interval starts at its edge.
+    left: bool,
+}
+
+/// The first pass: each thread's stack as the window opens, bottom first, every
+/// frame starting at `from`.
+///
+/// A return that matches nothing on its thread's stack was entered before the
+/// window began. Those returns come innermost first, so reversed they are the
+/// bottom of the stack at the window's start.
+fn open_at_start(ordered: &[Event], from: Nanos) -> FlatMap<ThreadId, Vec<Frame>> {
     let mut seeds: FlatMap<ThreadId, Vec<FuncId>> = FlatMap::default();
-    {
-        let mut open: FlatMap<ThreadId, Vec<FuncId>> = FlatMap::default();
-        for event in &ordered {
-            match event.kind {
-                EventKind::FunctionEnter(func) => open.entry(event.thread).or_default().push(func),
-                EventKind::FunctionExit(func) => {
-                    let stack = open.entry(event.thread).or_default();
-                    match stack.iter().rposition(|f| *f == func) {
-                        Some(position) => stack.truncate(position),
-                        // NOTE: the seed sits below everything open, so its
-                        // return abandons all of it, as the second pass does.
-                        None => {
-                            stack.clear();
-                            seeds.entry(event.thread).or_default().push(func);
-                        }
+    let mut open: FlatMap<ThreadId, Vec<FuncId>> = FlatMap::default();
+    for event in ordered {
+        match event.kind {
+            EventKind::FunctionEnter(func) => open.entry(event.thread).or_default().push(func),
+            EventKind::FunctionExit(func) => {
+                let stack = open.entry(event.thread).or_default();
+                match stack.iter().rposition(|f| *f == func) {
+                    Some(position) => stack.truncate(position),
+                    // The seed sits below everything open, so its return
+                    // abandons all of it, as the second pass does.
+                    None => {
+                        stack.clear();
+                        seeds.entry(event.thread).or_default().push(func);
                     }
                 }
-                _ => {}
             }
+            _ => {}
         }
     }
-
-    struct Frame {
-        func: FuncId,
-        start: Nanos,
-        left: bool,
-    }
-    let mut open: FlatMap<ThreadId, Vec<Frame>> = seeds
+    seeds
         .into_iter()
         .map(|(thread, funcs)| {
             let stack = funcs
@@ -401,10 +428,18 @@ pub fn intervals(capture: &Capture, window: &Window) -> Intervals {
                 .collect();
             (thread, stack)
         })
-        .collect();
+        .collect()
+}
+
+/// The second pass: pair `ordered` into intervals on top of the stacks `open`
+/// at the window's start, and close what is still open at `to`.
+fn paired_intervals(
+    ordered: Vec<Event>,
+    mut open: FlatMap<ThreadId, Vec<Frame>>,
+    to: Nanos,
+) -> Vec<Interval> {
     let mut found: Vec<Interval> = Vec::new();
     let depth = |position: usize| position.min(u16::MAX as usize) as u16;
-
     for event in ordered {
         match event.kind {
             EventKind::FunctionEnter(func) => open.entry(event.thread).or_default().push(Frame {
@@ -414,8 +449,8 @@ pub fn intervals(capture: &Capture, window: &Window) -> Intervals {
             }),
             EventKind::FunctionExit(func) => {
                 let stack = open.entry(event.thread).or_default();
-                // NOTE: every return matches now, since the first pass seeded
-                // the ones that had no entry. A miss would mean the two passes
+                // Every return matches now, since the first pass seeded the
+                // ones that had no entry. A miss would mean the two passes
                 // disagree, so it is skipped rather than invented.
                 let Some(position) = stack.iter().rposition(|f| f.func == func) else {
                     continue;
@@ -452,26 +487,18 @@ pub fn intervals(capture: &Capture, window: &Window) -> Intervals {
             });
         }
     }
-
-    found.sort_by_key(|i| (i.start, i.thread, i.depth));
-    let threads = window
-        .threads(capture)
-        .filter(|t| found.iter().any(|i| i.thread == *t))
-        .collect();
-    Intervals {
-        intervals: found.into_iter().collect(),
-        threads,
-        provenance,
-    }
+    found
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capture::{CaptureMeta, Recorder};
-    use crate::cost::ProbeCost;
-    use crate::event::Event;
-    use crate::intern::Function;
+    use crate::{
+        capture::{CaptureMeta, Recorder},
+        cost::ProbeCost,
+        event::Event,
+        intern::Function,
+    };
     use std::sync::Arc;
 
     fn recorder() -> Recorder {

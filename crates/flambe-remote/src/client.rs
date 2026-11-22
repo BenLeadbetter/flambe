@@ -3,11 +3,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use flambe_app::Intent;
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::net::UnixStream;
-use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 
 use crate::{Request, Screen};
 
@@ -17,21 +13,23 @@ const POLL: Duration = Duration::from_millis(10);
 
 /// One connection to a running Flambé. Requests are answered in order.
 pub struct Client {
-    lines: Lines<BufReader<OwnedReadHalf>>,
-    write: OwnedWriteHalf,
+    lines: tokio::io::Lines<tokio::io::BufReader<tokio::net::unix::OwnedReadHalf>>,
+    write: tokio::net::unix::OwnedWriteHalf,
 }
 
 impl Client {
     /// Connect, retrying until the socket appears or `timeout` passes. A Flambé
     /// that was just started needs a moment to bind.
     pub async fn connect(path: &Path, timeout: Duration) -> std::io::Result<Client> {
+        use tokio::io::AsyncBufReadExt;
+
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            match UnixStream::connect(path).await {
+            match tokio::net::UnixStream::connect(path).await {
                 Ok(stream) => {
                     let (read, write) = stream.into_split();
                     return Ok(Client {
-                        lines: BufReader::new(read).lines(),
+                        lines: tokio::io::BufReader::new(read).lines(),
                         write,
                     });
                 }
@@ -44,6 +42,8 @@ impl Client {
     /// Send one raw request line and read its reply, unparsed. For the MCP
     /// adapter and for testing malformed input.
     pub async fn raw(&mut self, line: &str) -> std::io::Result<Value> {
+        use tokio::io::AsyncWriteExt;
+
         self.write.write_all(line.as_bytes()).await?;
         self.write.write_all(b"\n").await?;
         let reply = self.lines.next_line().await?.ok_or_else(|| {
@@ -63,7 +63,7 @@ impl Client {
         Ok(reply.get_mut("ok").map(Value::take).unwrap_or(Value::Null))
     }
 
-    pub async fn intent(&mut self, intent: Intent) -> std::io::Result<()> {
+    pub async fn intent(&mut self, intent: flambe_app::Intent) -> std::io::Result<()> {
         self.request(&Request::Intent { intent }).await.map(drop)
     }
 

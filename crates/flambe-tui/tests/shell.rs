@@ -5,30 +5,26 @@
 
 mod support;
 
-use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
-use flambe_app::{Action, FrameRef, Model, Notice, Pane};
-use flambe_aquisition::testing::{BASE, Scripted};
-use flambe_aquisition::{CallRef, RunState, ThreadId};
+use crossterm::event::{KeyCode, KeyModifiers};
+use flambe_app::{Action, Pane};
+use flambe_aquisition::testing::Scripted;
 use flambe_tui::Shell;
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
-use uniflow::Write;
 
 use support::harness::Sent;
 use support::{buffer, press, recorded, text, with_kind};
 
-fn recording() -> Model {
+fn recording() -> flambe_app::Model {
     let script = (0..3)
         .map(|i| Scripted::ThreadState {
             thread: 259,
             timestamp: 1_000_000_000 + i * 500_000_000,
-            state: RunState::Running,
+            state: flambe_aquisition::RunState::Running,
         })
         .collect();
     recorded(script, 5, false)
 }
 
-fn screen(model: &Model) -> String {
+fn screen(model: &flambe_app::Model) -> String {
     text(&buffer(100, 10, |f, _| {
         flambe_tui::shell::draw(f, model);
     }))
@@ -36,9 +32,11 @@ fn screen(model: &Model) -> String {
 
 #[test]
 fn the_shell_stacks_lanes_over_a_footer_of_notice_status_and_keys() {
-    let model = Model {
-        notice: Some(Notice::error("could not attach to pid 1: no such process")),
-        ..Model::default()
+    let model = flambe_app::Model {
+        notice: Some(flambe_app::Notice::error(
+            "could not attach to pid 1: no such process",
+        )),
+        ..flambe_app::Model::default()
     };
     let text = screen(&model);
     let lines: Vec<&str> = text.lines().collect();
@@ -92,19 +90,21 @@ fn remote_controls_screen_is_the_shells_drawing() {
 /// A plain `State` stands in for the app store going down, and a context that
 /// only records what it is sent stands in for it going up. No component can
 /// tell either from the real thing.
-fn mounted() -> (uniflow::State<Model>, Sent, Shell) {
+fn mounted() -> (uniflow::State<flambe_app::Model>, Sent, Shell) {
     let sent = Sent::new();
-    let state = uniflow::State::new(Model::default());
+    let state = uniflow::State::new(flambe_app::Model::default());
     let shell = Shell::new(state.reader(), sent.context());
     (state, sent, shell)
 }
 
 #[test]
 fn the_shell_reads_down_and_dispatches_up() {
+    use uniflow::Write;
+
     let (state, sent, shell) = mounted();
 
     state.set(recording());
-    let mut terminal = Terminal::new(TestBackend::new(100, 10)).unwrap();
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 10)).unwrap();
     terminal.draw(|f| shell.draw(f)).unwrap();
     let drawn = format!("{:?}", terminal.backend().buffer());
     assert!(drawn.contains("Recording: ON"), "{drawn}");
@@ -129,7 +129,10 @@ fn the_shell_reads_down_and_dispatches_up() {
 fn a_released_key_reaches_no_component() {
     let (_state, sent, shell) = mounted();
     for code in [KeyCode::Char(' '), KeyCode::Right, KeyCode::Char('q')] {
-        let release = with_kind(press(code, KeyModifiers::NONE), KeyEventKind::Release);
+        let release = with_kind(
+            press(code, KeyModifiers::NONE),
+            crossterm::event::KeyEventKind::Release,
+        );
         assert!(!shell.handle_key(release));
     }
     assert!(sent.take().is_empty());
@@ -137,6 +140,8 @@ fn a_released_key_reaches_no_component() {
 
 #[test]
 fn keys_go_to_the_pane_with_the_focus() {
+    use uniflow::Write;
+
     let (state, sent, shell) = mounted();
     let frozen = support::apply(
         support::recorded_with(
@@ -156,8 +161,8 @@ fn keys_go_to_the_pane_with_the_focus() {
     // Now the browser takes `/`, and the timeline does not take `l`.
     assert!(shell.handle_key(press(KeyCode::Char('/'), KeyModifiers::NONE)));
     assert!(!shell.handle_key(press(KeyCode::Char('l'), KeyModifiers::NONE)));
-    let first = CallRef {
-        thread: ThreadId(259),
+    let first = flambe_aquisition::CallRef {
+        thread: flambe_aquisition::ThreadId(259),
         depth: 0,
         index: 0,
     };
@@ -176,7 +181,7 @@ fn keys_go_to_the_pane_with_the_focus() {
 #[test]
 fn the_call_stack_tab_takes_the_browsers_place_until_the_browser_has_the_focus() {
     let model = recording();
-    let right = |model: &Model| {
+    let right = |model: &flambe_app::Model| {
         let text = flambe_tui::screen_text(model, 100, 20);
         text.lines()
             .nth(6)
@@ -203,6 +208,8 @@ fn the_call_stack_tab_takes_the_browsers_place_until_the_browser_has_the_focus()
 
 #[test]
 fn the_call_stack_tab_takes_its_keys_before_the_timeline() {
+    use uniflow::Write;
+
     let (state, sent, shell) = mounted();
     let frozen = support::recorded_with(
         &[0x20],
@@ -211,7 +218,7 @@ fn the_call_stack_tab_takes_its_keys_before_the_timeline() {
                 id: 1,
                 parent: 0,
                 thread: 259,
-                frames: vec![BASE + 0x210],
+                frames: vec![flambe_aquisition::testing::BASE + 0x210],
             },
             Scripted::EnterFrom {
                 probe: 0,
@@ -224,8 +231,8 @@ fn the_call_stack_tab_takes_its_keys_before_the_timeline() {
         0,
         true,
     );
-    let first = CallRef {
-        thread: ThreadId(259),
+    let first = flambe_aquisition::CallRef {
+        thread: flambe_aquisition::ThreadId(259),
         depth: 0,
         index: 0,
     };
@@ -247,7 +254,7 @@ fn the_call_stack_tab_takes_its_keys_before_the_timeline() {
     assert_eq!(
         sent.take(),
         [Action::SelectFrame {
-            frame: Some(FrameRef { stack: 0, frame: 0 }),
+            frame: Some(flambe_app::FrameRef { stack: 0, frame: 0 }),
             extend: false
         }]
     );

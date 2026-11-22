@@ -50,6 +50,7 @@ pub fn now() -> Nanos {
     // Not a supported platform for acquisition; the model and formats still
     // build and test so that a future backend has somewhere to land.
     use std::time::{SystemTime, UNIX_EPOCH};
+
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)

@@ -53,15 +53,10 @@ pub mod lanes;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crossterm::event::{KeyCode, KeyEvent};
-use flambe_app::viewport::{Resolved, Viewport, Zoom};
-use flambe_app::{Intent, Model, Pane, Phase, Probe};
-use flambe_aquisition::{CallRef, Capture, Grid, Nanos, Slot, Step, ThreadId, TimeScale, Window};
-use ratatui::Frame;
-use ratatui::buffer::Buffer;
-use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use crossterm::event::KeyCode;
+use flambe_app::Phase;
+use flambe_app::viewport::{Resolved, Viewport};
+use ratatui::layout::Rect;
 
 use crate::component::Component;
 
@@ -84,9 +79,9 @@ pub struct Timeline;
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Props {
     pub phase: Phase,
-    pub capture: Option<Arc<Capture>>,
+    pub capture: Option<Arc<flambe_aquisition::Capture>>,
     /// The selected call.
-    pub selected: Option<CallRef>,
+    pub selected: Option<flambe_aquisition::CallRef>,
     /// The keys come here.
     pub focused: bool,
     /// What part of the capture to show.
@@ -104,7 +99,7 @@ impl Props {
 
     /// The capture's first and last instants; `None` without a capture or
     /// with an empty one.
-    pub fn span(&self) -> Option<(Nanos, Nanos)> {
+    pub fn span(&self) -> Option<(flambe_aquisition::Nanos, flambe_aquisition::Nanos)> {
         self.capture.as_ref().and_then(|c| c.span())
     }
 
@@ -115,14 +110,14 @@ impl Props {
 
     /// When `slot` ran, from the start of the capture. A half-seen call's open
     /// end is the capture's edge, as far as it was seen.
-    pub fn offsets(&self, slot: Slot) -> Option<(Duration, Duration)> {
+    pub fn offsets(&self, slot: flambe_aquisition::Slot) -> Option<(Duration, Duration)> {
         let (first, last) = self.span()?;
-        let at = |t: Nanos| Duration::from_nanos(t.clamp(first, last) - first);
+        let at = |t: flambe_aquisition::Nanos| Duration::from_nanos(t.clamp(first, last) - first);
         Some((at(slot.start), at(slot.end)))
     }
 
     /// The selected call, with the capture it is in.
-    pub fn selected_call(&self) -> Option<(&Capture, Slot)> {
+    pub fn selected_call(&self) -> Option<(&flambe_aquisition::Capture, flambe_aquisition::Slot)> {
         let capture = self.capture.as_deref()?;
         Some((capture, *capture.calls().call(self.selected?)?))
     }
@@ -134,9 +129,9 @@ impl Props {
 }
 
 /// The threads with calls, in the order the flame chart draws their bands.
-pub fn bands(capture: &Capture) -> Vec<ThreadId> {
+pub fn bands(capture: &flambe_aquisition::Capture) -> Vec<flambe_aquisition::ThreadId> {
     let calls = capture.calls();
-    Window::all()
+    flambe_aquisition::Window::all()
         .threads(capture)
         .filter(|&t| calls.thread(t).is_some_and(|c| c.depth() > 0))
         .collect()
@@ -147,7 +142,7 @@ pub fn bands(capture: &Capture) -> Vec<ThreadId> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChartKey {
     pub phase: Phase,
-    pub capture: Option<Arc<Capture>>,
+    pub capture: Option<Arc<flambe_aquisition::Capture>>,
     pub viewport: Viewport,
     pub instrumented: usize,
     pub pending: usize,
@@ -156,7 +151,7 @@ pub struct ChartKey {
 /// Where a band of the flame chart was drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Placed {
-    pub thread: ThreadId,
+    pub thread: flambe_aquisition::ThreadId,
     /// The row of its outermost depth.
     pub y: u16,
     /// How many of its depths fit.
@@ -169,7 +164,7 @@ pub struct View {
     /// The viewport as it was drawn: what a zoom or a scroll moves from.
     pub resolved: Option<Resolved>,
     /// The scale the lanes and the chart were drawn on.
-    pub scale: Option<TimeScale>,
+    pub scale: Option<flambe_aquisition::TimeScale>,
     /// The lanes' rows over the track, which a selected call's span of time
     /// is shaded across. `None` when no lanes were drawn.
     pub lanes: Option<Rect>,
@@ -183,41 +178,41 @@ pub struct View {
 pub enum TimelineAction {
     /// Select a call, and move the view to show it if it is off-screen.
     Select {
-        call: CallRef,
+        call: flambe_aquisition::CallRef,
         viewport: Option<Viewport>,
     },
     ClearSelection,
     Show(Viewport),
 }
 
-impl From<TimelineAction> for Intent {
-    fn from(action: TimelineAction) -> Intent {
+impl From<TimelineAction> for flambe_app::Intent {
+    fn from(action: TimelineAction) -> flambe_app::Intent {
         match action {
-            TimelineAction::Select { call, viewport } => Intent::SelectCall {
+            TimelineAction::Select { call, viewport } => flambe_app::Intent::SelectCall {
                 thread: call.thread.0,
                 depth: call.depth,
                 index: call.index,
                 viewport,
             },
-            TimelineAction::ClearSelection => Intent::ClearCall,
-            TimelineAction::Show(viewport) => Intent::SetViewport { viewport },
+            TimelineAction::ClearSelection => flambe_app::Intent::ClearCall,
+            TimelineAction::Show(viewport) => flambe_app::Intent::SetViewport { viewport },
         }
     }
 }
 
 /// A select, cheap on every model change: the flame chart draws from the
 /// capture's call index, which the recorder keeps as events arrive.
-fn select(model: &Model) -> Props {
+fn select(model: &flambe_app::Model) -> Props {
     let instrumented = model
         .instrumented
         .values()
-        .filter(|p| matches!(p, Probe::On(_)))
+        .filter(|p| matches!(p, flambe_app::Probe::On(_)))
         .count();
     Props {
         phase: model.phase,
         capture: model.capture.clone(),
         selected: model.selected,
-        focused: model.focus == Pane::Timeline,
+        focused: model.focus == flambe_app::Pane::Timeline,
         viewport: model.viewport,
         instrumented,
         pending: model.instrumented.size() - instrumented,
@@ -231,7 +226,7 @@ impl Component for Timeline {
     type Key = ChartKey;
     const CACHED: bool = true;
 
-    fn props(model: &Model) -> Props {
+    fn props(model: &flambe_app::Model) -> Props {
         select(model)
     }
 
@@ -256,16 +251,20 @@ impl Component for Timeline {
     /// shows the whole capture, `H` and `L` scroll half a view, and `G` (or
     /// `end`) follows the newest time while recording. Each works out where
     /// the view goes from the last draw, and asks for that place.
-    fn on_key(props: &Props, view: &View, key: KeyEvent) -> Option<TimelineAction> {
+    fn on_key(
+        props: &Props,
+        view: &View,
+        key: crossterm::event::KeyEvent,
+    ) -> Option<TimelineAction> {
         if !props.focused {
             return None;
         }
         let show = |viewport: Viewport| Some(TimelineAction::Show(viewport));
         let step = match key.code {
-            KeyCode::Left | KeyCode::Char('h') => Step::Left,
-            KeyCode::Right | KeyCode::Char('l') => Step::Right,
-            KeyCode::Up | KeyCode::Char('k') => Step::Up,
-            KeyCode::Down | KeyCode::Char('j') => Step::Down,
+            KeyCode::Left | KeyCode::Char('h') => flambe_aquisition::Step::Left,
+            KeyCode::Right | KeyCode::Char('l') => flambe_aquisition::Step::Right,
+            KeyCode::Up | KeyCode::Char('k') => flambe_aquisition::Step::Up,
+            KeyCode::Down | KeyCode::Char('j') => flambe_aquisition::Step::Down,
             KeyCode::Esc => return props.selected.map(|_| TimelineAction::ClearSelection),
             KeyCode::Char('0') => {
                 return (props.viewport != Viewport::Fit)
@@ -280,41 +279,10 @@ impl Component for Timeline {
             }
             code => return move_view(props, view.resolved?, code).and_then(show),
         };
-        // NOTE: resolved here, against the props, so the action names the
+        // Resolved here, against the props, so the action names the
         // call it selects and replays exactly.
-        let capture = props.capture.as_ref().filter(|c| c.is_frozen())?;
-        let calls = capture.calls();
-        let bands = bands(capture);
-        let call = match (view.resolved, props.span()) {
-            (Some(resolved), Some((origin, _))) => {
-                let nanos = |d: Duration| origin + d.as_nanos() as Nanos;
-                let shown = (
-                    nanos(resolved.first()),
-                    nanos(resolved.end()).saturating_sub(1),
-                );
-                let in_view = props
-                    .selected_call()
-                    .is_some_and(|(_, slot)| slot.start <= shown.1 && slot.end >= shown.0);
-                if in_view {
-                    let grid = Grid {
-                        origin,
-                        width: resolved.per_column.as_nanos() as Nanos,
-                    };
-                    calls.step(&bands, props.selected, step, grid)?
-                } else {
-                    // NOTE: start from what is on screen, not from the start of
-                    // the capture or a call scrolled out of sight.
-                    calls.near(&bands, props.selected, shown)?
-                }
-            }
-            _ => calls.step(&bands, props.selected, step, Grid::EXACT)?,
-        };
-        let viewport = match (view.resolved, calls.call(call)) {
-            (Some(resolved), Some(&slot)) => {
-                props.offsets(slot).and_then(|span| resolved.reveal(span))
-            }
-            _ => None,
-        };
+        let call = stepped_call(props, view, step)?;
+        let viewport = revealing(props, view, call);
         Some(TimelineAction::Select { call, viewport })
     }
 
@@ -322,47 +290,26 @@ impl Component for Timeline {
     ///
     /// NOTE: reads nothing but the [key](Timeline::key) and the area: it is
     /// cached on them.
-    fn render(props: &Props, view: &mut View, frame: &mut Frame, area: Rect) {
+    fn render(props: &Props, view: &mut View, frame: &mut ratatui::Frame, area: Rect) {
         // NOTE: computed rather than a `Percentage` beside a `Fill`, which the
         // layout solver does not hold to exactly.
         let lanes_height = area.height.saturating_sub(axis::HEIGHT) * 45 / 100;
-        let [lanes_area, flame_area, axis_area] = Layout::vertical([
-            Constraint::Length(lanes_height),
-            Constraint::Fill(1),
-            Constraint::Length(axis::HEIGHT),
+        let [lanes_area, flame_area, axis_area] = ratatui::layout::Layout::vertical([
+            ratatui::layout::Constraint::Length(lanes_height),
+            ratatui::layout::Constraint::Fill(1),
+            ratatui::layout::Constraint::Length(axis::HEIGHT),
         ])
         .areas(area);
-        // NOTE: one scale for the lanes and the flame chart, so they agree
+        // One scale for the lanes and the flame chart, so they agree
         // column for column. It is placed on the track as it is with the
         // gutter at its widest; the lead is what the gutter has given way.
-        let columns = area.width.saturating_sub(GUTTER_MAX);
-        let resolved = props
-            .length()
-            .filter(|_| props.phase != Phase::Detached && columns > 0)
-            .map(|length| props.viewport.resolve(length, columns).led(RAMP));
+        let resolved = resolve(props, area);
         let (_, track) = split(area, gutter(resolved));
         let scale = resolved
             .zip(props.span())
             .and_then(|(resolved, (origin, _))| resolved.scale(origin));
 
-        // NOTE: the top border is drawn with or without lanes, so the focus
-        // always has a frame to show on.
-        let block = Block::default()
-            .borders(Borders::TOP)
-            .title(title(props, resolved));
-        let rows = block.inner(lanes_area);
-        frame.render_widget(block, lanes_area);
-        let drawn = match (&props.capture, scale) {
-            (Some(capture), Some(scale))
-                if !capture.is_empty() && props.phase != Phase::Detached =>
-            {
-                lanes::draw(frame.buffer_mut(), rows, track, capture, scale).then_some(rows)
-            }
-            _ => {
-                frame.render_widget(Paragraph::new(empty_lanes(props)), rows);
-                None
-            }
-        };
+        let drawn = draw_lanes(frame, props, lanes_area, track, resolved, scale);
         let bands = flame::draw(frame, flame_area, track, props, scale);
 
         let scale = drawn.and(scale);
@@ -382,7 +329,7 @@ impl Component for Timeline {
 
     /// The selected call over the lanes and the flame chart, the axis under
     /// them, and the frame in the accent colour with the focus.
-    fn overlay(props: &Props, view: &View, frame: &mut Frame, area: Rect) {
+    fn overlay(props: &Props, view: &View, frame: &mut ratatui::Frame, area: Rect) {
         if let (Some(scale), Some(call), Some((_, slot))) =
             (view.scale, props.selected, props.selected_call())
         {
@@ -406,11 +353,11 @@ impl Component for Timeline {
 }
 
 /// The colour of the frame round the pane that has the focus.
-pub const FOCUS: Color = Color::Cyan;
+pub const FOCUS: ratatui::style::Color = ratatui::style::Color::Cyan;
 
 /// Draw the top and bottom rows of the frame, its title included, in
 /// [`FOCUS`].
-fn accent(buffer: &mut Buffer, area: Rect) {
+fn accent(buffer: &mut ratatui::buffer::Buffer, area: Rect) {
     if area.height == 0 {
         return;
     }
@@ -427,11 +374,11 @@ fn move_view(props: &Props, resolved: Resolved, code: KeyCode) -> Option<Viewpor
     match code {
         KeyCode::Char('+') | KeyCode::Char('=') | KeyCode::Char('-') => {
             let zoom = if code == KeyCode::Char('-') {
-                Zoom::Out
+                flambe_app::viewport::Zoom::Out
             } else {
-                Zoom::In
+                flambe_app::viewport::Zoom::In
             };
-            // NOTE: about the selected call's start; `zoom` falls back to the
+            // About the selected call's start; `zoom` falls back to the
             // middle of the capture on screen when that is off-screen.
             let about = props
                 .selected_call()
@@ -450,14 +397,102 @@ fn move_view(props: &Props, resolved: Resolved, code: KeyCode) -> Option<Viewpor
     .filter(|&viewport| viewport != props.viewport)
 }
 
+/// The call a step from the selection lands on, in a frozen capture.
+///
+/// A selection on screen steps from itself; one scrolled out of sight steps to
+/// the call nearest what is on screen instead. Before a draw there is no
+/// screen, so it steps exactly.
+fn stepped_call(
+    props: &Props,
+    view: &View,
+    step: flambe_aquisition::Step,
+) -> Option<flambe_aquisition::CallRef> {
+    let capture = props.capture.as_ref().filter(|c| c.is_frozen())?;
+    let calls = capture.calls();
+    let bands = bands(capture);
+    let (Some(resolved), Some((origin, _))) = (view.resolved, props.span()) else {
+        return calls.step(&bands, props.selected, step, flambe_aquisition::Grid::EXACT);
+    };
+    let nanos = |d: Duration| origin + d.as_nanos() as flambe_aquisition::Nanos;
+    let shown = (
+        nanos(resolved.first()),
+        nanos(resolved.end()).saturating_sub(1),
+    );
+    let in_view = props
+        .selected_call()
+        .is_some_and(|(_, slot)| slot.start <= shown.1 && slot.end >= shown.0);
+    if in_view {
+        let grid = flambe_aquisition::Grid {
+            origin,
+            width: resolved.per_column.as_nanos() as flambe_aquisition::Nanos,
+        };
+        calls.step(&bands, props.selected, step, grid)
+    } else {
+        // Start from what is on screen, not from the start of the capture or a
+        // call scrolled out of sight.
+        calls.near(&bands, props.selected, shown)
+    }
+}
+
+/// Where to scroll to show `call`, if it is not already shown.
+fn revealing(props: &Props, view: &View, call: flambe_aquisition::CallRef) -> Option<Viewport> {
+    let resolved = view.resolved?;
+    let slot = *props.capture.as_ref()?.calls().call(call)?;
+    props.offsets(slot).and_then(|span| resolved.reveal(span))
+}
+
+/// The view resolved onto the track of an `area` with the gutter at its
+/// widest, if there is a capture to show and room to show it.
+fn resolve(props: &Props, area: Rect) -> Option<Resolved> {
+    let columns = area.width.saturating_sub(GUTTER_MAX);
+    props
+        .length()
+        .filter(|_| props.phase != Phase::Detached && columns > 0)
+        .map(|length| props.viewport.resolve(length, columns).led(RAMP))
+}
+
+/// The lanes' frame and title, and the lanes inside it on `scale`, or a line
+/// saying why there are none. Returns the rows the lanes took.
+fn draw_lanes(
+    frame: &mut ratatui::Frame,
+    props: &Props,
+    area: Rect,
+    track: Rect,
+    resolved: Option<Resolved>,
+    scale: Option<flambe_aquisition::TimeScale>,
+) -> Option<Rect> {
+    // The top border is drawn with or without lanes, so the focus always has a
+    // frame to show on.
+    let block = ratatui::widgets::Block::default()
+        .borders(ratatui::widgets::Borders::TOP)
+        .title(title(props, resolved));
+    let rows = block.inner(area);
+    frame.render_widget(block, area);
+    match (&props.capture, scale) {
+        (Some(capture), Some(scale)) if !capture.is_empty() && props.phase != Phase::Detached => {
+            lanes::draw(frame.buffer_mut(), rows, track, capture, scale).then_some(rows)
+        }
+        _ => {
+            frame.render_widget(ratatui::widgets::Paragraph::new(empty_lanes(props)), rows);
+            None
+        }
+    }
+}
+
 /// The bottom border as a scrollbar: the whole capture across the track, and
 /// the part in view drawn heavier.
-fn scrollbar(buffer: &mut Buffer, area: Rect, track: Rect, resolved: Resolved, length: Duration) {
+fn scrollbar(
+    buffer: &mut ratatui::buffer::Buffer,
+    area: Rect,
+    track: Rect,
+    resolved: Resolved,
+    length: Duration,
+) {
     if area.height == 0 || track.width == 0 {
         return;
     }
     let length = length.as_nanos() as u64;
-    let Some(whole) = TimeScale::new((0, length), track.width) else {
+    let Some(whole) = flambe_aquisition::TimeScale::new((0, length), track.width) else {
         return;
     };
     let (start, end) = (
@@ -478,7 +513,7 @@ fn scrollbar(buffer: &mut Buffer, area: Rect, track: Rect, resolved: Resolved, l
 }
 
 fn title(props: &Props, resolved: Option<Resolved>) -> String {
-    // NOTE: as many decimals as tell one column from the next.
+    // As many decimals as tell one column from the next.
     let decimals = match resolved.map(|r| r.per_column) {
         Some(w) if w < Duration::from_micros(1) => 9,
         Some(w) if w < Duration::from_millis(1) => 6,
@@ -542,7 +577,11 @@ fn empty_lanes(props: &Props) -> String {
 /// assert_eq!(label(&capture, ThreadId(5379), 10), "5379 toki…");
 /// assert_eq!(label(&capture, ThreadId(7171), 10), "tid 7171");
 /// ```
-pub fn label(capture: &Capture, id: ThreadId, room: u16) -> String {
+pub fn label(
+    capture: &flambe_aquisition::Capture,
+    id: flambe_aquisition::ThreadId,
+    room: u16,
+) -> String {
     let text = capture
         .thread(id)
         .and_then(|t| t.name)
@@ -584,7 +623,10 @@ pub fn split(area: Rect, gutter: u16) -> (Rect, Rect) {
 
 /// The columns of `scale` that `slot` covers, clamped to it, or `None` if it
 /// ran outside it.
-pub fn columns_of(scale: TimeScale, slot: Slot) -> Option<(u16, u16)> {
+pub fn columns_of(
+    scale: flambe_aquisition::TimeScale,
+    slot: flambe_aquisition::Slot,
+) -> Option<(u16, u16)> {
     let (lo, hi) = scale.range();
     (slot.end >= lo && slot.start <= hi).then(|| {
         (
@@ -598,7 +640,13 @@ pub fn columns_of(scale: TimeScale, slot: Slot) -> Option<(u16, u16)> {
 /// lane, and reversed on its own row of the flame chart if that row was
 /// drawn. Only the style changes, never the symbol, so what is under it still
 /// shows through.
-pub fn paint(buffer: &mut Buffer, view: &View, scale: TimeScale, call: CallRef, slot: Slot) {
+pub fn paint(
+    buffer: &mut ratatui::buffer::Buffer,
+    view: &View,
+    scale: flambe_aquisition::TimeScale,
+    call: flambe_aquisition::CallRef,
+    slot: flambe_aquisition::Slot,
+) {
     let Some((from, to)) = columns_of(scale, slot) else {
         return;
     };
@@ -611,7 +659,7 @@ pub fn paint(buffer: &mut Buffer, view: &View, scale: TimeScale, call: CallRef, 
     if let Some(lanes) = view.lanes {
         for y in lanes.top()..lanes.bottom() {
             for x in columns() {
-                buffer[(x, y)].set_bg(Color::DarkGray);
+                buffer[(x, y)].set_bg(ratatui::style::Color::DarkGray);
             }
         }
     }
@@ -623,7 +671,9 @@ pub fn paint(buffer: &mut Buffer, view: &View, scale: TimeScale, call: CallRef, 
         .map(|b| b.y + call.depth as u16);
     if let Some(y) = row {
         for x in columns() {
-            buffer[(x, y)].modifier.insert(Modifier::REVERSED);
+            buffer[(x, y)]
+                .modifier
+                .insert(ratatui::style::Modifier::REVERSED);
         }
     }
 }

@@ -32,16 +32,18 @@
 
 use std::sync::Arc;
 
-use rpds::VectorSync;
-
-use crate::capture::{Capture, CaptureMeta, Recorder};
-use crate::clock::Nanos;
-use crate::cost::ProbeCost;
-use crate::event::{Event, EventKind};
-use crate::gecko::schema::{self, CALL_MARKER_TYPE, Profile, frame_flag, phase};
-use crate::gecko::{GeckoError, Result};
-use crate::intern::{FuncId, Function, StackId, Symbol};
-use crate::thread::ThreadId;
+use crate::{
+    capture::{Capture, CaptureMeta, Recorder},
+    clock::Nanos,
+    cost::ProbeCost,
+    event::{Event, EventKind},
+    gecko::{
+        GeckoError, Result,
+        schema::{self, CALL_MARKER_TYPE, Profile, frame_flag, phase},
+    },
+    intern::{FuncId, Function, StackId, Symbol},
+    thread::ThreadId,
+};
 
 /// What an import found, and what it had to leave behind.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -88,11 +90,11 @@ struct Importer<'a> {
     profile: &'a Profile,
     report: ImportReport,
     /// Gecko `stringArray` index to our [`Symbol`].
-    strings: Vec<Symbol>,
+    strings: Box<[Symbol]>,
     /// Gecko `funcTable` index to our [`FuncId`].
-    funcs: Vec<FuncId>,
+    funcs: Box<[FuncId]>,
     /// Gecko `stackTable` index to our [`StackId`].
-    stacks: Vec<StackId>,
+    stacks: Box<[StackId]>,
 }
 
 impl<'a> Importer<'a> {
@@ -100,9 +102,9 @@ impl<'a> Importer<'a> {
         Importer {
             profile,
             report: ImportReport::default(),
-            strings: Vec::new(),
-            funcs: Vec::new(),
-            stacks: Vec::new(),
+            strings: Box::default(),
+            funcs: Box::default(),
+            stacks: Box::default(),
         }
     }
 
@@ -166,7 +168,7 @@ impl<'a> Importer<'a> {
             probe_cost: flambe
                 .and_then(|f| f.probe_cost_nanos)
                 .map_or(ProbeCost::UNKNOWN, ProbeCost::measured),
-            instrumented: VectorSync::new_sync(),
+            instrumented: rpds::VectorSync::new_sync(),
         }
     }
 
@@ -203,17 +205,12 @@ impl<'a> Importer<'a> {
         self.strings.get(index as usize).copied()
     }
 
-    /// Each function's offset into its module, indexed by function.
+    /// Each function's module offset, indexed by its place in `funcTable`.
     ///
-    /// Gecko separates a code location (`frameTable`) from a function
-    /// (`funcTable`); Flambé's `FuncId` is both. Several frames collapsing
-    /// onto one function is the expected case and is exactly what
-    /// `FunctionTable::intern` already deduplicates.
-    ///
-    /// A module offset comes from `meta.flambe` when we wrote the file, and
-    /// otherwise from a frame address -- but only one whose `HasAddress`
-    /// flag says it is real. An unflagged address is a placeholder, and
-    /// reading it would key every such function on offset 0.
+    /// It comes from `meta.flambe` when we wrote the file, and otherwise from a
+    /// frame address, but only one whose `HasAddress` flag says it is real. An
+    /// unflagged address is a placeholder, and reading it would key every such
+    /// function on offset 0.
     fn module_offsets(&self, funcs: usize) -> Vec<Option<u64>> {
         let mut offsets = vec![None; funcs];
         let ours = self
@@ -258,6 +255,10 @@ impl<'a> Importer<'a> {
             ));
         }
 
+        // Gecko separates a code location (`frameTable`) from a function
+        // (`funcTable`); Flambé's `FuncId` is both. Several frames collapsing
+        // onto one function is the expected case and is exactly what
+        // `FunctionTable::intern` already deduplicates.
         let address_of_func = self.module_offsets(funcs.length);
 
         let unknown = recorder.tables_mut().strings.intern("<unknown>");
@@ -288,7 +289,7 @@ impl<'a> Importer<'a> {
                 module_offset,
             }));
         }
-        self.funcs = interned;
+        self.funcs = interned.into_boxed_slice();
         Ok(())
     }
 
@@ -333,7 +334,7 @@ impl<'a> Importer<'a> {
                 })?;
             interned.push(recorder.tables_mut().stacks.push(prefix, func));
         }
-        self.stacks = interned;
+        self.stacks = interned.into_boxed_slice();
         Ok(())
     }
 
@@ -365,6 +366,41 @@ impl<'a> Importer<'a> {
         first
     }
 
+    /// Marker `i` as the part of a call it saw, counted in the report, or
+    /// `None` if it is not a call marker this import understands.
+    fn call_span(&mut self, markers: &schema::MarkerTable, i: usize) -> Option<Span> {
+        let data = markers.data.get(i).and_then(|d| d.as_ref())?;
+        let is_call = data
+            .get("type")
+            .and_then(|t| t.as_str())
+            .is_some_and(|t| t == CALL_MARKER_TYPE);
+        if !is_call {
+            return None;
+        }
+        let func = data
+            .get("func")
+            .and_then(|f| f.as_u64())
+            .and_then(|f| self.funcs.get(f as usize).copied())?;
+        let start = markers.start_time.get(i).copied().unwrap_or(0.0);
+        let end = markers.end_time.get(i).copied().unwrap_or(0.0);
+        let (start, end) = match markers.phase.get(i).copied().unwrap_or(phase::INSTANT) {
+            phase::INTERVAL => {
+                self.report.call_markers += 1;
+                (Some(self.nanos(start)), Some(self.nanos(end)))
+            }
+            phase::INTERVAL_START => {
+                self.report.half_call_markers += 1;
+                (Some(self.nanos(start)), None)
+            }
+            phase::INTERVAL_END => {
+                self.report.half_call_markers += 1;
+                (None, Some(self.nanos(end)))
+            }
+            _ => return None,
+        };
+        Some(Span { func, start, end })
+    }
+
     fn markers(
         &mut self,
         recorder: &mut Recorder,
@@ -379,51 +415,9 @@ impl<'a> Importer<'a> {
         };
 
         for i in 0..markers.length {
-            let data = markers.data.get(i).and_then(|d| d.as_ref());
-            let is_call = data
-                .and_then(|d| d.get("type"))
-                .and_then(|t| t.as_str())
-                .is_some_and(|t| t == CALL_MARKER_TYPE);
-            let func = data
-                .and_then(|d| d.get("func"))
-                .and_then(|f| f.as_u64())
-                .and_then(|f| self.funcs.get(f as usize).copied());
-            let (Some(func), true) = (func, is_call) else {
+            let Some(span) = self.call_span(markers, i) else {
                 self.report.markers_ignored += 1;
                 continue;
-            };
-
-            let start = markers.start_time.get(i).copied().unwrap_or(0.0);
-            let end = markers.end_time.get(i).copied().unwrap_or(0.0);
-            let span = match markers.phase.get(i).copied().unwrap_or(phase::INSTANT) {
-                phase::INTERVAL => {
-                    self.report.call_markers += 1;
-                    Span {
-                        func,
-                        start: Some(self.nanos(start)),
-                        end: Some(self.nanos(end)),
-                    }
-                }
-                phase::INTERVAL_START => {
-                    self.report.half_call_markers += 1;
-                    Span {
-                        func,
-                        start: Some(self.nanos(start)),
-                        end: None,
-                    }
-                }
-                phase::INTERVAL_END => {
-                    self.report.half_call_markers += 1;
-                    Span {
-                        func,
-                        start: None,
-                        end: Some(self.nanos(end)),
-                    }
-                }
-                _ => {
-                    self.report.markers_ignored += 1;
-                    continue;
-                }
             };
             if let Some(at) = span.start.or(span.end) {
                 note(at, &mut first);

@@ -302,8 +302,10 @@ fn the_rendered_tree_is_readable_and_deterministic() {
     assert!(lines[0].starts_with("> fake+0x60()"), "{:?}", lines[0]);
     assert!(lines[1].starts_with("  > fake+0x40()"), "{:?}", lines[1]);
     // The heavier branch is listed first, so the expensive path reads top-down.
-    assert!(lines[2].contains("fake+0x20()") && lines[2].contains("66.7%"));
-    assert!(lines[3].contains("fake+0x30()") && lines[3].contains("33.3%"));
+    assert!(lines[2].contains("fake+0x20()"), "{:?}", lines[2]);
+    assert!(lines[2].contains("66.7%"), "{:?}", lines[2]);
+    assert!(lines[3].contains("fake+0x30()"), "{:?}", lines[3]);
+    assert!(lines[3].contains("33.3%"), "{:?}", lines[3]);
     assert_eq!(
         text,
         render(&tree, &capture, &RenderOptions::default()),
@@ -741,6 +743,7 @@ fn random_capture(
     wild: bool,
 ) -> std::sync::Arc<Capture> {
     use flambe_aquisition::{CaptureMeta, Event, EventKind, Function, ProbeCost, Recorder};
+
     let mut r = Recorder::new(CaptureMeta {
         pid: 1,
         backend: std::sync::Arc::from("test"),
@@ -828,7 +831,7 @@ fn the_index_lays_out_the_same_chart_as_every_interval_at_every_width() {
             continue;
         };
         let reference = intervals(&capture, &Window::all());
-        // NOTE: the whole capture, then views into it as a zoom would draw:
+        // The whole capture, then views into it as a zoom would draw:
         // a middle slice, one cut at the start, and one running past the end.
         let (first, last) = span;
         let third = (last - first) / 3;
@@ -879,6 +882,7 @@ fn rows_longer_than_a_block_are_searched_across_blocks() {
 fn a_column_of_many_short_calls_is_counted_exactly() {
     // Long runs of tiny calls exercise the bulk count rather than the step.
     use flambe_aquisition::{CaptureMeta, Event, EventKind, Function, ProbeCost, Recorder};
+
     let mut r = Recorder::new(CaptureMeta {
         pid: 1,
         backend: std::sync::Arc::from("test"),
@@ -931,6 +935,7 @@ fn a_column_of_many_short_calls_is_counted_exactly() {
 #[test]
 fn the_state_index_lays_out_the_same_lanes_as_every_event() {
     use flambe_aquisition::{CaptureMeta, Event, EventKind, Function, ProbeCost, Recorder};
+
     let states = [
         RunState::Running,
         RunState::Waiting,
@@ -958,7 +963,7 @@ fn the_state_index_lays_out_the_same_lanes_as_every_event() {
             address: Some(0x10),
             module_offset: Some(0x10),
         });
-        // NOTE: calls between the states, so the walk has events to skip, and
+        // Calls between the states, so the walk has events to skip, and
         // several thousand states a thread, so a row spans sealed blocks.
         let mut rng = Lcg(seed);
         let threads = 1 + seed % 3;

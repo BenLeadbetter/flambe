@@ -16,13 +16,13 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::backend::{
-    AcquisitionError, Backend, BackendInfo, Capabilities, DrainReport, EventSink, FunctionSpec,
-    InstrumentedFunction, ProbeId, RawEvent, Result, SchedulingFidelity,
-};
 use crate::{
     Module, ModuleMap, ProbeCost, ResolvedFrame, RunState, Session, StackRef, ThreadId,
     ThreadIdSpace,
+    backend::{
+        AcquisitionError, Backend, BackendInfo, Capabilities, DrainReport, EventSink, FunctionSpec,
+        InstrumentedFunction, ProbeId, RawEvent, Result, SchedulingFidelity,
+    },
 };
 
 /// Base of the fake target's only module.
@@ -144,6 +144,100 @@ impl FakeBackend {
     }
 }
 
+impl Scripted {
+    /// What a backend would report for this item. `None` for a stack whose id
+    /// is 0, which no probe sends, and for the target exiting, which is no
+    /// event.
+    fn raw(&self) -> Option<RawEvent<'_>> {
+        match self {
+            Scripted::Enter(probe, thread, timestamp) => Some(RawEvent::Enter {
+                probe: ProbeId(*probe),
+                thread: ThreadId(*thread),
+                timestamp: *timestamp,
+                stack: None,
+            }),
+            Scripted::EnterFrom {
+                probe,
+                thread,
+                timestamp,
+                stack,
+            } => Some(RawEvent::Enter {
+                probe: ProbeId(*probe),
+                thread: ThreadId(*thread),
+                timestamp: *timestamp,
+                stack: StackRef::new(*stack),
+            }),
+            Scripted::Stack {
+                id,
+                parent,
+                thread,
+                frames,
+            } => StackRef::new(*id).map(|id| RawEvent::Stack {
+                id,
+                parent: StackRef::new(*parent),
+                thread: ThreadId(*thread),
+                frames,
+            }),
+            Scripted::Exit(probe, thread, timestamp) => Some(RawEvent::Exit {
+                probe: ProbeId(*probe),
+                thread: ThreadId(*thread),
+                timestamp: *timestamp,
+            }),
+            Scripted::Sample {
+                thread,
+                timestamp,
+                frames,
+            } => Some(RawEvent::Sample {
+                thread: ThreadId(*thread),
+                timestamp: *timestamp,
+                frames,
+                state: RunState::Running,
+                truncated: false,
+                agent_thread: false,
+            }),
+            Scripted::SampleIn {
+                thread,
+                timestamp,
+                frames,
+                state,
+            } => Some(RawEvent::Sample {
+                thread: ThreadId(*thread),
+                timestamp: *timestamp,
+                frames,
+                state: *state,
+                truncated: false,
+                agent_thread: false,
+            }),
+            Scripted::AgentSample {
+                thread,
+                timestamp,
+                frames,
+            } => Some(RawEvent::Sample {
+                thread: ThreadId(*thread),
+                timestamp: *timestamp,
+                frames,
+                state: RunState::Running,
+                truncated: false,
+                agent_thread: true,
+            }),
+            Scripted::ThreadState {
+                thread,
+                timestamp,
+                state,
+            } => Some(RawEvent::ThreadState {
+                thread: ThreadId(*thread),
+                timestamp: *timestamp,
+                state: *state,
+            }),
+            Scripted::ThreadName { thread, name } => Some(RawEvent::ThreadName {
+                thread: ThreadId(*thread),
+                name,
+            }),
+            Scripted::TargetExits => None,
+        }
+    }
+}
+
 impl Backend for FakeBackend {
     fn info(&self) -> &BackendInfo {
         &self.info
@@ -199,101 +293,14 @@ impl Backend for FakeBackend {
         let script = std::mem::take(&mut *self.script.lock().unwrap());
         let mut events = 0;
         for item in &script {
-            match item {
-                Scripted::Enter(probe, thread, timestamp) => sink.accept(RawEvent::Enter {
-                    probe: ProbeId(*probe),
-                    thread: ThreadId(*thread),
-                    timestamp: *timestamp,
-                    stack: None,
-                }),
-                Scripted::EnterFrom {
-                    probe,
-                    thread,
-                    timestamp,
-                    stack,
-                } => sink.accept(RawEvent::Enter {
-                    probe: ProbeId(*probe),
-                    thread: ThreadId(*thread),
-                    timestamp: *timestamp,
-                    stack: StackRef::new(*stack),
-                }),
-                Scripted::Stack {
-                    id,
-                    parent,
-                    thread,
-                    frames,
-                } => {
-                    let Some(id) = StackRef::new(*id) else {
-                        continue;
-                    };
-                    sink.accept(RawEvent::Stack {
-                        id,
-                        parent: StackRef::new(*parent),
-                        thread: ThreadId(*thread),
-                        frames,
-                    });
-                }
-                Scripted::Exit(probe, thread, timestamp) => sink.accept(RawEvent::Exit {
-                    probe: ProbeId(*probe),
-                    thread: ThreadId(*thread),
-                    timestamp: *timestamp,
-                }),
-                Scripted::Sample {
-                    thread,
-                    timestamp,
-                    frames,
-                } => sink.accept(RawEvent::Sample {
-                    thread: ThreadId(*thread),
-                    timestamp: *timestamp,
-                    frames,
-                    state: RunState::Running,
-                    truncated: false,
-                    agent_thread: false,
-                }),
-                Scripted::SampleIn {
-                    thread,
-                    timestamp,
-                    frames,
-                    state,
-                } => sink.accept(RawEvent::Sample {
-                    thread: ThreadId(*thread),
-                    timestamp: *timestamp,
-                    frames,
-                    state: *state,
-                    truncated: false,
-                    agent_thread: false,
-                }),
-                Scripted::AgentSample {
-                    thread,
-                    timestamp,
-                    frames,
-                } => sink.accept(RawEvent::Sample {
-                    thread: ThreadId(*thread),
-                    timestamp: *timestamp,
-                    frames,
-                    state: RunState::Running,
-                    truncated: false,
-                    agent_thread: true,
-                }),
-                Scripted::ThreadState {
-                    thread,
-                    timestamp,
-                    state,
-                } => sink.accept(RawEvent::ThreadState {
-                    thread: ThreadId(*thread),
-                    timestamp: *timestamp,
-                    state: *state,
-                }),
-                Scripted::ThreadName { thread, name } => sink.accept(RawEvent::ThreadName {
-                    thread: ThreadId(*thread),
-                    name,
-                }),
-                Scripted::TargetExits => {
-                    self.exited = true;
-                    return self.alive().map(|()| DrainReport::default());
-                }
+            if let Scripted::TargetExits = item {
+                self.exited = true;
+                return self.alive().map(|()| DrainReport::default());
             }
-            events += 1;
+            if let Some(event) = item.raw() {
+                sink.accept(event);
+                events += 1;
+            }
         }
         let dropped = std::mem::take(&mut self.dropped);
         Ok(DrainReport { events, dropped })

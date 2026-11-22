@@ -17,13 +17,8 @@
 
 use std::sync::{Arc, Mutex, Once};
 
-use crossterm::event::{KeyCode, KeyModifiers};
-use flambe_app::{Action, Model};
+use flambe_app::Action;
 use flambe_tui::{Component, Mounted};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
-use ratatui::buffer::Buffer;
-use uniflow::{Context, Read, Write};
 
 use super::{apply, press};
 
@@ -61,7 +56,7 @@ impl Sent {
         Sent { store, log }
     }
 
-    pub fn context(&self) -> Context<Action> {
+    pub fn context(&self) -> uniflow::Context<Action> {
         self.store.context()
     }
 
@@ -75,13 +70,13 @@ impl Sent {
 
 /// One component, mounted over a model the test controls.
 pub struct Harness<C: Component> {
-    state: uniflow::State<Model>,
+    state: uniflow::State<flambe_app::Model>,
     sent: Sent,
     mounted: Mounted<C>,
 }
 
 impl<C: Component> Harness<C> {
-    pub fn new(model: Model) -> Harness<C> {
+    pub fn new(model: flambe_app::Model) -> Harness<C> {
         let sent = Sent::new();
         let state = uniflow::State::new(model);
         let mounted = Mounted::new(&state.reader(), &sent.context());
@@ -92,12 +87,16 @@ impl<C: Component> Harness<C> {
         }
     }
 
-    pub fn model(&self) -> Model {
+    pub fn model(&self) -> flambe_app::Model {
+        use uniflow::Read;
+
         self.state.get()
     }
 
     /// Change the model underneath the component.
-    pub fn set(&self, model: Model) {
+    pub fn set(&self, model: flambe_app::Model) {
+        use uniflow::Write;
+
         self.state.set(model);
     }
 
@@ -129,8 +128,10 @@ impl<C: Component> Harness<C> {
 
     /// Draw the component across a `width` × `height` screen, through the
     /// mounted draw, cache included.
-    pub fn draw(&self, width: u16, height: u16) -> Buffer {
-        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
+    pub fn draw(&self, width: u16, height: u16) -> ratatui::buffer::Buffer {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
+                .expect("terminal");
         terminal
             .draw(|frame| self.mounted.draw(frame, frame.area()))
             .expect("draw");
@@ -139,10 +140,12 @@ impl<C: Component> Harness<C> {
 
     /// Press a key, with shift for a capital. Returns whether the component
     /// took it.
-    pub fn press(&self, code: KeyCode) -> bool {
+    pub fn press(&self, code: crossterm::event::KeyCode) -> bool {
         let modifiers = match code {
-            KeyCode::Char(c) if c.is_uppercase() => KeyModifiers::SHIFT,
-            _ => KeyModifiers::NONE,
+            crossterm::event::KeyCode::Char(c) if c.is_uppercase() => {
+                crossterm::event::KeyModifiers::SHIFT
+            }
+            _ => crossterm::event::KeyModifiers::NONE,
         };
         self.mounted.handle_key(press(code, modifiers))
     }

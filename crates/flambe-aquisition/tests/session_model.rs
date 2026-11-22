@@ -227,7 +227,7 @@ fn thread_names_reach_every_capture_of_the_session() {
     let first = session.freeze().expect("freeze");
     assert_eq!(name(&first, 259).as_deref(), Some("main"));
 
-    // NOTE: the backend reports a name once, so the second capture hears
+    // The backend reports a name once, so the second capture hears
     // nothing more about thread 259's.
     script.lock().unwrap().push(Scripted::Enter(0, 259, 2_000));
     session.start_capture().expect("start again");

@@ -9,21 +9,11 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use clap::{Parser, Subcommand};
-use crossterm::event::{Event, EventStream};
-use futures::StreamExt;
-use tracing::{error, info};
-use uniflow::{Dispatch, Read};
-
-use flambe_app::{Acquisition, Action, Deps, Store};
-use flambe_remote::{Screen, Server};
-use flambe_tui::Shell;
-
 /// Redraws are coalesced to this. The model can change faster (a keypress and
 /// a snapshot in the same frame) and drawing each change would be wasted work.
 const FRAME: Duration = Duration::from_millis(33);
 
-#[derive(Parser)]
+#[derive(clap::Parser)]
 #[command(
     name = "flambe",
     version,
@@ -34,7 +24,7 @@ struct Cli {
     command: Command,
 }
 
-#[derive(Subcommand)]
+#[derive(clap::Subcommand)]
 enum Command {
     /// Attach to a running process. `space` records and freezes; `q` quits.
     Attach {
@@ -67,6 +57,8 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    use clap::Parser;
+
     let cli = Cli::parse();
 
     // NOTE: the terminal is not ours yet, so reporting this on stderr corrupts
@@ -81,7 +73,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    info!(version = env!("CARGO_PKG_VERSION"), "flambe starting");
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "flambe starting");
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -89,7 +81,7 @@ fn main() -> ExitCode {
     {
         Ok(runtime) => runtime,
         Err(e) => {
-            error!(critical = true, "could not start the tokio runtime: {e}");
+            tracing::error!(critical = true, "could not start the tokio runtime: {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -103,11 +95,11 @@ fn main() -> ExitCode {
     };
     match result {
         Ok(()) => {
-            info!("flambe exiting");
+            tracing::info!("flambe exiting");
             ExitCode::SUCCESS
         }
         Err(e) => {
-            error!(critical = true, "{e}");
+            tracing::error!(critical = true, "{e}");
             ExitCode::FAILURE
         }
     }
@@ -123,19 +115,24 @@ impl Drop for Teardown {
 }
 
 /// The store over live acquisition. Needs to run inside the tokio runtime.
-fn live_store() -> std::io::Result<Store> {
+fn live_store() -> std::io::Result<flambe_app::Store> {
     uniflow::any_spawner::Executor::init_tokio()
         .map_err(|e| std::io::Error::other(format!("uniflow executor: {e}")))?;
-    Ok(flambe_app::store(Deps::new(Acquisition::live()?)))
+    Ok(flambe_app::store(flambe_app::Deps::new(
+        flambe_app::Acquisition::live()?,
+    )))
 }
 
 /// Accept remote control of `store` on `socket`.
-fn remote_control(store: &Store, socket: &Path) -> std::io::Result<Server> {
-    Server::bind(
+fn remote_control(
+    store: &flambe_app::Store,
+    socket: &Path,
+) -> std::io::Result<flambe_remote::Server> {
+    flambe_remote::Server::bind(
         socket,
         store.reader(),
-        store.context().map(Action::from),
-        Arc::new(|model, width, height| Screen {
+        store.context().map(flambe_app::Action::from),
+        Arc::new(|model, width, height| flambe_remote::Screen {
             text: flambe_tui::screen_text(model, width, height),
         }),
     )
@@ -143,7 +140,9 @@ fn remote_control(store: &Store, socket: &Path) -> std::io::Result<Server> {
 
 /// Flag a change of the model. Watchers run on the reducer's task, so this is
 /// all one may do there; the waiting happens elsewhere.
-fn notify_on_change(store: &Store) -> Arc<tokio::sync::Notify> {
+fn notify_on_change(store: &flambe_app::Store) -> Arc<tokio::sync::Notify> {
+    use uniflow::Read;
+
     let changed = Arc::new(tokio::sync::Notify::new());
     let notify = changed.clone();
     store.watch(move |_| notify.notify_one());
@@ -152,12 +151,13 @@ fn notify_on_change(store: &Store) -> Arc<tokio::sync::Notify> {
 
 async fn serve(pid: Option<u32>, socket: PathBuf) -> std::io::Result<()> {
     use tokio::signal::unix::{SignalKind, signal};
+    use uniflow::{Dispatch, Read};
 
     let store = live_store()?;
     let _server = remote_control(&store, &socket)?;
     let changed = notify_on_change(&store);
     if let Some(pid) = pid {
-        store.dispatch(Action::Attach(pid));
+        store.dispatch(flambe_app::Action::Attach(pid));
     }
 
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -169,33 +169,36 @@ async fn serve(pid: Option<u32>, socket: PathBuf) -> std::io::Result<()> {
         tokio::select! {
             () = changed.notified() => {}
             _ = interrupt.recv() => {
-                info!("interrupted; detaching before exit");
-                store.dispatch(Action::Quit);
+                tracing::info!("interrupted; detaching before exit");
+                store.dispatch(flambe_app::Action::Quit);
             }
             _ = terminate.recv() => {
-                info!("terminated; detaching before exit");
-                store.dispatch(Action::Quit);
+                tracing::info!("terminated; detaching before exit");
+                store.dispatch(flambe_app::Action::Quit);
             }
         }
     }
 }
 
 async fn attach(pid: u32, socket: Option<PathBuf>) -> std::io::Result<()> {
+    use futures::StreamExt;
+    use uniflow::{Dispatch, Read};
+
     let store = live_store()?;
     let _server = socket
         .map(|socket| remote_control(&store, &socket))
         .transpose()?;
 
-    // NOTE: this only flags a redraw. Drawing happens below, on this task, at
+    // This only flags a redraw. Drawing happens below, on this task, at
     // most once a frame.
     let changed = notify_on_change(&store);
 
-    store.dispatch(Action::Attach(pid));
+    store.dispatch(flambe_app::Action::Attach(pid));
 
     let mut terminal = ratatui::init();
     let _teardown = Teardown;
-    let shell = Shell::new(store.reader(), store.context());
-    let mut input = EventStream::new();
+    let shell = flambe_tui::Shell::new(store.reader(), store.context());
+    let mut input = crossterm::event::EventStream::new();
     let mut frames = tokio::time::interval(FRAME);
     frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -210,14 +213,14 @@ async fn attach(pid: u32, socket: Option<PathBuf>) -> std::io::Result<()> {
         }
         tokio::select! {
             event = input.next() => match event {
-                Some(Ok(Event::Key(key))) => {
+                Some(Ok(crossterm::event::Event::Key(key))) => {
                     shell.handle_key(key);
                 }
-                Some(Ok(Event::Resize(..))) => dirty = true,
+                Some(Ok(crossterm::event::Event::Resize(..))) => dirty = true,
                 Some(Ok(_)) => {}
-                Some(Err(e)) => error!("reading terminal input failed: {e}"),
+                Some(Err(e)) => tracing::error!("reading terminal input failed: {e}"),
                 None => {
-                    error!("terminal input closed; exiting without detaching");
+                    tracing::error!("terminal input closed; exiting without detaching");
                     return Ok(());
                 }
             },
@@ -225,7 +228,7 @@ async fn attach(pid: u32, socket: Option<PathBuf>) -> std::io::Result<()> {
                 frames.tick().await;
                 dirty = true;
             }
-            // NOTE: the model is still while symbols load, but the spinner
+            // The model is still while symbols load, but the spinner
             // is not, so it is redrawn every frame until they arrive.
             _ = frames.tick(), if shell.animating() => dirty = true,
         }

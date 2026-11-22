@@ -1,4 +1,4 @@
-//! The acquisition service: one thread that owns the [`Session`].
+//! The acquisition service: one thread that owns the [`Session`](flambe_aquisition::Session).
 //!
 //! Three facts decide the shape:
 //!
@@ -19,18 +19,16 @@
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use flambe_aquisition::AcquisitionError;
 use futures::channel::oneshot;
-use tracing::{error, info, info_span, warn};
-
-use flambe_aquisition::{
-    AcquisitionError, Capture, CaptureId, FunctionSpec, Module, ProbeId, Session,
-};
 
 use crate::model::Target;
 
-/// How a session gets made. [`Session::attach`] in the binary; a session over
-/// `flambe_aquisition::testing::FakeBackend` in tests.
-pub type Connector = Arc<dyn Fn(u32) -> Result<Session, AcquisitionError> + Send + Sync>;
+/// How a session gets made. [`Session::attach`](flambe_aquisition::Session::attach)
+/// in the binary; a session over `flambe_aquisition::testing::FakeBackend` in
+/// tests.
+pub type Connector =
+    Arc<dyn Fn(u32) -> Result<flambe_aquisition::Session, AcquisitionError> + Send + Sync>;
 
 /// An acquisition failure, as the model will show it. Errors are transient, but
 /// these go straight into a `Notice`, so the message is an `Arc<str>` from the
@@ -44,21 +42,40 @@ pub enum Failure {
     /// back frozen, with everything drained before the end.
     Ended {
         message: Arc<str>,
-        capture: Option<Arc<Capture>>,
+        capture: Option<Arc<flambe_aquisition::Capture>>,
     },
 }
 
 type Reply<T> = oneshot::Sender<Result<T, Failure>>;
 
 enum Request {
-    Attach { pid: u32, reply: Reply<Target> },
-    Start { reply: Reply<CaptureId> },
-    Poll { reply: Reply<Option<Arc<Capture>>> },
-    Freeze { reply: Reply<Arc<Capture>> },
-    MainModule { reply: Reply<Module> },
-    Instrument { address: u64, reply: Reply<ProbeId> },
-    Uninstrument { probe: ProbeId, reply: Reply<()> },
-    Detach { reply: oneshot::Sender<()> },
+    Attach {
+        pid: u32,
+        reply: Reply<Target>,
+    },
+    Start {
+        reply: Reply<flambe_aquisition::CaptureId>,
+    },
+    Poll {
+        reply: Reply<Option<Arc<flambe_aquisition::Capture>>>,
+    },
+    Freeze {
+        reply: Reply<Arc<flambe_aquisition::Capture>>,
+    },
+    MainModule {
+        reply: Reply<flambe_aquisition::Module>,
+    },
+    Instrument {
+        address: u64,
+        reply: Reply<flambe_aquisition::ProbeId>,
+    },
+    Uninstrument {
+        probe: flambe_aquisition::ProbeId,
+        reply: Reply<()>,
+    },
+    Detach {
+        reply: oneshot::Sender<()>,
+    },
 }
 
 /// A handle to the acquisition thread. Clone it freely: every clone talks to
@@ -81,41 +98,41 @@ impl Acquisition {
     /// The production service: attaches with the platform's default backend.
     #[cfg(target_os = "macos")]
     pub fn live() -> std::io::Result<Acquisition> {
-        Acquisition::spawn(Arc::new(Session::attach))
+        Acquisition::spawn(Arc::new(flambe_aquisition::Session::attach))
     }
 
     pub async fn attach(&self, pid: u32) -> Result<Target, Failure> {
         self.ask(|reply| Request::Attach { pid, reply }).await
     }
 
-    pub async fn start(&self) -> Result<CaptureId, Failure> {
+    pub async fn start(&self) -> Result<flambe_aquisition::CaptureId, Failure> {
         self.ask(|reply| Request::Start { reply }).await
     }
 
     /// Drain and snapshot. `Ok(None)` when nothing is recording.
-    pub async fn poll(&self) -> Result<Option<Arc<Capture>>, Failure> {
+    pub async fn poll(&self) -> Result<Option<Arc<flambe_aquisition::Capture>>, Failure> {
         self.ask(|reply| Request::Poll { reply }).await
     }
 
-    pub async fn freeze(&self) -> Result<Arc<Capture>, Failure> {
+    pub async fn freeze(&self) -> Result<Arc<flambe_aquisition::Capture>, Failure> {
         self.ask(|reply| Request::Freeze { reply }).await
     }
 
     /// The target's main executable, whose functions the symbol browser
     /// lists. Cheap: reading its symbols is the caller's job, off this thread.
-    pub async fn main_module(&self) -> Result<Module, Failure> {
+    pub async fn main_module(&self) -> Result<flambe_aquisition::Module, Failure> {
         self.ask(|reply| Request::MainModule { reply }).await
     }
 
     /// Add the function at `address` to the instrumented set on the live
     /// target.
-    pub async fn instrument(&self, address: u64) -> Result<ProbeId, Failure> {
+    pub async fn instrument(&self, address: u64) -> Result<flambe_aquisition::ProbeId, Failure> {
         self.ask(|reply| Request::Instrument { address, reply })
             .await
     }
 
     /// Remove a probe from the instrumented set.
-    pub async fn uninstrument(&self, probe: ProbeId) -> Result<(), Failure> {
+    pub async fn uninstrument(&self, probe: flambe_aquisition::ProbeId) -> Result<(), Failure> {
         self.ask(|reply| Request::Uninstrument { probe, reply })
             .await
     }
@@ -144,7 +161,7 @@ fn failure(e: AcquisitionError) -> Failure {
     Failure::Failed(e.to_string().into())
 }
 
-type Attached = Option<(Session, tracing::Span)>;
+type Attached = Option<(flambe_aquisition::Session, tracing::Span)>;
 
 /// Turn a session call's result into a reply, logging a failure as `what`.
 ///
@@ -162,15 +179,15 @@ fn settle<T>(
     };
     let Some((mut session, span)) = attached.take_if(|_| e.ends_session()) else {
         if let Some((_, span)) = attached {
-            span.in_scope(|| error!("{what}: {e}"));
+            span.in_scope(|| tracing::error!("{what}: {e}"));
         }
         return Err(failure(e));
     };
     let _entered = span.enter();
-    error!(critical = true, "{what}: {e}; ending the session");
+    tracing::error!(critical = true, "{what}: {e}; ending the session");
     let capture = session.is_recording().then(|| session.freeze_drained());
     drop(session);
-    info!("detached");
+    tracing::info!("detached");
     Err(Failure::Ended {
         message: e.to_string().into(),
         capture,
@@ -205,7 +222,7 @@ impl PollTimes {
                 .copied()
                 .unwrap_or_default()
         };
-        info!(
+        tracing::info!(
             polls = self.times.len(),
             rate_hz = format!("{:.1}", self.times.len() as f64 / recorded.as_secs_f64()),
             p50_ms = format!("{:.2}", at(0.5).as_secs_f64() * 1e3),
@@ -225,67 +242,24 @@ fn run(connector: Connector, inbox: mpsc::Receiver<Request>) {
     while let Ok(request) = inbox.recv() {
         match request {
             Request::Attach { pid, reply } => {
-                if attached.is_some() {
-                    let _ =
-                        reply.send(Err(Failure::Failed("already attached to a process".into())));
-                    continue;
-                }
-                let span = info_span!("session", pid);
-                let result = span.in_scope(|| connector(pid));
-                let _ = reply.send(match result {
-                    Ok(session) => {
-                        let target = Target {
-                            pid,
-                            backend: session.backend_info().clone(),
-                        };
-                        span.in_scope(|| info!(backend = %target.backend.name, "attached"));
-                        attached = Some((session, span));
-                        Ok(target)
-                    }
-                    Err(e) => {
-                        span.in_scope(|| error!("could not attach: {e}"));
-                        Err(failure(e))
-                    }
-                });
+                let _ = reply.send(attach(&connector, &mut attached, pid));
             }
             Request::Start { reply } => {
-                let result = match attached.as_mut() {
-                    Some((session, span)) => {
-                        let _entered = span.enter();
-                        polls.start();
-                        session.start_capture()
-                    }
-                    None => Err(AcquisitionError::NotAttached),
-                };
+                let result = in_session(&mut attached, |session| {
+                    polls.start();
+                    session.start_capture()
+                });
                 let _ = reply.send(settle(&mut attached, result, "could not start recording"));
             }
             Request::Poll { reply } => {
-                let result = match attached.as_mut() {
-                    Some((session, span)) if session.is_recording() => {
-                        let _entered = span.enter();
-                        let began = Instant::now();
-                        let result = session.poll();
-                        polls.times.push(began.elapsed());
-                        result.map(Some)
-                    }
-                    _ => Ok(None),
-                };
-                let result = settle(&mut attached, result, "drain failed");
-                if let Err(Failure::Ended { .. }) = result {
-                    polls.report();
-                }
-                let _ = reply.send(result);
+                let _ = reply.send(poll(&mut attached, &mut polls));
             }
             Request::Freeze { reply } => {
-                let result = match attached.as_mut() {
-                    Some((session, span)) => {
-                        let _entered = span.enter();
-                        let result = session.freeze();
-                        polls.report();
-                        result
-                    }
-                    None => Err(AcquisitionError::NotAttached),
-                };
+                let result = in_session(&mut attached, |session| {
+                    let result = session.freeze();
+                    polls.report();
+                    result
+                });
                 let _ = reply.send(settle(
                     &mut attached,
                     result,
@@ -293,51 +267,104 @@ fn run(connector: Connector, inbox: mpsc::Receiver<Request>) {
                 ));
             }
             Request::MainModule { reply } => {
-                let result = match attached.as_ref() {
-                    Some((session, _)) => session.main_module().ok_or_else(|| {
+                let result = in_session(&mut attached, |session| {
+                    session.main_module().ok_or_else(|| {
                         AcquisitionError::SymbolNotFound("the main executable".into())
-                    }),
-                    None => Err(AcquisitionError::NotAttached),
-                };
+                    })
+                });
                 let _ = reply.send(settle(&mut attached, result, "no main executable"));
             }
             Request::Instrument { address, reply } => {
-                let result = match attached.as_mut() {
-                    Some((session, span)) => {
-                        let _entered = span.enter();
-                        session
-                            .instrument(&FunctionSpec::Address(address))
-                            .map(|instrumented| instrumented.probe)
-                    }
-                    None => Err(AcquisitionError::NotAttached),
-                };
+                let result = in_session(&mut attached, |session| {
+                    session
+                        .instrument(&flambe_aquisition::FunctionSpec::Address(address))
+                        .map(|instrumented| instrumented.probe)
+                });
                 let _ = reply.send(settle(&mut attached, result, "could not instrument"));
             }
             Request::Uninstrument { probe, reply } => {
-                let result = match attached.as_mut() {
-                    Some((session, span)) => {
-                        let _entered = span.enter();
-                        let result = session.uninstrument(probe);
-                        if result.is_ok() {
-                            info!(probe = probe.0, "uninstrumented");
-                        }
-                        result
+                let result = in_session(&mut attached, |session| {
+                    let result = session.uninstrument(probe);
+                    if result.is_ok() {
+                        tracing::info!(probe = probe.0, "uninstrumented");
                     }
-                    None => Err(AcquisitionError::NotAttached),
-                };
+                    result
+                });
                 let _ = reply.send(settle(&mut attached, result, "could not uninstrument"));
             }
             Request::Detach { reply } => {
-                if let Some((session, span)) = attached.take() {
-                    let _entered = span.enter();
-                    if session.is_recording() {
-                        warn!("detaching while recording; the capture is discarded");
-                    }
-                    drop(session);
-                    info!("detached");
-                }
+                detach(&mut attached);
                 let _ = reply.send(());
             }
         }
     }
+}
+
+/// Run `call` on the session, inside its span, or fail with
+/// [`AcquisitionError::NotAttached`] if there is none.
+fn in_session<T>(
+    attached: &mut Attached,
+    call: impl FnOnce(&mut flambe_aquisition::Session) -> Result<T, AcquisitionError>,
+) -> Result<T, AcquisitionError> {
+    let Some((session, span)) = attached.as_mut() else {
+        return Err(AcquisitionError::NotAttached);
+    };
+    let _entered = span.enter();
+    call(session)
+}
+
+/// Attach to `pid` through `connector`, unless a process is attached already.
+fn attach(connector: &Connector, attached: &mut Attached, pid: u32) -> Result<Target, Failure> {
+    if attached.is_some() {
+        return Err(Failure::Failed("already attached to a process".into()));
+    }
+    let span = tracing::info_span!("session", pid);
+    let session = span.in_scope(|| connector(pid)).map_err(|e| {
+        span.in_scope(|| tracing::error!("could not attach: {e}"));
+        failure(e)
+    })?;
+    let target = Target {
+        pid,
+        backend: session.backend_info().clone(),
+    };
+    span.in_scope(|| tracing::info!(backend = %target.backend.name, "attached"));
+    *attached = Some((session, span));
+    Ok(target)
+}
+
+/// Drain the capture being recorded, timing the drain. `None` if nothing is
+/// recording.
+fn poll(
+    attached: &mut Attached,
+    polls: &mut PollTimes,
+) -> Result<Option<Arc<flambe_aquisition::Capture>>, Failure> {
+    let result = match attached.as_mut() {
+        Some((session, span)) if session.is_recording() => {
+            let _entered = span.enter();
+            let began = Instant::now();
+            let result = session.poll();
+            polls.times.push(began.elapsed());
+            result.map(Some)
+        }
+        _ => Ok(None),
+    };
+    let result = settle(attached, result, "drain failed");
+    if let Err(Failure::Ended { .. }) = result {
+        polls.report();
+    }
+    result
+}
+
+/// Let go of the target, if there is one. A capture still recording is
+/// discarded.
+fn detach(attached: &mut Attached) {
+    let Some((session, span)) = attached.take() else {
+        return;
+    };
+    let _entered = span.enter();
+    if session.is_recording() {
+        tracing::warn!("detaching while recording; the capture is discarded");
+    }
+    drop(session);
+    tracing::info!("detached");
 }

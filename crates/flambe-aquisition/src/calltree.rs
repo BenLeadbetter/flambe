@@ -31,14 +31,14 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use rpds::{RedBlackTreeMapSync, VectorSync};
-
-use crate::capture::{Capture, CaptureId, FunctionStats, function_stats};
-use crate::clock::DurationNanos;
-use crate::event::EventKind;
-use crate::intern::FuncId;
-use crate::thread::ThreadId;
-use crate::window::Window;
+use crate::{
+    capture::{Capture, CaptureId, FunctionStats, function_stats},
+    clock::DurationNanos,
+    event::EventKind,
+    intern::FuncId,
+    thread::ThreadId,
+    window::Window,
+};
 
 /// Index into a [`CallTree`]'s nodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -57,7 +57,7 @@ pub struct CallTreeNode {
     pub self_samples: u64,
     /// Samples caught anywhere in this node's subtree, including itself.
     pub total_samples: u64,
-    pub children: VectorSync<NodeId>,
+    pub children: rpds::VectorSync<NodeId>,
     /// Exact statistics from instrumentation, when this node's function was
     /// instrumented. `None` means "not instrumented", never "measured nothing".
     ///
@@ -75,8 +75,8 @@ pub struct CallTreeNode {
 /// A call tree built from the samples a window selects.
 #[derive(Debug, Clone)]
 pub struct CallTree {
-    nodes: VectorSync<CallTreeNode>,
-    roots: VectorSync<NodeId>,
+    nodes: rpds::VectorSync<CallTreeNode>,
+    roots: rpds::VectorSync<NodeId>,
     total_samples: u64,
     /// What this tree is a projection of. See the module docs.
     provenance: Provenance,
@@ -115,7 +115,7 @@ impl CallTree {
     pub fn per_thread(
         capture: &Capture,
         window: &Window,
-    ) -> RedBlackTreeMapSync<ThreadId, CallTree> {
+    ) -> rpds::RedBlackTreeMapSync<ThreadId, CallTree> {
         window
             .threads(capture)
             .map(|id| (id, Builder::new(capture, window, Some(id)).run()))
@@ -290,7 +290,7 @@ impl<'a> Builder<'a> {
             depth,
             self_samples: 0,
             total_samples: 0,
-            children: VectorSync::new_sync(),
+            children: rpds::VectorSync::new_sync(),
             exact: None,
         });
         match parent {

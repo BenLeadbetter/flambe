@@ -16,8 +16,8 @@ use flambe_app::viewport::{self, Viewport};
 use flambe_app::{
     Action, Command, FrameRef, Functions, Model, Op, Pane, Phase, Probe, Severity, Tab, reduce,
 };
-use flambe_aquisition::testing::{BASE, Scripted, session_with};
-use flambe_aquisition::{CallRef, FunctionEntry, FunctionList, FunctionSpec, ProbeId, ThreadId};
+use flambe_aquisition::ProbeId;
+use flambe_aquisition::testing::{BASE, Scripted};
 
 /// Apply actions in turn, collecting the commands they asked for.
 fn run(model: Model, actions: impl IntoIterator<Item = Action>) -> (Model, Vec<Command>) {
@@ -205,7 +205,7 @@ fn quitting_while_detached_is_immediate() {
 /// Idle over a frozen capture in which thread 259 called a function twice,
 /// the first time calling it again inside.
 fn frozen() -> Model {
-    let mut session = session_with(
+    let mut session = flambe_aquisition::testing::session_with(
         vec![
             Scripted::Enter(0, 259, 1_100),
             Scripted::Enter(0, 259, 1_200),
@@ -217,7 +217,7 @@ fn frozen() -> Model {
         0,
     );
     session
-        .instrument(&FunctionSpec::Address(BASE + 0x20))
+        .instrument(&flambe_aquisition::FunctionSpec::Address(BASE + 0x20))
         .expect("instrument");
     let id = session.start_capture().expect("start");
     let snapshot = session.poll().expect("poll");
@@ -235,15 +235,15 @@ fn frozen() -> Model {
     model
 }
 
-fn call(depth: usize, index: usize) -> CallRef {
-    CallRef {
-        thread: ThreadId(259),
+fn call(depth: usize, index: usize) -> flambe_aquisition::CallRef {
+    flambe_aquisition::CallRef {
+        thread: flambe_aquisition::ThreadId(259),
         depth,
         index,
     }
 }
 
-fn select(call: CallRef) -> Action {
+fn select(call: flambe_aquisition::CallRef) -> Action {
     Action::SelectCall {
         call: Some(call),
         viewport: None,
@@ -272,8 +272,8 @@ fn a_call_the_capture_does_not_hold_is_not_selected() {
     for missing in [
         call(0, 2),
         call(2, 0),
-        CallRef {
-            thread: ThreadId(1),
+        flambe_aquisition::CallRef {
+            thread: flambe_aquisition::ThreadId(1),
             ..call(0, 0)
         },
     ] {
@@ -328,7 +328,7 @@ fn stacked() -> Model {
         timestamp,
         stack,
     };
-    let mut session = session_with(
+    let mut session = flambe_aquisition::testing::session_with(
         vec![
             Scripted::Stack {
                 id: 1,
@@ -346,7 +346,7 @@ fn stacked() -> Model {
         0,
     );
     session
-        .instrument(&FunctionSpec::Address(BASE + 0x20))
+        .instrument(&flambe_aquisition::FunctionSpec::Address(BASE + 0x20))
         .expect("instrument");
     let id = session.start_capture().expect("start");
     let (model, _) = run(
@@ -391,7 +391,7 @@ fn selecting_a_call_shows_how_its_function_was_reached() {
     assert_eq!((way.calls, way.this_call), (2, true));
     let frames = way.frames.as_ref().expect("captured");
     let names: Vec<&str> = frames.iter().map(|f| &*f.name).collect();
-    // NOTE: the scripted module has no symbols, so a frame is named by where
+    // The scripted module has no symbols, so a frame is named by where
     // it is, and where its function starts is not known: it cannot be
     // instrumented.
     assert_eq!(names, ["fake+0x20f", "fake+0x30f"]);
@@ -676,12 +676,12 @@ fn a_session_ending_keeps_the_capture_and_lets_a_waiting_quit_finish() {
 
 // ── The symbol browser and the instrumented set ──────────────────────────────
 
-fn functions() -> FunctionList {
-    let entry = |name: &str, address| FunctionEntry {
+fn functions() -> flambe_aquisition::FunctionList {
+    let entry = |name: &str, address| flambe_aquisition::FunctionEntry {
         name: name.into(),
         address,
     };
-    FunctionList::new(
+    flambe_aquisition::FunctionList::new(
         "demo".into(),
         vec![
             entry("render_frame", 0x10),
@@ -838,7 +838,7 @@ fn the_first_matches_are_listed_and_the_filter_stays_pending_for_the_rest() {
     assert!(model.browser.partial);
     assert!(model.browser.pending());
 
-    // NOTE: first matches are not everything the filter shows, so the next
+    // First matches are not everything the filter shows, so the next
     // filter cannot be searched for among them.
     let (_, next) = run(model.clone(), [Action::SetFilter("update_n".into())]);
     let [Command::Filter { within, .. }] = &next[..] else {
@@ -1355,7 +1355,12 @@ fn listing_only_the_instrumented_set_outlives_the_target() {
             Action::FunctionsLoaded(Ok(functions())),
         ],
     );
-    assert!(!commands.iter().any(|c| matches!(c, Command::Filter { .. })));
+    for command in &commands {
+        assert!(
+            !matches!(command, Command::Filter { .. }),
+            "no filter: {command:?}"
+        );
+    }
     assert!(!model.browser.pending());
     assert_eq!(listed(&model), [] as [&str; 0], "the probes went with it");
 }

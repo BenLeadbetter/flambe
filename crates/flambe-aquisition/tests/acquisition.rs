@@ -16,7 +16,7 @@
 //! * each instrumented call carries the stack it was made from, uninstrumented
 //!   callers included.
 //!
-//! NOTE: the agent no longer samples stacks (docs/design.md, 2026-11-13), so no
+//! The agent no longer samples stacks (docs/design.md, 2026-11-13), so no
 //! capture here holds an `EventKind::Sample`. The stacks it takes are the
 //! probe's, at each instrumented function's entry (docs/spike-call-stacks.md).
 
@@ -178,7 +178,8 @@ fn the_m0_criterion_holds_through_the_backend_trait() {
         .collect();
     let b = by_name["flambe_probe_b"];
     let c = by_name["flambe_probe_c"];
-    assert!(b.calls > 10 && c.calls > 10, "too few calls: {by_name:#?}");
+    assert!(b.calls > 10, "too few calls to b: {by_name:#?}");
+    assert!(c.calls > 10, "too few calls to c: {by_name:#?}");
     assert!(
         b.total >= c.total,
         "b encloses c, so it cannot have taken less time: {by_name:#?}"
@@ -340,7 +341,7 @@ fn each_call_carries_the_stack_it_was_made_from() {
         .instrument(&FunctionSpec::Name("flambe_probe_c".into()))
         .expect("instrument c");
 
-    // NOTE: twice, because a probe sends a stack once per thread and refers to
+    // Twice, because a probe sends a stack once per thread and refers to
     // it by id from then on, so the second capture's calls name stacks that
     // were sent during the first.
     for n in 0..2 {
@@ -348,10 +349,12 @@ fn each_call_carries_the_stack_it_was_made_from() {
         let capture = capture.as_ref();
         let c = callers(capture, "flambe_probe_c");
 
-        assert!(
-            c.iter().all(|(frames, _)| frames.is_some()),
-            "capture {n}: every call's stack is captured: {c:#?}"
-        );
+        for (frames, calls) in &c {
+            assert!(
+                frames.is_some(),
+                "capture {n}: {calls} calls without a stack: {c:#?}"
+            );
+        }
         assert_eq!(session.stats().calls_without_stack, 0, "capture {n}");
         let through_b = calls_from(&c, &["flambe_probe_b", "flambe_probe_a"]);
         let through_detour = calls_from(&c, &["flambe_detour"]);
@@ -360,7 +363,7 @@ fn each_call_carries_the_stack_it_was_made_from() {
             through_detour > 10,
             "capture {n}: through the detour: {c:#?}"
         );
-        // NOTE: the loops take each way once, so the two are about even.
+        // The loops take each way once, so the two are about even.
         assert!(
             through_b.abs_diff(through_detour) * 4 < through_b + through_detour,
             "capture {n}: {through_b} through b, {through_detour} through the detour"
@@ -436,10 +439,12 @@ fn a_stack_stopped_at_an_instrumented_caller_is_joined_to_its_stack() {
     let c = callers(&capture, "flambe_probe_c");
     for (frames, _) in b.iter().chain(&c) {
         let frames = frames.as_ref().expect("every stack is captured");
-        assert!(
-            !frames.iter().any(|f| f.starts_with('<')),
-            "no placeholder frame: {frames:?}"
-        );
+        for frame in frames {
+            assert!(
+                !frame.starts_with('<'),
+                "placeholder frame {frame} in {frames:?}"
+            );
+        }
     }
     assert!(calls_from(&c, &["flambe_detour"]) > 10, "{c:#?}");
 
@@ -502,10 +507,12 @@ fn the_assembled_walk_finds_what_the_c_walk_finds() {
     for frames in assembled.keys() {
         let descents = frames.iter().filter(|f| *f == "flambe_descend").count();
         assert_eq!(descents, 20, "{frames:?}");
-        assert!(
-            !frames.iter().any(|f| f.starts_with('<')),
-            "no placeholder frame: {frames:?}"
-        );
+        for frame in frames {
+            assert!(
+                !frame.starts_with('<'),
+                "placeholder frame {frame} in {frames:?}"
+            );
+        }
     }
 }
 
@@ -609,7 +616,7 @@ fn dropping_a_recording_session_leaves_the_target_running() {
         std::thread::sleep(Duration::from_millis(50));
         session.poll().expect("poll");
         drop(session);
-        // NOTE: a thread left running in freed agent code takes a moment to
+        // A thread left running in freed agent code takes a moment to
         // get there.
         std::thread::sleep(Duration::from_millis(100));
         if let Some(status) = target.exited() {
@@ -708,7 +715,9 @@ fn without_shared_memory_events_still_arrive_over_rpc() {
         calls_from(&c, &["flambe_probe_b", "flambe_probe_a"]) > 10,
         "stacks arrive over RPC too: {c:#?}"
     );
-    assert!(c.iter().all(|(frames, _)| frames.is_some()), "{c:#?}");
+    for (frames, calls) in &c {
+        assert!(frames.is_some(), "{calls} calls without a stack: {c:#?}");
+    }
 }
 
 /// A thread's own name (`pthread_setname_np`) reaches the capture, by either

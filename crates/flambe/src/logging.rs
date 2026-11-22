@@ -14,11 +14,6 @@
 
 use std::path::PathBuf;
 
-use tracing_appender::non_blocking::WorkerGuard;
-use tracing_subscriber::EnvFilter;
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::util::SubscriberInitExt;
-
 pub const SUBSYSTEM: &str = "dev.flambe";
 
 /// `~/Library/Logs/flambe`, where Console.app looks for user logs.
@@ -31,13 +26,16 @@ pub fn log_dir() -> PathBuf {
 
 /// Install the subscriber. Keep the returned guard alive for the life of the
 /// process: dropping it flushes and stops the file writer.
-pub fn init() -> std::io::Result<WorkerGuard> {
+pub fn init() -> std::io::Result<tracing_appender::non_blocking::WorkerGuard> {
+    use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+
     let dir = log_dir();
     std::fs::create_dir_all(&dir)?;
     let (file, guard) =
         tracing_appender::non_blocking(tracing_appender::rolling::daily(&dir, "flambe.log"));
 
-    let filter = EnvFilter::try_from_env("FLAMBE_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = tracing_subscriber::EnvFilter::try_from_env("FLAMBE_LOG")
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     let registry = tracing_subscriber::registry().with(filter).with(
         tracing_subscriber::fmt::layer()
             .with_writer(file)

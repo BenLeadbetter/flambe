@@ -109,10 +109,12 @@ fn validate(profile: &Profile) {
         );
     }
     for (i, &resource) in funcs.resource.iter().enumerate() {
-        assert!(
-            resource == -1 || (resource as usize) < shared.resource_table.length,
-            "funcTable.resource[{i}] = {resource} is not a resource"
-        );
+        if resource != -1 {
+            assert!(
+                (resource as usize) < shared.resource_table.length,
+                "funcTable.resource[{i}] = {resource} is not a resource"
+            );
+        }
     }
     for (i, &func) in frames.func.iter().enumerate() {
         assert!(
@@ -144,14 +146,22 @@ fn validate(profile: &Profile) {
         if flags & frame_flag::HAS_ADDRESS != 0 {
             let lib = frames.lib[i];
             assert!(
-                lib >= 0 && (lib as usize) < profile.libs.len(),
+                lib >= 0,
+                "frameTable.lib[{i}] = {lib} is negative, but HasAddress is set"
+            );
+            assert!(
+                (lib as usize) < profile.libs.len(),
                 "frameTable.lib[{i}] = {lib} is not a lib, but HasAddress is set"
             );
         }
         if flags & frame_flag::HAS_ORIGINAL_LOCATION != 0 {
             let original = frames.original_location[i];
             assert!(
-                original >= 0 && (original as usize) < shared.source_location_table.length,
+                original >= 0,
+                "frameTable.originalLocation[{i}] = {original} is negative"
+            );
+            assert!(
+                (original as usize) < shared.source_location_table.length,
                 "frameTable.originalLocation[{i}] = {original} has nothing to point at"
             );
         }
@@ -655,11 +665,9 @@ fn a_foreign_frame_address_counts_only_when_its_flag_says_so() {
 
     // Unflagged, the address is a placeholder and must not become an offset.
     let (reimported, _) = import(&profile).expect("import");
-    assert!(
-        identities(&reimported)
-            .iter()
-            .all(|(_, _, offset)| offset.is_none())
-    );
+    for identity in identities(&reimported) {
+        assert_eq!(identity.2, None, "{identity:?}");
+    }
 
     // Flagged, it is the frame's real address relative to its lib.
     let frames = &mut profile.shared.frame_table;

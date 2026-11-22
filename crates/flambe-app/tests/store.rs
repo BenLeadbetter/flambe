@@ -13,9 +13,8 @@ use flambe_app::reducer::FIRST_MATCHES;
 use flambe_app::{
     Acquisition, Action, Deps, Functions, Model, Phase, Probe, Severity, Store, store,
 };
-use flambe_aquisition::testing::{BASE, Scripted, session_with};
-use flambe_aquisition::{AcquisitionError, FunctionEntry, FunctionList};
-use uniflow::{Dispatch, Read};
+use flambe_aquisition::testing::{BASE, session_with};
+use uniflow::Dispatch;
 
 fn start_executor() {
     // NOTE: the executor is process-global and every test calls this; only the
@@ -35,6 +34,8 @@ fn fake_store() -> Store {
 
 /// Wait for the model to satisfy `pred`, or fail with what it looked like.
 async fn wait_until(store: &Store, what: &str, pred: impl Fn(&Model) -> bool) -> Model {
+    use uniflow::Read;
+
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         let model = store.get();
@@ -51,6 +52,8 @@ async fn wait_until(store: &Store, what: &str, pred: impl Fn(&Model) -> bool) ->
 
 #[tokio::test(flavor = "multi_thread")]
 async fn space_records_and_space_freezes_through_the_real_session() {
+    use uniflow::Read;
+
     let store = fake_store();
 
     let generations = Arc::new(Mutex::new(Vec::new()));
@@ -91,10 +94,9 @@ async fn space_records_and_space_freezes_through_the_real_session() {
     assert!(Arc::ptr_eq(store.get().capture.as_ref().unwrap(), &frozen));
 
     let generations = generations.lock().unwrap().clone();
-    assert!(
-        generations.windows(2).all(|w| w[0] < w[1]),
-        "generations only rise: {generations:?}"
-    );
+    for pair in generations.windows(2) {
+        assert!(pair[0] < pair[1], "generations only rise: {generations:?}");
+    }
     assert!(
         generations.len() >= 3,
         "several snapshots and a freeze: {generations:?}"
@@ -125,7 +127,7 @@ async fn recording_again_makes_a_new_capture() {
 async fn a_failed_attach_is_a_notice_not_a_crash() {
     start_executor();
     let acquisition = Acquisition::spawn(Arc::new(|pid| {
-        Err(AcquisitionError::Attach {
+        Err(flambe_aquisition::AcquisitionError::Attach {
             pid,
             message: "no such process".into(),
         })
@@ -164,7 +166,7 @@ async fn the_target_exiting_mid_recording_ends_the_session_and_keeps_the_capture
     start_executor();
     let acquisition = Acquisition::spawn(Arc::new(|_pid| {
         let mut script = support::three_states();
-        script.push(Scripted::TargetExits);
+        script.push(flambe_aquisition::testing::Scripted::TargetExits);
         Ok(session_with(script, 0))
     }))
     .expect("acquisition thread");
@@ -197,13 +199,13 @@ async fn attaching_reads_the_functions_and_i_instruments_one_on_the_session() {
     let mut deps = Deps::new(acquisition);
     let read_from = Arc::new(Mutex::new(None));
     let seen = read_from.clone();
-    // NOTE: the scripted backend's module has no file, so the real reader
+    // The scripted backend's module has no file, so the real reader
     // would fail. This stands in for it, and records what it was asked for.
     deps.functions = Arc::new(move |module| {
         *seen.lock().unwrap() = Some(module.name.to_string());
-        Ok(FunctionList::new(
+        Ok(flambe_aquisition::FunctionList::new(
             module.name.clone(),
-            vec![FunctionEntry {
+            vec![flambe_aquisition::FunctionEntry {
                 name: "update_scene".into(),
                 address: BASE + 0x1000,
             }],
@@ -245,16 +247,19 @@ async fn a_batch_puts_a_probe_on_each_function_and_takes_them_all_off() {
     .expect("acquisition thread");
     let mut deps = Deps::new(acquisition);
     let addresses = [BASE + 0x1000, BASE + 0x2000, BASE + 0x3000];
-    deps.functions = Arc::new(move |module| {
-        let entries = addresses
-            .iter()
-            .enumerate()
-            .map(|(i, &address)| FunctionEntry {
-                name: format!("f{i}").into(),
-                address,
+    deps.functions =
+        Arc::new(move |module| {
+            let entries = addresses.iter().enumerate().map(|(i, &address)| {
+                flambe_aquisition::FunctionEntry {
+                    name: format!("f{i}").into(),
+                    address,
+                }
             });
-        Ok(FunctionList::new(module.name.clone(), entries.collect()))
-    });
+            Ok(flambe_aquisition::FunctionList::new(
+                module.name.clone(),
+                entries.collect(),
+            ))
+        });
     let store = store(deps);
 
     store.dispatch(Action::Attach(4242));
@@ -284,6 +289,8 @@ async fn a_batch_puts_a_probe_on_each_function_and_takes_them_all_off() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_filter_is_scanned_off_the_store_and_its_answer_arrives_in_two_parts() {
+    use uniflow::Read;
+
     start_executor();
     let acquisition = Acquisition::spawn(Arc::new(|_pid| {
         Ok(session_with(support::three_states(), 0))
@@ -293,11 +300,14 @@ async fn a_filter_is_scanned_off_the_store_and_its_answer_arrives_in_two_parts()
     // Enough functions that a scan reports its first matches before the rest:
     // `f00000` to `f19999`.
     deps.functions = Arc::new(|module| {
-        let entries = (0..20_000u64).map(|i| FunctionEntry {
+        let entries = (0..20_000u64).map(|i| flambe_aquisition::FunctionEntry {
             name: format!("f{i:05}").into(),
             address: BASE + i,
         });
-        Ok(FunctionList::new(module.name.clone(), entries.collect()))
+        Ok(flambe_aquisition::FunctionList::new(
+            module.name.clone(),
+            entries.collect(),
+        ))
     });
     let store = store(deps);
 
@@ -319,7 +329,7 @@ async fn a_filter_is_scanned_off_the_store_and_its_answer_arrives_in_two_parts()
     .await;
 
     store.dispatch(Action::SetFilter("f".into()));
-    // NOTE: the dispatch is asynchronous, so wait for the filter itself too.
+    // The dispatch is asynchronous, so wait for the filter itself too.
     let settled = |m: &Model, filter: &str| &*m.browser.filter == filter && !m.browser.pending();
     let model = wait_until(&store, "the scan", |m| settled(m, "f")).await;
     assert_eq!(&*model.browser.shown_for, "f");

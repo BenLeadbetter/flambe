@@ -16,11 +16,12 @@
 use std::sync::Arc;
 
 use flambe_flat::FlatMap;
-use rpds::{RedBlackTreeMapSync, VectorSync};
 
-use crate::clock::Nanos;
-use crate::event::{Event, EventKind, RunState};
-use crate::thread::ThreadId;
+use crate::{
+    clock::Nanos,
+    event::{Event, EventKind, RunState},
+    thread::ThreadId,
+};
 
 /// One polled run state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,7 +37,7 @@ const BLOCK: usize = 1024;
 /// snapshot shares every full block.
 #[derive(Debug, Clone, Default)]
 pub struct StateRow {
-    blocks: VectorSync<Arc<[State]>>,
+    blocks: rpds::VectorSync<Arc<[State]>>,
     len: usize,
 }
 
@@ -56,7 +57,7 @@ impl StateRow {
             .blocks
             .iter()
             .position(|b| b.last().is_some_and(|s| s.at >= at));
-        // NOTE: `position` over the blocks is linear in the number of blocks,
+        // `position` over the blocks is linear in the number of blocks,
         // a thousandth of the states; the search within a block is binary.
         let (block, skip) = match first {
             Some(i) => (i, self.blocks[i].partition_point(|s| s.at < at)),
@@ -97,7 +98,7 @@ impl StateRow {
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct StateIndex {
-    threads: RedBlackTreeMapSync<ThreadId, StateRow>,
+    threads: rpds::RedBlackTreeMapSync<ThreadId, StateRow>,
 }
 
 impl StateIndex {
@@ -109,7 +110,7 @@ impl StateIndex {
 /// A row as it is filled: sealed blocks and the one being filled.
 #[derive(Debug, Default)]
 struct Filling {
-    sealed: VectorSync<Arc<[State]>>,
+    sealed: rpds::VectorSync<Arc<[State]>>,
     tail: Vec<State>,
     len: usize,
     last: Nanos,

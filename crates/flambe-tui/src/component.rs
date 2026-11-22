@@ -2,13 +2,13 @@
 //!
 //! A component sees the application through two things only:
 //!
-//! * **its props going down**, a [`Reader`] zoomed out of the model's
+//! * **its props going down**, a [`Reader`](uniflow::Reader) zoomed out of the model's
 //!   `Reader<Model>`. Props are stored values (plain data, `Arc`, `rpds`), so a
 //!   change is noticed by a cheap `==` and nothing is redrawn for a model change
 //!   the component does not show;
-//! * **its own actions going up**, through a [`Context`] mapped onto the
-//!   store's. A component action becomes an [`Intent`], never an arbitrary
-//!   [`Action`], so a component can ask for nothing a remote client cannot.
+//! * **its own actions going up**, through a [`Context`](uniflow::Context) mapped onto the
+//!   store's. A component action becomes an [`Intent`](flambe_app::Intent), never an arbitrary
+//!   [`Action`](flambe_app::Action), so a component can ask for nothing a remote client cannot.
 //!
 //! Everything a component decides is a pure function of its props: which
 //! action a key means ([`Component::on_key`]) and what is drawn
@@ -25,12 +25,8 @@
 
 use std::cell::RefCell;
 
-use crossterm::event::KeyEvent;
-use flambe_app::{Action, Intent, Model};
-use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use uniflow::{Context, Deps, Read, Reader, Value};
 
 /// A piece of the UI.
 ///
@@ -38,9 +34,9 @@ use uniflow::{Context, Deps, Read, Reader, Value};
 /// (from the model) and its view (layout from the last draw), never in `self`.
 pub trait Component {
     /// What the component draws, selected from the model.
-    type Props: Value;
+    type Props: uniflow::Value;
     /// What the component can ask for.
-    type Action: Into<Intent> + Send + 'static;
+    type Action: Into<flambe_app::Intent> + Send + 'static;
     /// Layout remembered from the last draw, such as how wide the lanes were.
     ///
     /// NOTE: layout, not model state. It is what turns "one column right" into
@@ -59,7 +55,7 @@ pub trait Component {
     const CACHED: bool = false;
 
     /// The selector: the part of the model this component shows.
-    fn props(model: &Model) -> Self::Props;
+    fn props(model: &flambe_app::Model) -> Self::Props;
 
     /// The zoom: a reader of this component's props.
     ///
@@ -68,7 +64,7 @@ pub trait Component {
     /// props are expensive to build overrides this to zoom in two stages: a
     /// cheap select of its inputs, then the costly `map`, which then reruns
     /// only when those inputs change.
-    fn zoom(model: &Reader<Model>) -> Reader<Self::Props> {
+    fn zoom(model: &uniflow::Reader<flambe_app::Model>) -> uniflow::Reader<Self::Props> {
         model.map(|m| Self::props(&m))
     }
 
@@ -76,33 +72,38 @@ pub trait Component {
     fn key(props: &Self::Props) -> Self::Key;
 
     /// The action a key means, if any. Pure.
-    fn on_key(props: &Self::Props, view: &Self::View, key: KeyEvent) -> Option<Self::Action>;
+    fn on_key(
+        props: &Self::Props,
+        view: &Self::View,
+        key: crossterm::event::KeyEvent,
+    ) -> Option<Self::Action>;
 
     /// Draw `props` into `area`, remembering any layout in `view`. Pure apart
     /// from the frame it draws into.
-    fn render(props: &Self::Props, view: &mut Self::View, frame: &mut Frame, area: Rect);
+    fn render(props: &Self::Props, view: &mut Self::View, frame: &mut ratatui::Frame, area: Rect);
 
     /// Draw over what `render` drew, every draw, cached or not. Pure apart
     /// from the frame it draws into. It reads the layout `render` left in
     /// `view`, and draws nothing by default.
-    fn overlay(_props: &Self::Props, _view: &Self::View, _frame: &mut Frame, _area: Rect) {}
+    fn overlay(_props: &Self::Props, _view: &Self::View, _frame: &mut ratatui::Frame, _area: Rect) {
+    }
 }
 
 /// The action of a component that asks for nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoAction {}
 
-impl From<NoAction> for Intent {
-    fn from(never: NoAction) -> Intent {
+impl From<NoAction> for flambe_app::Intent {
+    fn from(never: NoAction) -> flambe_app::Intent {
         match never {}
     }
 }
 
 /// A component wired to a store: its zoomed reader, its mapped context and its
 /// view. The only place a component meets uniflow.
-pub struct Mounted<C: Component, D: Deps = ()> {
-    props: Reader<C::Props>,
-    context: Context<C::Action, D>,
+pub struct Mounted<C: Component, D: uniflow::Deps = ()> {
+    props: uniflow::Reader<C::Props>,
+    context: uniflow::Context<C::Action, D>,
     view: RefCell<C::View>,
     /// The base layer from the last draw, for a [cached](Component::CACHED)
     /// component.
@@ -116,23 +117,30 @@ struct Drawn<K> {
     cells: Buffer,
 }
 
-impl<C: Component, D: Deps> Mounted<C, D> {
-    pub fn new(model: &Reader<Model>, context: &Context<Action, D>) -> Self {
+impl<C: Component, D: uniflow::Deps> Mounted<C, D> {
+    pub fn new(
+        model: &uniflow::Reader<flambe_app::Model>,
+        context: &uniflow::Context<flambe_app::Action, D>,
+    ) -> Self {
         Mounted {
             props: C::zoom(model),
-            context: context.map(|action: C::Action| Action::from(action.into())),
+            context: context.map(|action: C::Action| flambe_app::Action::from(action.into())),
             view: RefCell::new(C::View::default()),
             drawn: RefCell::new(None),
         }
     }
 
     pub fn props(&self) -> C::Props {
+        use uniflow::Read;
+
         self.props.get()
     }
 
     /// Dispatch whatever this key means to the component. Returns whether it
     /// meant anything.
-    pub fn handle_key(&self, key: KeyEvent) -> bool {
+    pub fn handle_key(&self, key: crossterm::event::KeyEvent) -> bool {
+        use uniflow::Read;
+
         let action = C::on_key(&self.props.get(), &self.view.borrow(), key);
         match action {
             Some(action) => {
@@ -143,7 +151,9 @@ impl<C: Component, D: Deps> Mounted<C, D> {
         }
     }
 
-    pub fn draw(&self, frame: &mut Frame, area: Rect) {
+    pub fn draw(&self, frame: &mut ratatui::Frame, area: Rect) {
+        use uniflow::Read;
+
         let props = self.props.get();
         if !C::CACHED {
             C::render(&props, &mut self.view.borrow_mut(), frame, area);
@@ -175,7 +185,11 @@ impl<C: Component, D: Deps> Mounted<C, D> {
 /// Draw a component straight from a model, with a fresh view, and return the
 /// view the draw left behind. What remote control's `screen` uses, and what a
 /// test of `render` can use when it starts from a model.
-pub fn render_model<C: Component>(model: &Model, frame: &mut Frame, area: Rect) -> C::View {
+pub fn render_model<C: Component>(
+    model: &flambe_app::Model,
+    frame: &mut ratatui::Frame,
+    area: Rect,
+) -> C::View {
     let mut view = C::View::default();
     draw_props::<C>(&C::props(model), &mut view, frame, area);
     view
@@ -187,7 +201,7 @@ pub fn render_model<C: Component>(model: &Model, frame: &mut Frame, area: Rect) 
 pub fn draw_props<C: Component>(
     props: &C::Props,
     view: &mut C::View,
-    frame: &mut Frame,
+    frame: &mut ratatui::Frame,
     area: Rect,
 ) {
     C::render(props, view, frame, area);

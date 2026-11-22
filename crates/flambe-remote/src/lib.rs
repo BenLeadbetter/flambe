@@ -2,7 +2,7 @@
 //!
 //! A second source of intents next to the keyboard, and a second reader of the
 //! model next to the TUI. It adds no new path into the reducer: everything it
-//! dispatches is an [`Intent`], exactly what a keypress can produce.
+//! dispatches is an [`Intent`](flambe_app::Intent), exactly what a keypress can produce.
 //!
 //! # The wire is derived, never maintained
 //!
@@ -11,8 +11,8 @@
 //!
 //! | `op`     | sends                  | replies                          |
 //! | -------- | ---------------------- | -------------------------------- |
-//! | `intent` | an [`Intent`]          | `null`                           |
-//! | `state`  |                        | the [`Model`], serialised        |
+//! | `intent` | an [`Intent`](flambe_app::Intent)          | `null`                           |
+//! | `state`  |                        | the [`Model`](flambe_app::Model), serialised        |
 //! | `screen` | `width`, `height`      | a [`Screen`]: what a user sees   |
 //!
 //! A failure replies `{"error":"…"}`, and the connection stays open. Talking to
@@ -72,20 +72,17 @@ pub use server::{Server, default_socket_path};
 
 use std::sync::Arc;
 
-use flambe_app::{Intent, Model};
-use serde::{Deserialize, Serialize};
-
 /// One request line.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub enum Request {
-    Intent { intent: Intent },
+    Intent { intent: flambe_app::Intent },
     State,
     Screen { width: u16, height: u16 },
 }
 
 /// The TUI drawn off-screen: what a user at that terminal size would see.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Screen {
     /// The screen, one line per row.
     pub text: String,
@@ -93,4 +90,4 @@ pub struct Screen {
 
 /// Draws a model at a size. The binary supplies it from `flambe-tui`, which
 /// this crate does not depend on.
-pub type Renderer = Arc<dyn Fn(&Model, u16, u16) -> Screen + Send + Sync>;
+pub type Renderer = Arc<dyn Fn(&flambe_app::Model, u16, u16) -> Screen + Send + Sync>;

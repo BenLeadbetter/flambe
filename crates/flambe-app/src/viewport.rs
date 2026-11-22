@@ -37,10 +37,6 @@
 
 use std::time::Duration;
 
-use flambe_aquisition::{Nanos, TimeScale};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
 /// The zoom a recording starts at.
 // TODO: a setting, once Flambé has a configuration (issue #23).
 pub const DEFAULT: Duration = Duration::from_millis(10);
@@ -62,7 +58,17 @@ pub const STEPS: [Duration; 25] = {
 };
 
 /// What the timeline shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
 pub enum Viewport {
     /// The finest zoom that shows the whole capture.
     #[default]
@@ -127,7 +133,7 @@ fn index(per_column: Duration) -> usize {
         Some(0) => 0,
         Some(i) => {
             let (below, above) = (nanos(STEPS[i - 1]), nanos(STEPS[i]));
-            // NOTE: nearer by ratio: below if n / below < above / n.
+            // Nearer by ratio: below if n / below < above / n.
             if n * n < below * above { i - 1 } else { i }
         }
     }
@@ -281,10 +287,10 @@ impl Resolved {
     /// assert_eq!(led.scale(1_000_000).unwrap().range(), (1_010_000, 1_069_999));
     /// assert_eq!(led.scale(1_000_000).unwrap().columns(), 6);
     /// ```
-    pub fn scale(&self, origin: Nanos) -> Option<TimeScale> {
+    pub fn scale(&self, origin: flambe_aquisition::Nanos) -> Option<flambe_aquisition::TimeScale> {
         let from = u128::from(origin) + nanos(self.first());
         let to = u128::from(origin) + nanos(self.end()) - 1;
-        TimeScale::new(
+        flambe_aquisition::TimeScale::new(
             (
                 u64::try_from(from).ok()?,
                 u64::try_from(to).unwrap_or(u64::MAX),
@@ -395,14 +401,14 @@ impl Resolved {
         let about = if about >= self.first() && about < self.end() {
             about
         } else {
-            // NOTE: the middle of the part of the view the capture covers.
+            // The middle of the part of the view the capture covers.
             // The middle of the view itself may be empty time past the end,
             // and zooming in about that would show nothing.
             let to = nanos(self.end()).min(nanos(length));
             let from = nanos(self.first()).min(to);
             from_nanos((from + to) / 2)
         };
-        // NOTE: negative in the lead, before `start`.
+        // Negative in the lead, before `start`.
         let column = (nanos(about) as i128 - nanos(self.start) as i128)
             .div_euclid(nanos(self.per_column) as i128);
         let i = index(self.per_column);
@@ -434,7 +440,7 @@ impl Resolved {
     /// ```
     pub fn fit(&self, (from, to): (Duration, Duration)) -> Viewport {
         let cols = u128::from(self.columns.max(1));
-        // NOTE: the call in at most 80% of the columns, so a margin of at
+        // The call in at most 80% of the columns, so a margin of at
         // least a tenth shows either side.
         let need = (nanos(to.saturating_sub(from)) + 1) * 10;
         let w = STEPS
@@ -521,11 +527,11 @@ impl Resolved {
         let w = nanos(self.per_column);
         let cols = u128::from(self.columns.max(1));
         let here = nanos(self.start) / w;
-        // NOTE: columns on the grid, both inclusive.
+        // Columns on the grid, both inclusive.
         let (head, tail) = (nanos(from) / w, nanos(to) / w);
         let wide = tail - head + 1;
         let first = if wide <= cols {
-            // NOTE: the margin shrinks to what the call leaves of the track,
+            // The margin shrinks to what the call leaves of the track,
             // so a call that fits is always shown whole.
             let margin = 4.min(cols / 4).min((cols - wide) / 2);
             if tail >= here + cols {
@@ -538,7 +544,7 @@ impl Resolved {
         } else if tail + 1 < here + cols {
             tail + 1 - cols
         } else {
-            // NOTE: it already fills the track; scrolling would show no more.
+            // It already fills the track; scrolling would show no more.
             return None;
         };
         Some(Viewport::At {

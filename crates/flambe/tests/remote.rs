@@ -9,10 +9,8 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use flambe_app::viewport::Viewport;
-use flambe_app::{Intent, Pane};
+use flambe_app::Intent;
 use flambe_remote::Client;
-use serde_json::Value;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -56,7 +54,7 @@ fn start_demo_target(args: &[&str]) -> (Reap, u32) {
     (Reap(child), pid)
 }
 
-fn phase_is(name: &'static str) -> impl Fn(&Value) -> bool {
+fn phase_is(name: &'static str) -> impl Fn(&serde_json::Value) -> bool {
     move |m| m["phase"] == name || m["phase"].get(name).is_some()
 }
 
@@ -103,7 +101,7 @@ async fn serve_records_and_freezes_a_live_process_by_remote_control() {
         .await
         .unwrap();
     assert_eq!(model["viewport"], "Fit", "a freeze shows the whole capture");
-    // NOTE: two busy threads polled at 1 kHz; the freeze can only add more.
+    // Two busy threads polled at 1 kHz; the freeze can only add more.
     assert!(
         model["capture"]["counts"]["thread_switches"].as_u64() > Some(200),
         "{model}"
@@ -121,7 +119,7 @@ async fn serve_records_and_freezes_a_live_process_by_remote_control() {
     // A remote focus change lands on the model, as `T` does.
     client
         .intent(Intent::Focus {
-            pane: Pane::Timeline,
+            pane: flambe_app::Pane::Timeline,
         })
         .await
         .unwrap();
@@ -133,7 +131,7 @@ async fn serve_records_and_freezes_a_live_process_by_remote_control() {
     // A remote zoom is kept on the grid and a step, as a key's is.
     client
         .intent(Intent::SetViewport {
-            viewport: Viewport::At {
+            viewport: flambe_app::viewport::Viewport::At {
                 start: Duration::from_millis(47),
                 per_column: Duration::from_millis(9),
             },
@@ -182,7 +180,7 @@ async fn the_lanes_show_a_sleeping_thread() {
         .unwrap();
     assert!(phase_is("Idle")(&model), "the attach failed: {model}");
 
-    // NOTE: wait on the capture's own clock, not the test's: 1.2 s is three
+    // Wait on the capture's own clock, not the test's: 1.2 s is three
     // of the sleeper's 400 ms cycles, however slowly the polls arrive.
     client.intent(Intent::ToggleRecording).await.unwrap();
     client
@@ -201,16 +199,15 @@ async fn the_lanes_show_a_sleeping_thread() {
     assert_eq!(model["capture"]["threads"], 3, "{model}");
 
     let screen = client.screen(120, 30).await.unwrap();
-    // NOTE: the demo target names its threads, and the capture says so.
+    // The demo target names its threads, and the capture says so.
     let names = &model["capture"]["thread_names"];
     let named: Vec<&str> = names
         .as_object()
         .map(|n| n.values().filter_map(|v| v.as_str()).collect())
         .unwrap_or_default();
-    assert!(
-        named.contains(&"worker") && named.contains(&"sleeper"),
-        "{model}"
-    );
+    for name in ["worker", "sleeper"] {
+        assert!(named.contains(&name), "{name} not named: {model}");
+    }
 
     let lanes: Vec<&str> = screen
         .text
@@ -219,7 +216,7 @@ async fn the_lanes_show_a_sleeping_thread() {
         .filter(|&l| is_lane(l))
         .collect();
     assert_eq!(lanes.len(), 3, "{}", screen.text);
-    // NOTE: a share, not an exact count: a column straddling a transition is
+    // A share, not an exact count: a column straddling a transition is
     // `▒` or `▓`, and the busy threads can be caught waiting now and then.
     let waiting = |lane: &str| {
         let glyphs = lane.chars().filter(|c| "█▓▒░".contains(*c)).count();
@@ -280,7 +277,7 @@ async fn a_function_chosen_in_the_browser_is_traced_until_it_is_taken_out() {
         .await
         .unwrap();
     let model = client
-        // NOTE: the filter's scan answers later: `shown_for` catches up with
+        // The filter's scan answers later: `shown_for` catches up with
         // `filter`, and `partial` clears, when the list is what it shows.
         .wait_until(TIMEOUT, |m| {
             m["browser"]["shown_for"] == "flambe_probe_a" && m["browser"]["partial"] == false
@@ -531,7 +528,7 @@ async fn callers_chosen_from_a_calls_stack_are_traced_in_the_next_recording() {
     // would.
     client
         .intent(Intent::Focus {
-            pane: Pane::CallStack,
+            pane: flambe_app::Pane::CallStack,
         })
         .await
         .unwrap();
@@ -615,7 +612,7 @@ async fn address_of(client: &mut Client, name: &str) -> u64 {
 }
 
 /// The demo's thread named `worker`, in a model's capture.
-fn worker_thread(model: &Value) -> u32 {
+fn worker_thread(model: &serde_json::Value) -> u32 {
     model["capture"]["thread_names"]
         .as_object()
         .and_then(|names| names.iter().find(|(_, name)| *name == "worker"))
@@ -625,7 +622,7 @@ fn worker_thread(model: &Value) -> u32 {
 
 /// Select the second outermost call on `thread`, and return how it was
 /// reached. The second, as the first may have begun before the capture.
-async fn select_second_call(client: &mut Client, thread: u32) -> Value {
+async fn select_second_call(client: &mut Client, thread: u32) -> serde_json::Value {
     client
         .intent(Intent::SelectCall {
             thread,
@@ -644,7 +641,10 @@ async fn select_second_call(client: &mut Client, thread: u32) -> Value {
 }
 
 /// Record until `enough`, freeze, and return the model with the frozen capture.
-async fn record(client: &mut Client, enough: impl Fn(&Value) -> bool) -> Value {
+async fn record(
+    client: &mut Client,
+    enough: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
     client.intent(Intent::ToggleRecording).await.unwrap();
     client
         .wait_until(TIMEOUT, |m| phase_is("Recording")(m) && enough(m))
@@ -770,7 +770,7 @@ async fn the_session_survives_the_target(
     client.intent(Intent::Quit).await.unwrap();
     drop(client);
 
-    // NOTE: poll with a deadline rather than `wait`, so a hang fails the test
+    // Poll with a deadline rather than `wait`, so a hang fails the test
     // instead of hanging it.
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     let status = loop {

@@ -8,17 +8,21 @@
 
 use std::io::Write;
 
-use flambe_flat::FlatMap;
+use flambe_flat::{FlatMap, FlatSet};
 
-use crate::calls::calls;
-use crate::capture::Capture;
-use crate::clock::Nanos;
-use crate::event::{EventKind, RunState};
-use crate::gecko::Result;
-use crate::gecko::schema::{self, *};
-use crate::intern::FuncId;
-use crate::thread::ThreadId;
-use crate::window::Window;
+use crate::{
+    calls::calls,
+    capture::{Capture, Tables},
+    clock::Nanos,
+    event::{EventKind, RunState},
+    gecko::{
+        Result,
+        schema::{self, *},
+    },
+    intern::{FuncId, Function, Symbol},
+    thread::ThreadId,
+    window::Window,
+};
 
 /// What the export could not carry, counted rather than guessed at.
 ///
@@ -60,6 +64,9 @@ pub fn write_json<W: Write>(capture: &Capture, window: &Window, writer: W) -> Re
     serde_json::to_writer(writer, &profile)?;
     Ok(report)
 }
+
+/// Rows of one kind, each at a time, by thread.
+type ByThread<T> = FlatMap<ThreadId, Vec<(Nanos, T)>>;
 
 struct Exporter<'a> {
     capture: &'a Capture,
@@ -123,88 +130,27 @@ impl<'a> Exporter<'a> {
     /// which is the honest mapping rather than a collapsed one.
     fn shared(&mut self) -> Shared {
         let tables = self.capture.tables();
-        let string_array: Vec<String> = (0..tables.strings.len())
-            .map(|i| {
-                tables
-                    .strings
-                    .resolve(crate::intern::Symbol(i as u32))
-                    .unwrap_or_default()
-                    .to_owned()
-            })
-            .collect();
-
+        let instrumented: FlatSet<FuncId> =
+            self.capture.meta().instrumented.iter().copied().collect();
         // One resource per distinct module, so the profiler can group functions
         // by the library they came from.
         let mut resource_of_module: FlatMap<u32, u32> = FlatMap::default();
         let mut resources = ResourceTable::default();
-        let instrumented: flambe_flat::FlatSet<FuncId> =
-            self.capture.meta().instrumented.iter().copied().collect();
-
         let mut funcs = FuncTable::default();
         let mut frames = FrameTable::default();
         for (id, function) in tables.functions.iter() {
-            let next = resources.length as u32;
-            let resource = *resource_of_module
-                .entry(function.module.0)
-                .or_insert_with(|| {
-                    resources.name.push(function.module.0);
-                    resources.host.push(None);
-                    resources.kind.push(1); // library
-                    resources.length += 1;
-                    next
-                });
-
-            funcs.name.push(function.name.0);
-            funcs.is_js.push(false);
-            funcs.relevant_for_js.push(false);
-            funcs.resource.push(resource as i64);
-            funcs.source.push(None);
-            funcs.line_number.push(None);
-            funcs.column_number.push(None);
-            funcs.original_location.push(None);
-            funcs.length += 1;
+            let resource = resource_for(&mut resources, &mut resource_of_module, function.module);
+            push_func(&mut funcs, function, resource);
             self.module_offsets.push(function.module_offset);
-
             let category = if instrumented.contains(&id) {
                 schema::category::INSTRUMENTED
             } else {
                 schema::category::OTHER
             };
-            // NOTE: every frame states its category. Without `HasCategory` a
-            // frame inherits its caller's, so the instrumented colour would
-            // never appear on the function itself, and would leak into
-            // everything it calls.
-            frames.flags.push(frame_flag::HAS_CATEGORY);
-            frames.func.push(id.0);
-            frames.category.push(category);
-            frames.subcategory.push(0);
-            // The rest are v71 placeholders: their flag bits are unset, so the
-            // profiler ignores them.
-            frames.line.push(0);
-            frames.column.push(0);
-            frames.address.push(0);
-            frames.lib.push(0);
-            frames.native_symbol.push(0);
-            frames.inner_window_id.push(0.0);
-            frames.original_location.push(0);
-            frames.length += 1;
+            push_frame(&mut frames, id, category);
         }
-
-        // A prefix is always interned before the node that names it, so the
-        // offset is always positive and this single pass is enough.
-        let mut stacks = StackTable::default();
-        for (id, node) in tables.stacks.iter() {
-            let offset = match node.prefix {
-                Some(prefix) => id.0 - prefix.0,
-                None => 0,
-            };
-            stacks.prefix_offset.push(offset);
-            stacks.frame.push(node.frame.0);
-            stacks.length += 1;
-        }
-
         Shared {
-            stack_table: stacks,
+            stack_table: stack_table(tables),
             frame_table: frames,
             func_table: funcs,
             native_symbols: NativeSymbols::default(),
@@ -212,19 +158,39 @@ impl<'a> Exporter<'a> {
             sources: SourceTable::default(),
             // Empty: no frame sets `HasOriginalLocation`, so nothing indexes it.
             source_location_table: SourceLocationTable::default(),
-            string_array,
+            string_array: string_array(tables),
         }
     }
 
     fn threads(&mut self) -> Vec<Thread> {
-        let pid = self.capture.meta().pid;
-        let matched = calls(self.capture, self.window);
+        let (mut samples, mut states) = self.events_by_thread();
+        let mut markers = self.call_markers();
+        let mut out = Vec::new();
+        for (index, id) in self.window.threads(self.capture).enumerate() {
+            let mut rows = samples.remove(&id).unwrap_or_default();
+            rows.sort_by_key(|&(at, _)| at);
+            let cpu = states.remove(&id).unwrap_or_default();
+            let table = self.samples_table(&rows, &cpu);
+            self.report.samples += table.length as u64;
+            // The capture has no notion of a main thread, and guessing from
+            // "lowest port" would be a guess. The first thread the window
+            // selects gets the flag so the profiler has something to open on;
+            // nothing downstream depends on it being right.
+            let is_main = index == 0;
+            let markers = markers.remove(&id).unwrap_or_default();
+            out.push(self.thread(id, is_main, table, markers));
+            self.report.threads += 1;
+        }
+        out
+    }
 
-        // Group the window's events by thread in one pass. Arrival order is not
-        // time order, so each thread's rows are sorted afterwards — Gecko's
-        // sample table is a timeline and must be monotonic.
-        let mut samples: FlatMap<ThreadId, Vec<(Nanos, u32)>> = FlatMap::default();
-        let mut states: FlatMap<ThreadId, Vec<(Nanos, RunState)>> = FlatMap::default();
+    /// The window's samples and thread states, grouped by thread in one pass.
+    ///
+    /// Arrival order is not time order, so the caller sorts each thread's rows:
+    /// Gecko's sample table is a timeline and must be monotonic.
+    fn events_by_thread(&mut self) -> (ByThread<u32>, ByThread<RunState>) {
+        let mut samples: ByThread<u32> = FlatMap::default();
+        let mut states: ByThread<RunState> = FlatMap::default();
         for event in self.window.events(self.capture) {
             match event.kind {
                 EventKind::Sample(stack) => {
@@ -246,92 +212,94 @@ impl<'a> Exporter<'a> {
                 _ => {}
             }
         }
+        (samples, states)
+    }
 
-        let mut markers_by_thread: FlatMap<ThreadId, MarkerTable> = FlatMap::default();
-        // Marker names are string-table indices, and the tables are already
-        // written, so a call marker reuses the function's own name index.
+    /// A marker for every call the window holds, by thread.
+    ///
+    /// A half-seen call is shown as the half we saw, not invented into a whole
+    /// one and not dropped.
+    fn call_markers(&mut self) -> FlatMap<ThreadId, MarkerTable> {
+        use crate::calls::UnclosedReason::*;
+
+        let matched = calls(self.capture, self.window);
+        let mut markers: FlatMap<ThreadId, MarkerTable> = FlatMap::default();
         for call in matched.calls.iter() {
-            let table = markers_by_thread.entry(call.thread).or_default();
-            let name_index = self.name_index(call.func);
-            table.category.push(schema::category::INSTRUMENTED);
-            table.data.push(Some(serde_json::json!({
-                "type": CALL_MARKER_TYPE,
-                "function": self.capture.function_name(call.func),
-                "func": call.func.0,
-                "depth": call.depth,
-            })));
-            table.name.push(name_index);
-            table.phase.push(phase::INTERVAL);
-            table.start_time.push(self.ms(call.start));
-            table.end_time.push(self.ms(call.end));
-            table.length += 1;
+            let table = markers.entry(call.thread).or_default();
+            let (start, end) = (self.ms(call.start), self.ms(call.end));
+            self.push_marker(table, call.func, call.depth, phase::INTERVAL, start, end);
             self.report.call_markers += 1;
         }
-        // A half-seen call is shown as the half we saw, not invented into a
-        // whole one and not dropped.
         for half in matched.unclosed.iter() {
-            use crate::calls::UnclosedReason::*;
-            let table = markers_by_thread.entry(half.thread).or_default();
-            let name_index = self.name_index(half.func);
+            let table = markers.entry(half.thread).or_default();
             let (marker_phase, start, end) = match half.reason {
                 NoEntry => (phase::INTERVAL_END, 0.0, self.ms(half.at)),
                 NeverReturned | Abandoned => (phase::INTERVAL_START, self.ms(half.at), 0.0),
             };
-            table.category.push(schema::category::INSTRUMENTED);
-            table.data.push(Some(serde_json::json!({
-                "type": CALL_MARKER_TYPE,
-                "function": self.capture.function_name(half.func),
-                "func": half.func.0,
-                "depth": 0,
-            })));
-            table.name.push(name_index);
-            table.phase.push(marker_phase);
-            table.start_time.push(start);
-            table.end_time.push(end);
-            table.length += 1;
+            self.push_marker(table, half.func, 0, marker_phase, start, end);
             self.report.half_call_markers += 1;
         }
+        markers
+    }
 
-        let mut out = Vec::new();
-        let mut is_first = true;
-        for id in self.window.threads(self.capture) {
-            let info = self.capture.thread(id);
-            let name = info
-                .and_then(|i| i.name)
-                .and_then(|sym| self.capture.string(sym))
-                .map(|s| s.to_owned())
-                .unwrap_or_else(|| format!("tid {}", id.0));
-            let register_time = info.map_or(0.0, |i| self.ms(i.first_seen));
+    /// Add a call marker for `func` to `table`.
+    ///
+    /// Marker names are string-table indices, and the tables are already
+    /// written, so a call marker reuses the function's own name index.
+    fn push_marker(
+        &self,
+        table: &mut MarkerTable,
+        func: FuncId,
+        depth: u16,
+        marker_phase: u8,
+        start: f64,
+        end: f64,
+    ) {
+        table.category.push(schema::category::INSTRUMENTED);
+        table.data.push(Some(serde_json::json!({
+            "type": CALL_MARKER_TYPE,
+            "function": self.capture.function_name(func),
+            "func": func.0,
+            "depth": depth,
+        })));
+        table.name.push(self.name_index(func));
+        table.phase.push(marker_phase);
+        table.start_time.push(start);
+        table.end_time.push(end);
+        table.length += 1;
+    }
 
-            let mut rows = samples.remove(&id).unwrap_or_default();
-            rows.sort_by_key(|&(at, _)| at);
-            let cpu = states.remove(&id).unwrap_or_default();
-            let table = self.samples_table(&rows, &cpu);
-            self.report.samples += table.length as u64;
-
-            out.push(Thread {
-                name,
-                // The capture has no notion of a main thread, and guessing from
-                // "lowest port" would be a guess. The first thread the window
-                // selects gets the flag so the profiler has something to open
-                // on; nothing downstream depends on it being right.
-                is_main_thread: std::mem::take(&mut is_first),
-                process_type: "default".into(),
-                process_name: format!("pid {pid}"),
-                process_startup_time: 0.0,
-                process_shutdown_time: None,
-                register_time,
-                unregister_time: None,
-                paused_ranges: Vec::new(),
-                pid: pid.to_string(),
-                tid: id.0.to_string(),
-                show_markers_in_timeline: true,
-                samples: table,
-                markers: markers_by_thread.remove(&id).unwrap_or_default(),
-            });
-            self.report.threads += 1;
+    /// The thread `id`, with its samples and markers.
+    fn thread(
+        &self,
+        id: ThreadId,
+        is_main_thread: bool,
+        samples: SamplesTable,
+        markers: MarkerTable,
+    ) -> Thread {
+        let pid = self.capture.meta().pid;
+        let info = self.capture.thread(id);
+        let name = info
+            .and_then(|i| i.name)
+            .and_then(|symbol| self.capture.string(symbol))
+            .map(|s| s.to_owned())
+            .unwrap_or_else(|| format!("tid {}", id.0));
+        Thread {
+            name,
+            is_main_thread,
+            process_type: "default".into(),
+            process_name: format!("pid {pid}"),
+            process_startup_time: 0.0,
+            process_shutdown_time: None,
+            register_time: info.map_or(0.0, |i| self.ms(i.first_seen)),
+            unregister_time: None,
+            paused_ranges: Vec::new(),
+            pid: pid.to_string(),
+            tid: id.0.to_string(),
+            show_markers_in_timeline: true,
+            samples,
+            markers,
         }
-        out
     }
 
     fn name_index(&self, func: FuncId) -> u32 {
@@ -429,4 +397,86 @@ impl<'a> Exporter<'a> {
             }),
         }
     }
+}
+
+/// Every interned string, by its symbol's index.
+fn string_array(tables: &Tables) -> Vec<String> {
+    (0..tables.strings.len())
+        .map(|i| {
+            tables
+                .strings
+                .resolve(Symbol(i as u32))
+                .unwrap_or_default()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// The resource for `module`, added to `resources` the first time it is asked
+/// for.
+fn resource_for(
+    resources: &mut ResourceTable,
+    resource_of_module: &mut FlatMap<u32, u32>,
+    module: Symbol,
+) -> u32 {
+    let next = resources.length as u32;
+    *resource_of_module.entry(module.0).or_insert_with(|| {
+        resources.name.push(module.0);
+        resources.host.push(None);
+        resources.kind.push(1); // library
+        resources.length += 1;
+        next
+    })
+}
+
+/// Add `function`, from `resource`, to `funcs`.
+fn push_func(funcs: &mut FuncTable, function: &Function, resource: u32) {
+    funcs.name.push(function.name.0);
+    funcs.is_js.push(false);
+    funcs.relevant_for_js.push(false);
+    funcs.resource.push(resource as i64);
+    funcs.source.push(None);
+    funcs.line_number.push(None);
+    funcs.column_number.push(None);
+    funcs.original_location.push(None);
+    funcs.length += 1;
+}
+
+/// Add the one frame of function `id` to `frames`, in `category`.
+fn push_frame(frames: &mut FrameTable, id: FuncId, category: u32) {
+    // NOTE: every frame states its category. Without `HasCategory` a frame
+    // inherits its caller's, so the instrumented colour would never appear on
+    // the function itself, and would leak into everything it calls.
+    frames.flags.push(frame_flag::HAS_CATEGORY);
+    frames.func.push(id.0);
+    frames.category.push(category);
+    frames.subcategory.push(0);
+    // The rest are v71 placeholders: their flag bits are unset, so the
+    // profiler ignores them.
+    frames.line.push(0);
+    frames.column.push(0);
+    frames.address.push(0);
+    frames.lib.push(0);
+    frames.native_symbol.push(0);
+    frames.inner_window_id.push(0.0);
+    frames.original_location.push(0);
+    frames.length += 1;
+}
+
+/// The stack table, re-indexed.
+///
+/// A prefix is always interned before the node that names it, so the offset is
+/// always positive and this single pass is enough.
+fn stack_table(tables: &Tables) -> StackTable {
+    let mut stacks = StackTable::default();
+    for (id, node) in tables.stacks.iter() {
+        let offset = match node.prefix {
+            Some(prefix) => id.0 - prefix.0,
+            None => 0,
+        };
+        stacks.prefix_offset.push(offset);
+        stacks.frame.push(node.frame.0);
+        stacks.length += 1;
+    }
+    stacks
 }

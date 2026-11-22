@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use flambe_aquisition::{FunctionSpec, Session, frida};
+use flambe_aquisition::{Capture, FunctionSpec, IngestStats, Session, frida};
 
 const SECONDS: u64 = 2;
 
@@ -145,6 +145,7 @@ impl Target {
     fn signal_round_trip(&self, timeout: Duration) -> Option<Duration> {
         let before = self.acknowledged.load(Ordering::Relaxed);
         let sent = Instant::now();
+        // SAFETY: `kill` is libSystem's and takes plain integers.
         unsafe { kill(self.child.id() as i32, SIGUSR1) };
         while sent.elapsed() < timeout {
             if self.acknowledged.load(Ordering::Relaxed) > before {
@@ -162,6 +163,7 @@ impl Target {
     /// sends SIGTERM and waits will hang with it. Detaching first (see the call
     /// sites) avoids it; this is the backstop.
     fn stop(mut self) {
+        // SAFETY: `kill` is libSystem's and takes plain integers.
         unsafe { kill(self.child.id() as i32, SIGTERM) };
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
@@ -192,6 +194,8 @@ unsafe extern "C" {
 
 /// Now, on the clock the target stamps its counter readings with.
 fn uptime() -> u64 {
+    // SAFETY: a libSystem call whose only precondition is a valid clock id,
+    // which `CLOCK_UPTIME_RAW` is.
     unsafe { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
 }
 
@@ -325,6 +329,23 @@ fn percentile(sorted: &[u64], p: f64) -> u64 {
 }
 
 fn main() {
+    print_machine();
+    let binary = build_target();
+    let measured = measure_configurations(&binary);
+    print_sampling_cadence(&measured.sampling_capture);
+    print_signal_responsiveness(&binary);
+    print_cost(&measured.rates);
+    print_sample_cost(&measured.rates, &measured.samples_per_second);
+    print_probe_cost(&binary, &measured.draining_capture);
+    stack_walk_at_depth(&binary);
+    print_drain(&measured.draining_capture, measured.drain_cost);
+    print_symbolication(measured.draining_stats, measured.symbol_failures);
+    println!("helpers after: {:?}", frida::helper_process_count());
+}
+
+/// The machine, the SIP status and the user, which decide what attaching may
+/// do.
+fn print_machine() {
     println!("# Flambé M1 acquisition measurements");
     println!();
     let sip = Command::new("csrutil")
@@ -334,119 +355,156 @@ fn main() {
         .unwrap_or_else(|_| "unknown".into());
     println!("machine : {}", std::env::consts::ARCH);
     println!("{sip}");
-    println!("uid     : {} (no sudo)", unsafe { getuid() });
+    // SAFETY: `getuid` is libSystem's, takes nothing and cannot fail.
+    let uid = unsafe { getuid() };
+    println!("uid     : {uid} (no sudo)");
     println!("helpers before: {:?}", frida::helper_process_count());
     println!();
+}
 
-    let binary = build_target();
+// What does each configuration cost the target?
+//
+// Six configurations, run interleaved, each one's median of three.
+//
+// Three of them are the same thing at different sampling rates. That is
+// deliberate: a single "sampling costs N%" number is unfalsifiable, whereas a
+// cost that scales with the sample rate both identifies the sampler as the cause
+// and yields a per-sample figure. Suspending a thread to read its registers is
+// the one thing here that the target pays for directly.
+const UNATTACHED: usize = 0;
+const ATTACHED_IDLE: usize = 1;
+const SAMPLING_200HZ: usize = 2;
+const SAMPLING_1KHZ: usize = 3;
+const SAMPLING_4KHZ: usize = 4;
+const SAMPLING_PROBES_DRAINING: usize = 5;
+const CONFIGURATIONS: usize = 6;
 
-    // ---- what does each configuration cost the target? ---------------------
-    //
-    // Six configurations, run interleaved, each one's median of three.
-    //
-    // Three of them are the same thing at different sampling rates. That is
-    // deliberate: a single "sampling costs N%" number is unfalsifiable, whereas
-    // a cost that scales with the sample rate both identifies the sampler as the
-    // cause and yields a per-sample figure. Suspending a thread to read its
-    // registers is the one thing here that the target pays for directly.
-    const UNATTACHED: usize = 0;
-    const ATTACHED_IDLE: usize = 1;
-    const SAMPLING_200HZ: usize = 2;
-    const SAMPLING_1KHZ: usize = 3;
-    const SAMPLING_4KHZ: usize = 4;
-    const SAMPLING_PROBES_DRAINING: usize = 5;
-    const CONFIGURATIONS: usize = 6;
-
-    let interval = |configuration: usize| match configuration {
+/// How often a configuration polls the target.
+fn interval(configuration: usize) -> Duration {
+    match configuration {
         SAMPLING_200HZ => Duration::from_micros(5000),
         SAMPLING_4KHZ => Duration::from_micros(250),
         _ => Duration::from_micros(1000),
+    }
+}
+
+/// Each configuration's median rate, and what the last round of the
+/// configurations that produce them left behind.
+struct Measured {
+    rates: Vec<f64>,
+    samples_per_second: [f64; CONFIGURATIONS],
+    /// The 1 kHz configuration's capture.
+    sampling_capture: Arc<Capture>,
+    /// The probed configuration's capture, and its session's stats.
+    draining_capture: Arc<Capture>,
+    draining_stats: IngestStats,
+    symbol_failures: usize,
+    /// How many drains, their total time, and the window they fell in.
+    drain_cost: (u32, Duration, Duration),
+}
+
+/// What one round of a configuration leaves for the report, filled in by the
+/// configurations that produce it.
+#[derive(Default)]
+struct Kept {
+    sampling_capture: Option<Arc<Capture>>,
+    draining_capture: Option<Arc<Capture>>,
+    draining_stats: Option<IngestStats>,
+    symbol_failures: usize,
+    drain_cost: Option<(u32, Duration, Duration)>,
+    samples_per_second: [f64; CONFIGURATIONS],
+}
+
+/// Run every configuration three times, interleaved, against `binary`.
+fn measure_configurations(binary: &std::path::Path) -> Measured {
+    let mut kept = Kept::default();
+    let rates = medians(CONFIGURATIONS, |configuration| {
+        round(binary, configuration, &mut kept)
+    });
+    Measured {
+        rates,
+        samples_per_second: kept.samples_per_second,
+        sampling_capture: kept.sampling_capture.expect("a sampling capture"),
+        draining_capture: kept.draining_capture.expect("an instrumented capture"),
+        draining_stats: kept.draining_stats.expect("ingest stats"),
+        symbol_failures: kept.symbol_failures,
+        drain_cost: kept.drain_cost.expect("drain timings"),
+    }
+}
+
+/// One run of `configuration`: the target's calls/s over the window, with what
+/// the run produced put in `kept`.
+fn round(binary: &std::path::Path, configuration: usize, kept: &mut Kept) -> f64 {
+    let target = Target::launch(binary);
+    let mut session = match configuration {
+        UNATTACHED => None,
+        _ => Some(Session::attach(target.pid).expect("attach")),
     };
-
-    // Kept from the last round of the configurations that produce them.
-    let mut sampling_capture = None;
-    let mut draining_capture = None;
-    let mut draining_stats = None;
-    let mut symbol_failures = 0usize;
-    let mut drain_cost: Option<(u32, Duration, Duration)> = None;
-    let mut samples_per_second = [0.0f64; CONFIGURATIONS];
-
-    let mut round = |configuration: usize| -> f64 {
-        let target = Target::launch(&binary);
-        let mut session = match configuration {
-            UNATTACHED => None,
-            _ => Some(Session::attach(target.pid).expect("attach")),
-        };
-        if let Some(session) = session.as_mut() {
-            if configuration == SAMPLING_PROBES_DRAINING {
-                for name in ["flambe_probe_b", "flambe_probe_c"] {
-                    session
-                        .instrument(&FunctionSpec::Name(name.into()))
-                        .expect("instrument");
-                }
-            }
-            if configuration >= SAMPLING_200HZ {
+    if let Some(session) = session.as_mut() {
+        if configuration == SAMPLING_PROBES_DRAINING {
+            for name in ["flambe_probe_b", "flambe_probe_c"] {
                 session
-                    .set_poll_interval(interval(configuration))
-                    .expect("set interval");
-                session.start_capture().expect("start");
+                    .instrument(&FunctionSpec::Name(name.into()))
+                    .expect("instrument");
             }
         }
-
-        let before = target.counters_after(uptime());
-        let start = Instant::now();
-        let mut drains = 0u32;
-        let mut drain_time = Duration::ZERO;
-        while start.elapsed() < Duration::from_secs(SECONDS) {
-            std::thread::sleep(Duration::from_millis(33));
-            if configuration >= SAMPLING_200HZ {
-                // Every sampling configuration drains, so that the drain is not
-                // an uncontrolled difference between them. What draining costs
-                // is measured separately, by its own wall-clock share below.
-                let session = session.as_mut().expect("a session to drain");
-                let at = Instant::now();
-                session.poll().expect("poll");
-                drain_time += at.elapsed();
-                drains += 1;
-            }
+        if configuration >= SAMPLING_200HZ {
+            session
+                .set_poll_interval(interval(configuration))
+                .expect("set interval");
+            session.start_capture().expect("start");
         }
-        let after = target.counters_after(uptime());
-        let elapsed = start.elapsed();
+    }
 
-        if let Some(mut session) = session {
-            if configuration >= SAMPLING_200HZ {
-                let capture = session.freeze().expect("freeze");
-                let seconds = capture.duration() as f64 / 1e9;
-                let threads = capture.threads().count().max(1) as f64;
-                if seconds > 0.0 {
-                    samples_per_second[configuration] =
-                        capture.counts().samples as f64 / seconds / threads;
+    let before = target.counters_after(uptime());
+    let start = Instant::now();
+    let mut drains = 0u32;
+    let mut drain_time = Duration::ZERO;
+    while start.elapsed() < Duration::from_secs(SECONDS) {
+        std::thread::sleep(Duration::from_millis(33));
+        if configuration >= SAMPLING_200HZ {
+            // Every sampling configuration drains, so that the drain is not an
+            // uncontrolled difference between them. What draining costs is
+            // measured separately, by its own wall-clock share below.
+            let session = session.as_mut().expect("a session to drain");
+            let at = Instant::now();
+            session.poll().expect("poll");
+            drain_time += at.elapsed();
+            drains += 1;
+        }
+    }
+    let after = target.counters_after(uptime());
+    let elapsed = start.elapsed();
+
+    if let Some(mut session) = session {
+        if configuration >= SAMPLING_200HZ {
+            let capture = session.freeze().expect("freeze");
+            let seconds = capture.duration() as f64 / 1e9;
+            let threads = capture.threads().count().max(1) as f64;
+            if seconds > 0.0 {
+                kept.samples_per_second[configuration] =
+                    capture.counts().samples as f64 / seconds / threads;
+            }
+            match configuration {
+                SAMPLING_1KHZ => kept.sampling_capture = Some(capture),
+                SAMPLING_PROBES_DRAINING => {
+                    kept.draining_stats = Some(session.stats());
+                    kept.symbol_failures = session.symbols().failures().len();
+                    kept.draining_capture = Some(capture);
+                    kept.drain_cost = Some((drains, drain_time, elapsed));
                 }
-                match configuration {
-                    SAMPLING_1KHZ => sampling_capture = Some(capture),
-                    SAMPLING_PROBES_DRAINING => {
-                        draining_stats = Some(session.stats());
-                        symbol_failures = session.symbols().failures().len();
-                        draining_capture = Some(capture);
-                        drain_cost = Some((drains, drain_time, elapsed));
-                    }
-                    _ => {}
-                }
+                _ => {}
             }
-            // Detach before stopping the target: see Target::stop.
-            drop(session);
         }
-        target.stop();
-        rate(before, after)
-    };
+        // Detach before stopping the target: see Target::stop.
+        drop(session);
+    }
+    target.stop();
+    rate(before, after)
+}
 
-    let rates = medians(CONFIGURATIONS, &mut round);
-    let capture = sampling_capture.expect("a sampling capture");
-    let instrumented_capture = draining_capture.expect("an instrumented capture");
-    let stats = draining_stats.expect("ingest stats");
-    let (drains, drain_time, drain_window) = drain_cost.expect("drain timings");
-
-    // Per-thread inter-sample gaps.
+/// Per-thread inter-sample gaps, and the capture's stack tables.
+fn print_sampling_cadence(capture: &Capture) {
     let mut per_thread: std::collections::BTreeMap<_, Vec<u64>> = Default::default();
     for event in capture.events() {
         if matches!(event.kind, flambe_aquisition::EventKind::Sample(_)) {
@@ -481,44 +539,18 @@ fn main() {
         capture.dropped()
     );
     println!();
+}
 
-    // ---- does the target still answer signals while being sampled? ---------
-    //
-    // Not a planned measurement. An earlier version of this harness asked the
-    // target for its counters with SIGUSR1, and that call hung — but only while
-    // the sampler was running. Suspending threads to read their registers is the
-    // one thing the sampler does that a target could notice, so it is worth
-    // checking directly rather than assuming.
-    let signal_latency = |sampling: bool| -> (usize, Vec<u128>) {
-        let target = Target::launch(&binary);
-        let mut session = None;
-        if sampling {
-            let mut s = Session::attach(target.pid).expect("attach");
-            s.start_capture().expect("start");
-            session = Some(s);
-        }
-        let mut latencies = Vec::new();
-        let mut lost = 0;
-        for _ in 0..20 {
-            match target.signal_round_trip(Duration::from_millis(500)) {
-                Some(d) => latencies.push(d.as_micros()),
-                None => lost += 1,
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        if let Some(mut s) = session {
-            let _ = s.freeze();
-            drop(s);
-        }
-        target.stop();
-        latencies.sort_unstable();
-        (lost, latencies)
-    };
-    let (idle_lost, idle_latencies) = signal_latency(false);
-    let (sampled_lost, sampled_latencies) = signal_latency(true);
-
-    let base = rates[UNATTACHED];
-
+/// Does the target still answer signals while being sampled?
+///
+/// Not a planned measurement. An earlier version of this harness asked the
+/// target for its counters with SIGUSR1, and that call hung — but only while
+/// the sampler was running. Suspending threads to read their registers is the
+/// one thing the sampler does that a target could notice, so it is worth
+/// checking directly rather than assuming.
+fn print_signal_responsiveness(binary: &std::path::Path) {
+    let (idle_lost, idle_latencies) = signal_latency(binary, false);
+    let (sampled_lost, sampled_latencies) = signal_latency(binary, true);
     println!("## Signal responsiveness (20 x SIGUSR1, 500 ms timeout)");
     for (label, lost, latencies) in [
         ("not attached", idle_lost, &idle_latencies),
@@ -535,7 +567,39 @@ fn main() {
         }
     }
     println!();
+}
 
+/// Twenty SIGUSR1 round trips to a fresh target, sampled or not: how many went
+/// unanswered, and the answered ones' latencies in microseconds, sorted.
+fn signal_latency(binary: &std::path::Path, sampling: bool) -> (usize, Vec<u128>) {
+    let target = Target::launch(binary);
+    let mut session = None;
+    if sampling {
+        let mut s = Session::attach(target.pid).expect("attach");
+        s.start_capture().expect("start");
+        session = Some(s);
+    }
+    let mut latencies = Vec::new();
+    let mut lost = 0;
+    for _ in 0..20 {
+        match target.signal_round_trip(Duration::from_millis(500)) {
+            Some(d) => latencies.push(d.as_micros()),
+            None => lost += 1,
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if let Some(mut s) = session {
+        let _ = s.freeze();
+        drop(s);
+    }
+    target.stop();
+    latencies.sort_unstable();
+    (lost, latencies)
+}
+
+/// Each configuration's calls/s against the unattached target's.
+fn print_cost(rates: &[f64]) {
+    let base = rates[UNATTACHED];
     println!("## Cost to the target (calls/s of the A -> B -> C chain)");
     println!("unattached           {base:>12.0}   (reference)");
     for (label, configuration) in [
@@ -551,12 +615,15 @@ fn main() {
             (rate - base) / base * 100.0
         );
     }
+}
 
-    // Cost per sample, from how the slowdown scales with the sample rate.
-    //
-    // The slope is the measurement; the intercept is a check on it. If the two
-    // sampled configurations disagree wildly, the effect is not the sampler and
-    // the number should not be quoted.
+/// Cost per sample, from how the slowdown scales with the sample rate.
+///
+/// The slope is the measurement; the intercept is a check on it. If the two
+/// sampled configurations disagree wildly, the effect is not the sampler and
+/// the number should not be quoted.
+fn print_sample_cost(rates: &[f64], samples_per_second: &[f64; CONFIGURATIONS]) {
+    let base = rates[UNATTACHED];
     println!();
     println!("## What one sample costs the target");
     let mut estimates = Vec::new();
@@ -581,52 +648,24 @@ fn main() {
     println!(
         "spread across rates  {spread:>12.1} us   (a tight spread is what makes this the sampler)"
     );
+}
 
-    // ---- 7. per-boundary probe cost, M0's way ------------------------------
-    //
-    // The table above answers "what does this cost a program doing real work",
-    // and the honest answer is "a few percent, which is close to the run-to-run
-    // noise". It cannot give a trustworthy per-boundary figure, because four
-    // boundaries at ~84 ns each are a rounding error next to a 45 us call.
-    //
-    // So the probe cost is measured the way M0 measured it: with the leaf doing
-    // nothing, so that the call is almost pure call-and-return and the probes
-    // dominate. Three repeats, median, as M0 did — and undrained, because the
-    // question is what the *probe* costs, not what carrying the events costs.
-    // The agent's ring wraps long before the window ends; that is fine and
-    // expected here, since a dropped event still cost the probe that wrote it.
-    let fast_rate = |probes: bool| -> f64 {
-        let mut runs: Vec<f64> = (0..3)
-            .map(|_| {
-                let target = Target::launch_with(&binary, &["--fast"]);
-                let mut session = None;
-                if probes {
-                    let mut s = Session::attach(target.pid).expect("attach");
-                    s.set_polling_enabled(false).expect("disable polling");
-                    for name in ["flambe_probe_b", "flambe_probe_c"] {
-                        s.instrument(&FunctionSpec::Name(name.into()))
-                            .expect("instrument");
-                    }
-                    s.start_capture().expect("start");
-                    session = Some(s);
-                }
-                let before = target.counters_after(uptime());
-                std::thread::sleep(Duration::from_secs(1));
-                let after = target.counters_after(uptime());
-                // Detach first: see Target::stop.
-                if let Some(mut s) = session {
-                    let _ = s.freeze();
-                    drop(s);
-                }
-                target.stop();
-                rate(before, after)
-            })
-            .collect();
-        runs.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        runs[1]
-    };
-    let fast_base = fast_rate(false);
-    let fast_probed = fast_rate(true);
+/// Per-boundary probe cost, M0's way.
+///
+/// The table above answers "what does this cost a program doing real work",
+/// and the honest answer is "a few percent, which is close to the run-to-run
+/// noise". It cannot give a trustworthy per-boundary figure, because four
+/// boundaries at ~84 ns each are a rounding error next to a 45 us call.
+///
+/// So the probe cost is measured the way M0 measured it: with the leaf doing
+/// nothing, so that the call is almost pure call-and-return and the probes
+/// dominate. Three repeats, median, as M0 did — and undrained, because the
+/// question is what the *probe* costs, not what carrying the events costs.
+/// The agent's ring wraps long before the window ends; that is fine and
+/// expected here, since a dropped event still cost the probe that wrote it.
+fn print_probe_cost(binary: &std::path::Path, instrumented: &Capture) {
+    let fast_base = fast_rate(binary, false);
+    let fast_probed = fast_rate(binary, true);
     let per_boundary = (1.0 / fast_probed - 1.0 / fast_base) / 4.0 * 1e9;
 
     println!("## Per-boundary probe cost (tight loop, no sampling, no drain)");
@@ -642,18 +681,52 @@ fn main() {
     );
     println!(
         "  ...from the figure the backend reports: {:>8.0} calls/s",
-        instrumented_capture
+        instrumented
             .meta()
             .probe_cost
             .sustainable_calls_per_second(0.01)
             .unwrap_or(0.0)
     );
     println!();
+}
 
-    stack_walk_at_depth(&binary);
+/// The tight loop's calls/s, the median of three runs, with b and c
+/// instrumented or with nothing attached. Undrained.
+fn fast_rate(binary: &std::path::Path, probes: bool) -> f64 {
+    let mut runs: Vec<f64> = (0..3)
+        .map(|_| {
+            let target = Target::launch_with(binary, &["--fast"]);
+            let mut session = None;
+            if probes {
+                let mut s = Session::attach(target.pid).expect("attach");
+                s.set_polling_enabled(false).expect("disable polling");
+                for name in ["flambe_probe_b", "flambe_probe_c"] {
+                    s.instrument(&FunctionSpec::Name(name.into()))
+                        .expect("instrument");
+                }
+                s.start_capture().expect("start");
+                session = Some(s);
+            }
+            let before = target.counters_after(uptime());
+            std::thread::sleep(Duration::from_secs(1));
+            let after = target.counters_after(uptime());
+            // Detach first: see Target::stop.
+            if let Some(mut s) = session {
+                let _ = s.freeze();
+                drop(s);
+            }
+            target.stop();
+            rate(before, after)
+        })
+        .collect();
+    runs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    runs[1]
+}
 
+/// What the probed configuration drained, and how long draining took.
+fn print_drain(capture: &Capture, (drains, drain_time, drain_window): (u32, Duration, Duration)) {
     println!("## Drain");
-    let counts = instrumented_capture.counts();
+    let counts = capture.counts();
     let drain_seconds = drain_time.as_secs_f64();
     println!(
         "events               {:>12} ({} enters, {} exits, {} samples)",
@@ -671,12 +744,12 @@ fn main() {
         counts.total() as f64 / drain_seconds.max(f64::MIN_POSITIVE),
         drain_seconds / drain_window.as_secs_f64() * 100.0
     );
-    println!(
-        "dropped              {:>12}",
-        instrumented_capture.dropped()
-    );
+    println!("dropped              {:>12}", capture.dropped());
     println!();
+}
 
+/// Where the probed configuration's frames got their names.
+fn print_symbolication(stats: IngestStats, symbol_failures: usize) {
     println!("## Symbolication");
     println!("frames ingested          {:>8}", stats.frames);
     println!(
@@ -689,6 +762,4 @@ fn main() {
     println!("stacks cut at 64 frames  {:>8}", stats.truncated_stacks);
     println!("modules with no readable symbols {symbol_failures:>3}");
     println!();
-
-    println!("helpers after: {:?}", frida::helper_process_count());
 }

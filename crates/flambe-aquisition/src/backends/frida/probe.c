@@ -302,7 +302,7 @@ tls_get (void)
 /*
  * A new stack id, unique across every thread, or 0 once they have run out.
  *
- * NOTE: a CModule has an atomic add but no compare-and-swap, which is why the
+ * A CModule has an atomic add but no compare-and-swap, which is why the
  * table of sent stacks is per thread, and why ids come from an add.
  */
 static guint32
@@ -450,7 +450,7 @@ void
 onLeave (GumInvocationContext * ic)
 {
   /*
-   * NOTE: the function has returned, so sp is back where it was at entry and
+   * The function has returned, so sp is back where it was at entry and
    * the call's own entry unwinds with the rest.
    */
   Tls * t = pthread_getspecific (tls_key);

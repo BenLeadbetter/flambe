@@ -10,7 +10,7 @@
 //! and sends them to the agent, which copies them into an executable page in
 //! the target and checks them against the C walk before using them.
 //!
-//! NOTE: that copy is why the assembly must be position-independent, and is
+//! That copy is why the assembly must be position-independent, and is
 //! the one unusual thing about this crate. Code pages are readable, and a walk
 //! that branches only within itself and touches no data runs wherever it lands.
 //!
@@ -47,7 +47,7 @@ mod arm64 {
         pub static flambe_walk_arm64_len: u64;
     }
 
-    // NOTE: the symbols are `sym` operands so that rustc spells them for the
+    // The symbols are `sym` operands so that rustc spells them for the
     // platform (with a leading underscore on Mach-O).
     global_asm!(
         include_str!("arm64.s"),
@@ -73,6 +73,7 @@ pub fn code() -> Option<Code> {
     #[cfg(target_arch = "aarch64")]
     {
         use arm64::{flambe_walk_arm64, flambe_walk_arm64_len};
+
         let start = flambe_walk_arm64 as *const u8;
         // SAFETY: `arm64.s` defines the length as the distance from the walk's
         // first instruction to the end of its last, all in the host's text,

@@ -5,20 +5,13 @@ mod support;
 
 use std::cell::Cell;
 
-use crossterm::event::KeyEvent;
-use flambe_app::{Action, Model, Pane, Phase};
+use flambe_app::Model;
 use flambe_aquisition::testing::Scripted;
-use flambe_aquisition::{CallRef, RunState, ThreadId};
 use flambe_tui::component::{NoAction, render_model};
 use flambe_tui::timeline::Timeline;
 use flambe_tui::{Component, Mounted};
-use ratatui::Frame;
-use ratatui::Terminal;
 use ratatui::backend::TestBackend;
-use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
-use uniflow::Write;
 
 use support::{apply, recorded_with, row};
 
@@ -36,38 +29,41 @@ fn counts() -> (usize, usize) {
 struct Counted<const CACHED: bool>;
 
 impl<const CACHED: bool> Component for Counted<CACHED> {
-    type Props = (Phase, Option<usize>);
+    type Props = (flambe_app::Phase, Option<usize>);
     type Action = NoAction;
     type View = ();
-    type Key = Phase;
+    type Key = flambe_app::Phase;
     const CACHED: bool = CACHED;
 
     fn props(model: &Model) -> Self::Props {
         (model.phase, model.selected.map(|c| c.index))
     }
 
-    fn key(props: &Self::Props) -> Phase {
+    fn key(props: &Self::Props) -> flambe_app::Phase {
         props.0
     }
 
-    fn on_key(_: &Self::Props, _: &(), _: KeyEvent) -> Option<NoAction> {
+    fn on_key(_: &Self::Props, _: &(), _: crossterm::event::KeyEvent) -> Option<NoAction> {
         None
     }
 
-    fn render(props: &Self::Props, _: &mut (), frame: &mut Frame, area: Rect) {
+    fn render(props: &Self::Props, _: &mut (), frame: &mut ratatui::Frame, area: Rect) {
         RENDERS.set(RENDERS.get() + 1);
-        frame
-            .buffer_mut()
-            .set_string(area.x, area.y, format!("{:?}", props.0), Style::default());
+        frame.buffer_mut().set_string(
+            area.x,
+            area.y,
+            format!("{:?}", props.0),
+            ratatui::style::Style::default(),
+        );
     }
 
-    fn overlay(props: &Self::Props, _: &(), frame: &mut Frame, area: Rect) {
+    fn overlay(props: &Self::Props, _: &(), frame: &mut ratatui::Frame, area: Rect) {
         OVERLAYS.set(OVERLAYS.get() + 1);
         frame.buffer_mut().set_string(
             area.x,
             area.y + 1,
             format!("{:?}", props.1),
-            Style::default(),
+            ratatui::style::Style::default(),
         );
     }
 }
@@ -79,28 +75,30 @@ fn mount<C: Component>() -> (uniflow::State<Model>, Mounted<C>) {
         let _ = uniflow::manual_spawner::init();
     });
     let state = uniflow::State::new(Model::default());
-    let sent = uniflow::Store::new((), |(), _: Action| ());
+    let sent = uniflow::Store::new((), |(), _: flambe_app::Action| ());
     let mounted = Mounted::new(&state.reader(), &sent.context());
     (state, mounted)
 }
 
 fn draw<C: Component>(
-    terminal: &mut Terminal<TestBackend>,
+    terminal: &mut ratatui::Terminal<TestBackend>,
     mounted: &Mounted<C>,
     area: Rect,
-) -> Buffer {
+) -> ratatui::buffer::Buffer {
     terminal.draw(|f| mounted.draw(f, area)).unwrap();
     terminal.backend().buffer().clone()
 }
 
-fn terminal() -> Terminal<TestBackend> {
-    Terminal::new(TestBackend::new(40, 4)).unwrap()
+fn terminal() -> ratatui::Terminal<TestBackend> {
+    ratatui::Terminal::new(TestBackend::new(40, 4)).unwrap()
 }
 
 const AREA: Rect = Rect::new(0, 0, 40, 4);
 
 #[test]
 fn a_cached_base_is_drawn_again_only_when_its_key_or_area_changes() {
+    use uniflow::Write;
+
     let (state, mounted) = mount::<Counted<true>>();
     let mut terminal = terminal();
     let (renders, overlays) = counts();
@@ -136,7 +134,7 @@ fn a_cached_base_is_drawn_again_only_when_its_key_or_area_changes() {
 
     // The key changes.
     state.set(Model {
-        phase: Phase::Idle,
+        phase: flambe_app::Phase::Idle,
         selected: Some(fifth()),
         ..Model::default()
     });
@@ -161,9 +159,9 @@ fn an_uncached_base_is_drawn_every_time() {
 }
 
 /// A call that need not exist: `Counted` shows only its index.
-fn fifth() -> CallRef {
-    CallRef {
-        thread: ThreadId(259),
+fn fifth() -> flambe_aquisition::CallRef {
+    flambe_aquisition::CallRef {
+        thread: flambe_aquisition::ThreadId(259),
         depth: 0,
         index: 5,
     }
@@ -174,7 +172,7 @@ fn called() -> Model {
     let mut script = vec![Scripted::ThreadState {
         thread: 259,
         timestamp: 1_000_000_000,
-        state: RunState::Running,
+        state: flambe_aquisition::RunState::Running,
     }];
     for i in 0..3 {
         let at = 1_100_000_000 + i * 500_000_000;
@@ -184,20 +182,20 @@ fn called() -> Model {
     script.push(Scripted::ThreadState {
         thread: 259,
         timestamp: 2_999_000_000,
-        state: RunState::Running,
+        state: flambe_aquisition::RunState::Running,
     });
     recorded_with(&[0x20], script, 0, true)
 }
 
 fn select(model: &Model, index: usize) -> Model {
-    let call = CallRef {
-        thread: ThreadId(259),
+    let call = flambe_aquisition::CallRef {
+        thread: flambe_aquisition::ThreadId(259),
         depth: 0,
         index,
     };
     apply(
         model.clone(),
-        [Action::SelectCall {
+        [flambe_app::Action::SelectCall {
             call: Some(call),
             viewport: None,
         }],
@@ -213,7 +211,10 @@ fn the_selection_and_the_focus_are_outside_the_timelines_key() {
     assert_eq!(key(&model), key(&selected));
     assert_eq!(
         key(&model),
-        key(&apply(model.clone(), [Action::Focus(Pane::Timeline)]))
+        key(&apply(
+            model.clone(),
+            [flambe_app::Action::Focus(flambe_app::Pane::Timeline)]
+        ))
     );
 }
 
@@ -221,10 +222,15 @@ fn the_selection_and_the_focus_are_outside_the_timelines_key() {
 /// over the kept base draws exactly what a draw from scratch does.
 #[test]
 fn a_call_selected_over_the_kept_timeline_draws_what_a_fresh_draw_does() {
+    use uniflow::Write;
+
     let (state, mounted) = mount::<Timeline>();
-    let mut terminal = Terminal::new(TestBackend::new(60, 16)).unwrap();
+    let mut terminal = ratatui::Terminal::new(TestBackend::new(60, 16)).unwrap();
     let area = Rect::new(0, 0, 60, 16);
-    let model = apply(called(), [Action::Focus(Pane::Timeline)]);
+    let model = apply(
+        called(),
+        [flambe_app::Action::Focus(flambe_app::Pane::Timeline)],
+    );
     state.set(model.clone());
     draw(&mut terminal, &mounted, area);
 
@@ -232,7 +238,7 @@ fn a_call_selected_over_the_kept_timeline_draws_what_a_fresh_draw_does() {
         let moved = select(&model, index);
         state.set(moved.clone());
         let kept = draw(&mut terminal, &mounted, area);
-        let mut fresh = Terminal::new(TestBackend::new(60, 16)).unwrap();
+        let mut fresh = ratatui::Terminal::new(TestBackend::new(60, 16)).unwrap();
         fresh
             .draw(|f| {
                 render_model::<Timeline>(&moved, f, area);
@@ -242,7 +248,7 @@ fn a_call_selected_over_the_kept_timeline_draws_what_a_fresh_draw_does() {
         assert!(
             kept.content()
                 .iter()
-                .any(|c| c.modifier.contains(Modifier::REVERSED)),
+                .any(|c| c.modifier.contains(ratatui::style::Modifier::REVERSED)),
             "the call is drawn selected"
         );
     }

@@ -4,14 +4,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use flambe_app::{Intent, Model};
-use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
-use tokio::task::JoinHandle;
-use tracing::{debug, info, warn};
-use uniflow::{Context, Deps, Read, Reader};
-
 use crate::{Renderer, Request};
 
 /// Where to listen when the user names no path: `$TMPDIR/flambe-<pid>.sock`.
@@ -25,7 +17,7 @@ pub fn default_socket_path() -> PathBuf {
 /// A listening server. Dropping it stops accepting and removes the socket.
 pub struct Server {
     path: PathBuf,
-    accept: JoinHandle<()>,
+    accept: tokio::task::JoinHandle<()>,
 }
 
 impl Server {
@@ -69,23 +61,23 @@ impl Server {
     /// # Ok(())
     /// # }
     /// ```
-    pub fn bind<D: Deps>(
+    pub fn bind<D: uniflow::Deps>(
         path: &Path,
-        model: Reader<Model>,
-        intents: Context<Intent, D>,
+        model: uniflow::Reader<flambe_app::Model>,
+        intents: uniflow::Context<flambe_app::Intent, D>,
         render: Renderer,
     ) -> std::io::Result<Server> {
         remove_stale(path)?;
-        let listener = UnixListener::bind(path)?;
+        let listener = tokio::net::UnixListener::bind(path)?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-        info!(socket = %path.display(), "remote control listening");
+        tracing::info!(socket = %path.display(), "remote control listening");
 
         let model = Arc::new(model);
         let accept = tokio::spawn(async move {
             loop {
                 match listener.accept().await {
                     Ok((stream, _)) => {
-                        debug!("remote client connected");
+                        tracing::debug!("remote client connected");
                         tokio::spawn(connection(
                             stream,
                             model.clone(),
@@ -93,7 +85,7 @@ impl Server {
                             render.clone(),
                         ));
                     }
-                    Err(e) => warn!("accepting a remote client failed: {e}"),
+                    Err(e) => tracing::warn!("accepting a remote client failed: {e}"),
                 }
             }
         });
@@ -127,55 +119,59 @@ fn remove_stale(path: &Path) -> std::io::Result<()> {
             format!("{} is in use by another Flambé", path.display()),
         ));
     }
-    warn!(socket = %path.display(), "removing a stale socket");
+    tracing::warn!(socket = %path.display(), "removing a stale socket");
     std::fs::remove_file(path)
 }
 
-async fn connection<D: Deps>(
-    stream: UnixStream,
-    model: Arc<Reader<Model>>,
-    intents: Context<Intent, D>,
+async fn connection<D: uniflow::Deps>(
+    stream: tokio::net::UnixStream,
+    model: Arc<uniflow::Reader<flambe_app::Model>>,
+    intents: uniflow::Context<flambe_app::Intent, D>,
     render: Renderer,
 ) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
     let (read, mut write) = stream.into_split();
-    let mut lines = BufReader::new(read).lines();
+    let mut lines = tokio::io::BufReader::new(read).lines();
     loop {
         let line = match lines.next_line().await {
             Ok(Some(line)) => line,
             Ok(None) => break,
             Err(e) => {
-                warn!("reading from a remote client failed: {e}");
+                tracing::warn!("reading from a remote client failed: {e}");
                 break;
             }
         };
         let reply = match serde_json::from_str::<Request>(&line) {
             Ok(request) => answer(request, &model, &intents, &render),
             Err(e) => {
-                warn!("malformed remote request: {e}");
-                json!({ "error": format!("malformed request: {e}") })
+                tracing::warn!("malformed remote request: {e}");
+                serde_json::json!({ "error": format!("malformed request: {e}") })
             }
         };
         let mut out = reply.to_string();
         out.push('\n');
         if let Err(e) = write.write_all(out.as_bytes()).await {
-            warn!("writing to a remote client failed: {e}");
+            tracing::warn!("writing to a remote client failed: {e}");
             break;
         }
     }
-    debug!("remote client disconnected");
+    tracing::debug!("remote client disconnected");
 }
 
-fn answer<D: Deps>(
+fn answer<D: uniflow::Deps>(
     request: Request,
-    model: &Reader<Model>,
-    intents: &Context<Intent, D>,
+    model: &uniflow::Reader<flambe_app::Model>,
+    intents: &uniflow::Context<flambe_app::Intent, D>,
     render: &Renderer,
-) -> Value {
+) -> serde_json::Value {
+    use uniflow::Read;
+
     let ok = match request {
         Request::Intent { intent } => {
-            debug!(?intent, "remote intent");
+            tracing::debug!(?intent, "remote intent");
             intents.dispatch(intent);
-            Ok(Value::Null)
+            Ok(serde_json::Value::Null)
         }
         Request::State => serde_json::to_value(model.get()),
         Request::Screen { width, height } => {
@@ -183,7 +179,7 @@ fn answer<D: Deps>(
         }
     };
     match ok {
-        Ok(value) => json!({ "ok": value }),
-        Err(e) => json!({ "error": format!("could not serialise the reply: {e}") }),
+        Ok(value) => serde_json::json!({ "ok": value }),
+        Err(e) => serde_json::json!({ "error": format!("could not serialise the reply: {e}") }),
     }
 }

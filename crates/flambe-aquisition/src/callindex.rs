@@ -38,14 +38,15 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use flambe_flat::FlatMap;
-use rpds::{RedBlackTreeMapSync, VectorSync};
 
-use crate::callers::StackRef;
-use crate::calls::Open;
-use crate::clock::Nanos;
-use crate::event::{Event, EventKind};
-use crate::intern::FuncId;
-use crate::thread::ThreadId;
+use crate::{
+    callers::StackRef,
+    calls::Open,
+    clock::Nanos,
+    event::{Event, EventKind},
+    intern::FuncId,
+    thread::ThreadId,
+};
 
 /// One call in a [`CallIndex`] row. Its thread and depth are the row's.
 ///
@@ -75,10 +76,10 @@ const BLOCK: usize = 1024;
 /// search runs over contiguous memory. A snapshot shares every sealed block.
 #[derive(Debug, Clone, Default)]
 pub struct CallRow {
-    blocks: VectorSync<Arc<[Slot]>>,
+    blocks: rpds::VectorSync<Arc<[Slot]>>,
     len: usize,
     /// Where the calls with an open end are, in order.
-    open: VectorSync<u32>,
+    open: rpds::VectorSync<u32>,
 }
 
 impl CallRow {
@@ -100,7 +101,7 @@ impl CallRow {
 
     /// The positions of calls with an open end, in order, so a view can skip
     /// runs of whole calls without looking at each.
-    pub fn open(&self) -> &VectorSync<u32> {
+    pub fn open(&self) -> &rpds::VectorSync<u32> {
         &self.open
     }
 
@@ -112,7 +113,7 @@ impl CallRow {
             return self.len;
         }
         let first = from / BLOCK;
-        // NOTE: blocks first, by their last call, then within the one block.
+        // Blocks first, by their last call, then within the one block.
         let (mut a, mut b) = (first, self.blocks.len());
         while a < b {
             let mid = a + (b - a) / 2;
@@ -134,9 +135,9 @@ impl CallRow {
 /// A row as it is filled: sealed blocks and the one being filled.
 #[derive(Debug, Default)]
 struct Filling {
-    sealed: VectorSync<Arc<[Slot]>>,
+    sealed: rpds::VectorSync<Arc<[Slot]>>,
     tail: Vec<Slot>,
-    open: VectorSync<u32>,
+    open: rpds::VectorSync<u32>,
     len: usize,
 }
 
@@ -147,7 +148,7 @@ impl Filling {
         }
         self.tail.push(slot);
         self.len += 1;
-        // NOTE: sealed as soon as it is full, so the tail is short of a block
+        // Sealed as soon as it is full, so the tail is short of a block
         // between pushes, and a snapshot's last block, which adds the one call
         // on a row that can still be open, is never more than a block.
         if self.tail.len() == BLOCK {
@@ -177,7 +178,7 @@ impl Filling {
 /// One thread's calls: a row per depth, outermost first.
 #[derive(Debug, Clone, Default)]
 pub struct ThreadCalls {
-    rows: VectorSync<CallRow>,
+    rows: rpds::VectorSync<CallRow>,
 }
 
 impl ThreadCalls {
@@ -243,7 +244,7 @@ impl ThreadCalls {
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct CallIndex {
-    threads: RedBlackTreeMapSync<ThreadId, ThreadCalls>,
+    threads: rpds::RedBlackTreeMapSync<ThreadId, ThreadCalls>,
 }
 
 impl CallIndex {
@@ -300,7 +301,7 @@ impl ThreadMatch {
 
     fn enter(&mut self, func: FuncId, stack: Option<StackRef>, at: Nanos) {
         let level = self.stack.last().map_or(self.base, |f| f.level + 1);
-        // NOTE: the row is made at entry so a call still open at a snapshot
+        // The row is made at entry so a call still open at a snapshot
         // has one to be drawn in.
         self.row(level);
         self.stack.push(Frame {
@@ -316,7 +317,7 @@ impl ThreadMatch {
         // returning, so recursion pairs correctly.
         let (position, seed) = match self.stack.iter().rposition(|f| f.func == func) {
             Some(position) => (position, None),
-            // NOTE: a return with no entry: the call began before recording
+            // A return with no entry: the call began before recording
             // did, below everything open and everything filed so far.
             None => {
                 let level = if self.rows.is_empty() {
@@ -362,7 +363,7 @@ impl ThreadMatch {
     }
 
     fn calls(&self) -> ThreadCalls {
-        // NOTE: the stack holds one frame per level, from its bottom up.
+        // The stack holds one frame per level, from its bottom up.
         let still_open = |level: i32| {
             let bottom = self.stack.first()?.level;
             let frame = self.stack.get(usize::try_from(level - bottom).ok()?)?;

@@ -54,7 +54,7 @@ use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 
-use super::SharedRegion;
+use crate::shared::SharedRegion;
 
 pub const MAGIC: u32 = u32::from_le_bytes(*b"FLRB");
 pub const VERSION: u32 = 2;
@@ -437,8 +437,8 @@ pub(crate) mod writer {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::writer::RingWriter;
     use super::*;
+    use crate::shared::ring::writer::RingWriter;
 
     fn ring(capacity: u32) -> (RingWriter, RingReader) {
         let ([layout], len) = stack([capacity]);
@@ -599,7 +599,7 @@ mod tests {
                 let writer = RingWriter::new(region.clone(), layout);
                 std::thread::spawn(move || {
                     for i in 0..EACH {
-                        // NOTE: every field derives from the others, so a torn
+                        // Every field derives from the others, so a torn
                         // record cannot pass the check below.
                         writer.write(Record {
                             tag: i,

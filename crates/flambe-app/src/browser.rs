@@ -10,11 +10,8 @@
 use std::ops::{ControlFlow, Range};
 use std::sync::Arc;
 
-use flambe_aquisition::{FunctionEntry, FunctionList};
-use serde::Serialize;
-
 /// The browser's part of the model.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]
 pub struct Browser {
     /// Shown are the functions whose name contains this, ignoring ASCII case.
     pub filter: Arc<str>,
@@ -75,7 +72,8 @@ impl Browser {
     }
 }
 
-/// Which of a [`FunctionList`]'s functions are listed, in list order.
+/// Which of a [`FunctionList`](flambe_aquisition::FunctionList)'s functions are
+/// listed, in list order.
 ///
 /// A stored value. With no filter it is [`Shown::All`] and holds nothing;
 /// otherwise it is the matching entries' indices, ascending. Like the list it
@@ -158,7 +156,7 @@ impl PartialEq for Shown {
 
 impl Eq for Shown {}
 
-impl Serialize for Shown {
+impl serde::Serialize for Shown {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
             Shown::All => serializer.serialize_str("all"),
@@ -206,7 +204,7 @@ pub const SCAN_STEP: usize = 4_096;
 /// assert_eq!(scan(&list, "", &Shown::All, on), Some(Shown::All));
 /// ```
 pub fn scan(
-    functions: &FunctionList,
+    functions: &flambe_aquisition::FunctionList,
     filter: &str,
     within: &Shown,
     progress: impl FnMut(&[u32]) -> ControlFlow<()>,
@@ -237,7 +235,7 @@ pub fn scan(
 /// assert_eq!(scan_rows(&list, "e", &Shown::All, 2..3, on), Some(vec![2]));
 /// ```
 pub fn scan_rows(
-    functions: &FunctionList,
+    functions: &flambe_aquisition::FunctionList,
     filter: &str,
     within: &Shown,
     rows: Range<usize>,
@@ -302,7 +300,7 @@ pub fn narrows(new: &str, old: &str) -> bool {
 /// assert!(instrumented(&list, [], "").is_empty(list.len()));
 /// ```
 pub fn instrumented(
-    functions: &FunctionList,
+    functions: &flambe_aquisition::FunctionList,
     addresses: impl IntoIterator<Item = u64>,
     filter: &str,
 ) -> Shown {
@@ -319,7 +317,7 @@ pub fn instrumented(
 }
 
 /// Whether `filter` shows this function.
-pub fn shows(entry: &FunctionEntry, filter: &str) -> bool {
+pub fn shows(entry: &flambe_aquisition::FunctionEntry, filter: &str) -> bool {
     contains_ignore_ascii_case(&entry.name, filter)
 }
 
@@ -340,9 +338,9 @@ pub fn shows(entry: &FunctionEntry, filter: &str) -> bool {
 /// assert!(names("nothing").is_empty());
 /// ```
 pub fn visible<'a>(
-    functions: &'a FunctionList,
+    functions: &'a flambe_aquisition::FunctionList,
     filter: &'a str,
-) -> impl Iterator<Item = &'a FunctionEntry> + 'a {
+) -> impl Iterator<Item = &'a flambe_aquisition::FunctionEntry> + 'a {
     functions.entries().iter().filter(move |e| shows(e, filter))
 }
 
@@ -360,7 +358,7 @@ fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
     if needle.len() > haystack.len() {
         return false;
     }
-    // NOTE: a match cannot start where the rest of the needle would not fit.
+    // A match cannot start where the rest of the needle would not fit.
     let starts = &haystack[..=haystack.len() - needle.len()];
     memchr::memchr2_iter(
         first.to_ascii_lowercase(),

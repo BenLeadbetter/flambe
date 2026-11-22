@@ -6,25 +6,21 @@ mod support;
 use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyModifiers};
-use flambe_app::browser::Shown;
-use flambe_app::{Action, Functions, Intent, Model, Probe};
-use flambe_aquisition::{FunctionEntry, FunctionList, ProbeId};
+use flambe_app::{Action, Intent, Probe};
+use flambe_aquisition::ProbeId;
 use flambe_tui::Component;
 use flambe_tui::browser::{BrowserAction, Mark, Props, Row, Rows, Status, SymbolBrowser, View};
-use ratatui::buffer::Buffer;
-use ratatui::style::{Color, Modifier};
-use rpds::HashTrieMapSync;
-use uniflow::{Read, Write};
+use ratatui::style::Modifier;
 
 use support::harness::Harness;
 use support::{buffer, press, row, text};
 
-fn functions() -> FunctionList {
-    let entry = |name: &str, address| FunctionEntry {
+fn functions() -> flambe_aquisition::FunctionList {
+    let entry = |name: &str, address| flambe_aquisition::FunctionEntry {
         name: name.into(),
         address,
     };
-    FunctionList::new(
+    flambe_aquisition::FunctionList::new(
         "demo".into(),
         vec![
             entry("render_frame", 0x10),
@@ -36,10 +32,10 @@ fn functions() -> FunctionList {
 
 /// A model with [`functions`] loaded, filtered and marked, as the reducer
 /// leaves it once the filter's scan has answered.
-fn model(filter: &str, selected: Option<u64>, probes: &[(u64, Probe)]) -> Model {
-    let loading = Model {
-        functions: Functions::Loading,
-        ..Model::default()
+fn model(filter: &str, selected: Option<u64>, probes: &[(u64, Probe)]) -> flambe_app::Model {
+    let loading = flambe_app::Model {
+        functions: flambe_app::Functions::Loading,
+        ..flambe_app::Model::default()
     };
     let mut model = support::apply(
         loading,
@@ -66,11 +62,14 @@ fn row_of(name: &str, address: u64, mark: Mark) -> Row {
 /// Hand-made props: `names`, which must be sorted, at addresses 1, 2, 3…,
 /// with these probes on them.
 fn marked(names: &[&str], selected: Option<u64>, probes: &[(u64, Probe)]) -> Props {
-    let entries = names.iter().enumerate().map(|(i, name)| FunctionEntry {
-        name: (*name).into(),
-        address: i as u64 + 1,
-    });
-    let mut instrumented = HashTrieMapSync::new_sync();
+    let entries = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| flambe_aquisition::FunctionEntry {
+            name: (*name).into(),
+            address: i as u64 + 1,
+        });
+    let mut instrumented = rpds::HashTrieMapSync::new_sync();
     for &(address, probe) in probes {
         instrumented.insert_mut(address, probe);
     }
@@ -79,8 +78,8 @@ fn marked(names: &[&str], selected: Option<u64>, probes: &[(u64, Probe)]) -> Pro
         module: Some("demo".into()),
         total: names.len(),
         rows: Rows::new(
-            FunctionList::new("demo".into(), entries.collect()),
-            Shown::All,
+            flambe_aquisition::FunctionList::new("demo".into(), entries.collect()),
+            flambe_app::browser::Shown::All,
             instrumented,
         ),
         selected,
@@ -114,7 +113,7 @@ fn key(props: &Props, code: KeyCode) -> Option<BrowserAction> {
     SymbolBrowser::on_key(props, &View::default(), press(code, KeyModifiers::NONE))
 }
 
-fn draw(props: &Props, width: u16, height: u16) -> (Buffer, View) {
+fn draw(props: &Props, width: u16, height: u16) -> (ratatui::buffer::Buffer, View) {
     let mut view = View::default();
     let drawn = buffer(width, height, |f, area| {
         SymbolBrowser::render(props, &mut view, f, area)
@@ -167,16 +166,19 @@ fn rows_are_built_only_as_asked_for() {
 #[test]
 fn the_status_follows_the_functions() {
     let status = |functions| {
-        SymbolBrowser::props(&Model {
+        SymbolBrowser::props(&flambe_app::Model {
             functions,
-            ..Model::default()
+            ..flambe_app::Model::default()
         })
         .status
     };
-    assert_eq!(status(Functions::NotLoaded), Status::NotAttached);
-    assert_eq!(status(Functions::Loading), Status::Loading);
     assert_eq!(
-        status(Functions::Failed("gone".into())),
+        status(flambe_app::Functions::NotLoaded),
+        Status::NotAttached
+    );
+    assert_eq!(status(flambe_app::Functions::Loading), Status::Loading);
+    assert_eq!(
+        status(flambe_app::Functions::Failed("gone".into())),
         Status::Failed("gone".into())
     );
 }
@@ -184,7 +186,7 @@ fn the_status_follows_the_functions() {
 #[test]
 fn a_filter_whose_scan_has_not_answered_is_pending_over_the_old_rows() {
     let settled = model("update", Some(0x20), &[]);
-    // NOTE: the reducer alone, so the scan it asks for never answers.
+    // The reducer alone, so the scan it asks for never answers.
     let (waiting, _) = flambe_app::reduce(settled.clone(), Action::SetFilter("update_n".into()));
     let props = SymbolBrowser::props(&waiting);
     assert!(props.pending);
@@ -193,7 +195,7 @@ fn a_filter_whose_scan_has_not_answered_is_pending_over_the_old_rows() {
 }
 
 /// [`model`], listing only the instrumented set, as the reducer leaves it.
-fn only_instrumented(filter: &str, probes: &[(u64, Probe)]) -> Model {
+fn only_instrumented(filter: &str, probes: &[(u64, Probe)]) -> flambe_app::Model {
     let model = model(filter, None, probes);
     support::apply(model, [Action::FilterInstrumented(true)])
 }
@@ -379,7 +381,7 @@ fn the_range_is_the_rows_from_the_anchor_to_the_selection_in_order() {
     };
     assert_eq!(unlisted.range(), None, "an anchor that is not listed");
 
-    let props = SymbolBrowser::props(&Model {
+    let props = SymbolBrowser::props(&flambe_app::Model {
         browser: flambe_app::Browser {
             anchor: Some(0x10),
             ..model("", Some(0x30), &[]).browser
@@ -622,9 +624,13 @@ fn a_range_is_shaded_and_counted() {
     let text = text(&drawn);
     assert!(row(&drawn, 1).contains("3 of 3 · 2 selected"), "{text}");
     // Rows 3, 4 and 5 are a, b and c: a is the anchor, b the selection.
-    assert_eq!(drawn[(3, 3)].bg, Color::DarkGray, "{text}");
+    assert_eq!(drawn[(3, 3)].bg, ratatui::style::Color::DarkGray, "{text}");
     assert!(drawn[(3, 4)].modifier.contains(Modifier::REVERSED));
-    assert_ne!(drawn[(3, 5)].bg, Color::DarkGray, "outside the range");
+    assert_ne!(
+        drawn[(3, 5)].bg,
+        ratatui::style::Color::DarkGray,
+        "outside the range"
+    );
 
     let (drawn, _) = draw(&listing(&["a", "b", "c"], Some(2)), 40, 8);
     assert!(!row(&drawn, 1).contains("selected"), "no range");
@@ -702,6 +708,8 @@ fn a_pending_filter_marks_its_count_as_unsettled() {
 
 #[test]
 fn only_a_filter_changes_which_functions_the_rows_hold() {
+    use uniflow::{Read, Write};
+
     let state = uniflow::State::new(model("", Some(0x10), &[]));
     let props = SymbolBrowser::zoom(&state.reader());
     let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));

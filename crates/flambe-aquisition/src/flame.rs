@@ -37,16 +37,17 @@
 //! brackets overwriting each other (found in the first live run).
 
 use flambe_flat::FlatMap;
-use rpds::VectorSync;
 
-use crate::callindex::{CallIndex, CallRow};
-use crate::calls::{Intervals, Open};
-use crate::capture::Capture;
-use crate::clock::Nanos;
-use crate::intern::FuncId;
-use crate::lanes::TimeScale;
-use crate::thread::ThreadId;
-use crate::window::Window;
+use crate::{
+    callindex::{CallIndex, CallRow},
+    calls::{Intervals, Open},
+    capture::Capture,
+    clock::Nanos,
+    intern::FuncId,
+    lanes::TimeScale,
+    thread::ThreadId,
+    window::Window,
+};
 
 /// Something drawn on a row, between two columns inclusive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,14 +86,14 @@ impl Span {
 /// dense runs first and the calls over them.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Row {
-    pub spans: VectorSync<Span>,
+    pub spans: rpds::VectorSync<Span>,
 }
 
 /// One thread's calls, a row per depth, outermost first.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Band {
     pub thread: ThreadId,
-    pub rows: VectorSync<Row>,
+    pub rows: rpds::VectorSync<Row>,
 }
 
 /// Every thread's calls over one [`TimeScale`].
@@ -102,7 +103,7 @@ pub struct Band {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FlameChart {
     scale: TimeScale,
-    bands: VectorSync<Band>,
+    bands: rpds::VectorSync<Band>,
 }
 
 #[derive(Default)]
@@ -180,7 +181,7 @@ impl FlameChart {
                         spans: spans(&lay_out(row, scale, seen)),
                     })
                     .collect();
-                // NOTE: a depth with no call in view leaves an empty row,
+                // A depth with no call in view leaves an empty row,
                 // which keeps a row's index its depth; ones at the bottom go.
                 while rows.last().is_some_and(|r| r.spans.is_empty()) {
                     rows.pop();
@@ -245,7 +246,7 @@ impl FlameChart {
             if interval.end < lo || interval.start > hi {
                 continue;
             }
-            // NOTE: what is drawn is the part in range, so that is what must
+            // What is drawn is the part in range, so that is what must
             // cross a column to be named.
             let (start, end) = (interval.start.max(lo), interval.end.min(hi));
             let from = scale.column_of(start);
@@ -271,7 +272,7 @@ impl FlameChart {
                 // NOTE: a call at depth d means calls at every depth above it
                 // were open, so depths come contiguous; an empty row fills any
                 // gap regardless, so a row's index is always its depth.
-                let mut band = VectorSync::new_sync();
+                let mut band = rpds::VectorSync::new_sync();
                 for ((_, depth), built) in rows_of(&rows, thread) {
                     while band.len() < usize::from(*depth) {
                         band.push_back_mut(Row::default());
@@ -280,7 +281,7 @@ impl FlameChart {
                         spans: spans(built),
                     });
                 }
-                // NOTE: as `build` does, a thread with no call in range has
+                // As `build` does, a thread with no call in range has
                 // no band.
                 (!band.is_empty()).then_some(Band { thread, rows: band })
             })
@@ -357,7 +358,7 @@ fn lay_out(row: &CallRow, scale: TimeScale, seen: (Nanos, Nanos)) -> RowBuilder 
         out.dense(to);
         let edge = scale.end_of(to);
         let mut last = row.search(i + 1, |s| s.start <= edge);
-        // NOTE: stop short of the next open call, which is drawn by name.
+        // Stop short of the next open call, which is drawn by name.
         let next_open = {
             let (mut a, mut b) = (0, open.len());
             while a < b {
@@ -395,7 +396,7 @@ fn rows_of(
 
 /// A row's calls and its dense columns, merged into runs, ordered by first
 /// column.
-fn spans(row: &RowBuilder) -> VectorSync<Span> {
+fn spans(row: &RowBuilder) -> rpds::VectorSync<Span> {
     let mut out: Vec<Span> = Vec::new();
     let mut calls = row.calls.clone();
     calls.sort_by_key(|s| s.columns());
@@ -411,7 +412,7 @@ fn spans(row: &RowBuilder) -> VectorSync<Span> {
         else {
             continue;
         };
-        // NOTE: a later call gives up a column it shares with the one before.
+        // A later call gives up a column it shares with the one before.
         let from = taken.map_or(from, |t| from.max(t + 1));
         if from > to {
             continue;

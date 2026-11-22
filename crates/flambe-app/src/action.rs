@@ -11,12 +11,12 @@
 
 use std::sync::Arc;
 
-use flambe_aquisition::{CallRef, Capture, CaptureId, FunctionList, ProbeId};
-
-use crate::browser::Shown;
-use crate::callstack::FrameRef;
-use crate::model::{Pane, Target};
-use crate::viewport::Viewport;
+use crate::{
+    browser::Shown,
+    callstack::FrameRef,
+    model::{Pane, Target},
+    viewport::Viewport,
+};
 
 /// Which acquisition operation failed, so the reducer knows which phase to
 /// fall back to.
@@ -43,7 +43,7 @@ pub enum Action {
     /// call in the frozen capture on screen can be selected. A `viewport` is
     /// where to move the timeline to show it, and is taken only with it.
     SelectCall {
-        call: Option<CallRef>,
+        call: Option<flambe_aquisition::CallRef>,
         viewport: Option<Viewport>,
     },
     /// Select a frame in the call-stack tab, or with `None` select none. Only
@@ -85,15 +85,15 @@ pub enum Action {
     // From acquisition.
     Attached(Target),
     Detached,
-    RecordingStarted(CaptureId),
-    CaptureAdvanced(Arc<Capture>),
-    CaptureFrozen(Arc<Capture>),
+    RecordingStarted(flambe_aquisition::CaptureId),
+    CaptureAdvanced(Arc<flambe_aquisition::Capture>),
+    CaptureFrozen(Arc<flambe_aquisition::Capture>),
     AcquisitionFailed {
         op: Op,
         message: Arc<str>,
     },
     /// The main executable's functions were read, or could not be.
-    FunctionsLoaded(Result<FunctionList, Arc<str>>),
+    FunctionsLoaded(Result<flambe_aquisition::FunctionList, Arc<str>>),
     /// Scan `scan` found the functions `filter` shows: all of them, or with
     /// `complete` false the first of them, with the rest to follow.
     Filtered {
@@ -104,7 +104,7 @@ pub enum Action {
     },
     Instrumented {
         address: u64,
-        probe: ProbeId,
+        probe: flambe_aquisition::ProbeId,
     },
     InstrumentFailed {
         address: u64,
@@ -115,7 +115,7 @@ pub enum Action {
     },
     UninstrumentFailed {
         address: u64,
-        probe: ProbeId,
+        probe: flambe_aquisition::ProbeId,
         message: Arc<str>,
     },
     /// The target exited or stopped answering, and acquisition has let go of
@@ -123,6 +123,6 @@ pub enum Action {
     /// drained before the end.
     SessionEnded {
         message: Arc<str>,
-        capture: Option<Arc<Capture>>,
+        capture: Option<Arc<flambe_aquisition::Capture>>,
     },
 }

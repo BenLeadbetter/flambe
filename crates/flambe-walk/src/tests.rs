@@ -30,7 +30,7 @@ const MAX_FRAMES: usize = 16;
 
 /// What fills the frames buffer and its guards before a walk.
 ///
-/// NOTE: it is above 47 bits, so no frame a walk writes, masked, can equal it.
+/// It is above 47 bits, so no frame a walk writes, masked, can equal it.
 const UNWRITTEN: usize = 0xdead_beef_dead_beef;
 
 /// How many words past the frames buffer no walk may write.
@@ -53,7 +53,7 @@ struct Args {
 /// the next record's address and its return address `LR + 4 (i + 1)`. The
 /// last record is the thread's outermost, returning to 0.
 ///
-/// NOTE: one record of zeros follows the last, so that a record that ends at
+/// One record of zeros follows the last, so that a record that ends at
 /// any top up to 8 bytes past the last record is in memory.
 struct Stack {
     words: Box<[usize]>,
@@ -368,7 +368,7 @@ fn an_fp_that_would_wrap_past_the_top_is_not_read() {
     }
 }
 
-/// NOTE: a top below 16 is outside the walks' contract, since a stack's top
+/// A top below 16 is outside the walks' contract, since a stack's top
 /// never is, and then top - 16 wraps and bounds nothing. The chain here ends
 /// at its outermost record, so the walks stay in memory, and this only pins
 /// that they agree.
@@ -483,7 +483,7 @@ fn random_ret(rng: &mut Lcg) -> usize {
 /// A saved fp, for record `i`, that breaks the chain in one of the ways a
 /// real one might, given the walk's `sp` and `top`.
 ///
-/// NOTE: each is either in `stack` or outside sp to top, where the walk must
+/// Each is either in `stack` or outside sp to top, where the walk must
 /// not read it; so if a walk's bounds are wrong, the walks disagree rather
 /// than fault.
 fn broken_fp(stack: &Stack, i: usize, sp: usize, top: usize, rng: &mut Lcg) -> usize {

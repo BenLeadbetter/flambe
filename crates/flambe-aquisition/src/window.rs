@@ -12,12 +12,7 @@
 //! data, is cheap to clone, and compares structurally — a `Window` is small
 //! enough that a real `PartialEq` is the right one, unlike a capture.
 
-use rpds::HashTrieSetSync;
-
-use crate::capture::Capture;
-use crate::clock::Nanos;
-use crate::event::Event;
-use crate::thread::ThreadId;
+use crate::{capture::Capture, clock::Nanos, event::Event, thread::ThreadId};
 
 /// A time range and thread selection over a capture.
 ///
@@ -35,7 +30,7 @@ pub struct Window {
     ///
     /// A set and not a vector: this is tested once per event, and the answer is
     /// membership rather than order.
-    threads: Option<HashTrieSetSync<ThreadId>>,
+    threads: Option<rpds::HashTrieSetSync<ThreadId>>,
     /// Whether to include threads belonging to the instrumentation agent rather
     /// than to the program being profiled.
     ///
@@ -75,7 +70,7 @@ impl Window {
 
     /// Restrict to a set of threads.
     pub fn on_threads(mut self, threads: impl IntoIterator<Item = ThreadId>) -> Window {
-        let mut set = HashTrieSetSync::new_sync();
+        let mut set = rpds::HashTrieSetSync::new_sync();
         for id in threads {
             set.insert_mut(id);
         }

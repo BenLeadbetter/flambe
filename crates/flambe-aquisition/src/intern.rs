@@ -27,8 +27,6 @@
 
 use std::sync::Arc;
 
-use rpds::{HashTrieMapSync, VectorSync};
-
 /// An interned string. Index into a [`StringInterner`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Symbol(pub u32);
@@ -44,8 +42,8 @@ pub struct StackId(pub u32);
 /// Deduplicating string storage.
 #[derive(Debug, Default, Clone)]
 pub struct StringInterner {
-    strings: VectorSync<Arc<str>>,
-    index: HashTrieMapSync<Arc<str>, Symbol>,
+    strings: rpds::VectorSync<Arc<str>>,
+    index: rpds::HashTrieMapSync<Arc<str>, Symbol>,
 }
 
 impl StringInterner {
@@ -54,18 +52,18 @@ impl StringInterner {
     }
 
     pub fn intern(&mut self, s: &str) -> Symbol {
-        if let Some(&sym) = self.index.get(s) {
-            return sym;
+        if let Some(&symbol) = self.index.get(s) {
+            return symbol;
         }
-        let sym = Symbol(self.strings.len() as u32);
+        let symbol = Symbol(self.strings.len() as u32);
         let shared: Arc<str> = s.into();
         self.strings.push_back_mut(Arc::clone(&shared));
-        self.index.insert_mut(shared, sym);
-        sym
+        self.index.insert_mut(shared, symbol);
+        symbol
     }
 
-    pub fn resolve(&self, sym: Symbol) -> Option<&str> {
-        self.strings.get(sym.0 as usize).map(|s| &**s)
+    pub fn resolve(&self, symbol: Symbol) -> Option<&str> {
+        self.strings.get(symbol.0 as usize).map(|s| &**s)
     }
 
     pub fn len(&self) -> usize {
@@ -105,9 +103,9 @@ pub struct Function {
 /// address fall back to name identity, which is the best available.
 #[derive(Debug, Default, Clone)]
 pub struct FunctionTable {
-    functions: VectorSync<Function>,
-    by_location: HashTrieMapSync<(Symbol, u64), FuncId>,
-    by_name: HashTrieMapSync<(Symbol, Symbol), FuncId>,
+    functions: rpds::VectorSync<Function>,
+    by_location: rpds::HashTrieMapSync<(Symbol, u64), FuncId>,
+    by_name: rpds::HashTrieMapSync<(Symbol, Symbol), FuncId>,
 }
 
 impl FunctionTable {
@@ -185,8 +183,8 @@ pub struct StackNode {
 /// Deduplicating call-stack storage.
 #[derive(Debug, Default, Clone)]
 pub struct StackTable {
-    nodes: VectorSync<StackNode>,
-    index: HashTrieMapSync<(Option<StackId>, FuncId), StackId>,
+    nodes: rpds::VectorSync<StackNode>,
+    index: rpds::HashTrieMapSync<(Option<StackId>, FuncId), StackId>,
 }
 
 impl StackTable {

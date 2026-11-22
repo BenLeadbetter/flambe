@@ -21,13 +21,13 @@
 //! means the same range of nanoseconds in the picture and in the selection.
 //! Two hand-rolled divisions would disagree by one at the edges.
 
-use rpds::VectorSync;
-
-use crate::capture::Capture;
-use crate::clock::Nanos;
-use crate::event::{EventKind, RunState};
-use crate::thread::ThreadId;
-use crate::window::Window;
+use crate::{
+    capture::Capture,
+    clock::Nanos,
+    event::{EventKind, RunState},
+    thread::ThreadId,
+    window::Window,
+};
 
 /// A mapping between an inclusive time range and `columns` equal columns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,7 +62,7 @@ impl TimeScale {
     pub fn column_of(&self, at: Nanos) -> u16 {
         let offset = u128::from(at.clamp(self.from, self.to) - self.from);
         let column = offset * u128::from(self.columns) / self.width();
-        // NOTE: `offset < width`, so this is always `< columns`. The `min` is
+        // `offset < width`, so this is always `< columns`. The `min` is
         // for the reader, not the arithmetic.
         column.min(u128::from(self.columns - 1)) as u16
     }
@@ -155,7 +155,7 @@ impl Bucket {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lane {
     pub thread: ThreadId,
-    pub buckets: VectorSync<Bucket>,
+    pub buckets: rpds::VectorSync<Bucket>,
 }
 
 /// Every selected thread's lane over one [`TimeScale`].
@@ -166,7 +166,7 @@ pub struct Lane {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lanes {
     scale: TimeScale,
-    lanes: VectorSync<Lane>,
+    lanes: rpds::VectorSync<Lane>,
 }
 
 impl Lanes {
@@ -186,7 +186,7 @@ impl Lanes {
         let lanes = window
             .threads(capture)
             .map(|thread| {
-                let mut buckets = vec![Bucket::default(); usize::from(columns)];
+                let mut buckets = vec![Bucket::default(); usize::from(columns)].into_boxed_slice();
                 let states = capture.states().thread(thread);
                 for s in states.into_iter().flat_map(|row| row.from(from)) {
                     if s.at > to {
@@ -210,7 +210,8 @@ impl Lanes {
         let threads: Vec<ThreadId> = window.threads(capture).collect();
         let index: flambe_flat::FlatMap<ThreadId, usize> =
             threads.iter().enumerate().map(|(i, &t)| (t, i)).collect();
-        let mut grid = vec![Bucket::default(); threads.len() * usize::from(columns)];
+        let mut grid =
+            vec![Bucket::default(); threads.len() * usize::from(columns)].into_boxed_slice();
 
         let (from, to) = scale.range();
         for event in capture.events() {

@@ -28,11 +28,11 @@
 //! // A call, and optionally where to scroll to show it. A `Duration` is
 //! // serde's: whole seconds and the nanoseconds past them.
 //! let intent = parse(r#"{"SelectCall":{"thread":7,"depth":1,"index":0}}"#)?;
-//! assert!(matches!(
-//!     Action::from(intent),
-//!     Action::SelectCall { call: Some(call), viewport: None }
-//!         if call.thread.0 == 7 && call.depth == 1
-//! ));
+//! let Action::SelectCall { call: Some(call), viewport: None } = Action::from(intent) else {
+//!     panic!("a call, with no viewport");
+//! };
+//! assert_eq!(call.thread.0, 7);
+//! assert_eq!(call.depth, 1);
 //! let shown = parse(
 //!     r#"{"SetViewport":{"viewport":{"At":{
 //!         "start":{"secs":1,"nanos":500000000},
@@ -87,17 +87,11 @@
 //! # Ok::<_, serde_json::Error>(())
 //! ```
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use crate::{action::Action, callstack::FrameRef, model::Pane, viewport::Viewport};
 
-use flambe_aquisition::{CallRef, ThreadId};
-
-use crate::action::Action;
-use crate::callstack::FrameRef;
-use crate::model::Pane;
-use crate::viewport::Viewport;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 pub enum Intent {
     /// Attach to a running process by pid.
     Attach { pid: u32 },
@@ -203,8 +197,8 @@ impl From<Intent> for Action {
                 index,
                 viewport,
             } => Action::SelectCall {
-                call: Some(CallRef {
-                    thread: ThreadId(thread),
+                call: Some(flambe_aquisition::CallRef {
+                    thread: flambe_aquisition::ThreadId(thread),
                     depth,
                     index,
                 }),

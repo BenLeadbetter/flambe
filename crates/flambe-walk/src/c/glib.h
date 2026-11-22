@@ -2,7 +2,7 @@
  * A stand-in for glib.h, with only what walk.c uses, so that the native test
  * build compiles walk.c without glib.
  *
- * NOTE: only the native build sees this. In the target, tcc resolves walk.c's
+ * Only the native build sees this. In the target, tcc resolves walk.c's
  * #include <glib.h> to Frida's own.
  */
 

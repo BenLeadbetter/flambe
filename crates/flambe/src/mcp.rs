@@ -5,11 +5,11 @@
 //! speaks JSON-RPC over its stdin and stdout.
 //!
 //! This is a thin adapter over the `flambe-remote` socket, not a second way into
-//! the store. Each tool is one or two [`Client`] calls, and the arguments and
-//! results are the same derived JSON the socket speaks: an `Intent` in, the
-//! model out. Without `--socket` it starts a headless `flambe serve` of its own
-//! and stops it on exit; with one, it drives a Flambé that is already running,
-//! such as a TUI started with `FLAMBE_REMOTE`.
+//! the store. Each tool is one or two [`Client`](flambe_remote::Client) calls,
+//! and the arguments and results are the same derived JSON the socket speaks: an
+//! `Intent` in, the model out. Without `--socket` it starts a headless
+//! `flambe serve` of its own and stops it on exit; with one, it drives a Flambé
+//! that is already running, such as a TUI started with `FLAMBE_REMOTE`.
 //!
 //! NOTE: stdout is the MCP channel here. Logging goes to the file and the
 //! unified log as everywhere else, and nothing else may write to stdout.
@@ -19,26 +19,18 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
-use flambe_app::Intent;
-use flambe_remote::Client;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::{ServerHandler, ServiceExt, tool, tool_handler, tool_router};
-use schemars::JsonSchema;
-use serde::Deserialize;
-use serde_json::Value;
-use tokio::sync::Mutex;
-use tracing::{info, warn};
 
 /// How long to wait for a Flambé to start listening, or to exit when told to.
 const STARTUP: Duration = Duration::from_secs(10);
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct IntentArgs {
     /// What to ask for, as the user would by a keypress.
-    pub intent: Intent,
+    pub intent: flambe_app::Intent,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct ScreenArgs {
     /// Terminal width in columns. Defaults to 120.
     pub width: Option<u16>,
@@ -46,7 +38,7 @@ pub struct ScreenArgs {
     pub height: Option<u16>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct WaitArgs {
     /// The phase to wait for: Detached, Attaching, Idle, Starting, Recording,
     /// Freezing or Detaching.
@@ -58,16 +50,16 @@ pub struct WaitArgs {
 /// The MCP server. Cloned per request by rmcp, so the connection is shared.
 #[derive(Clone)]
 pub struct Tools {
-    client: Arc<Mutex<Client>>,
+    client: Arc<tokio::sync::Mutex<flambe_remote::Client>>,
 }
 
-#[tool_router]
+#[rmcp::tool_router]
 impl Tools {
-    #[tool(
+    #[rmcp::tool(
         description = "Send an intent to Flambé: what a keypress would. Returns at once; use `wait_for` or `state` to see the effect."
     )]
     async fn intent(&self, Parameters(args): Parameters<IntentArgs>) -> Result<String, String> {
-        info!(intent = ?args.intent, "mcp intent");
+        tracing::info!(intent = ?args.intent, "mcp intent");
         let mut client = self.client.lock().await;
         client
             .intent(args.intent)
@@ -76,7 +68,7 @@ impl Tools {
         Ok("sent".to_string())
     }
 
-    #[tool(
+    #[rmcp::tool(
         description = "The whole application model as JSON: phase, target process, the capture's summary (event counts, threads, duration, dropped events), the pane with the key `focus`, the `selected` call in the flame chart (`thread`, `depth`, `index`), the symbol browser (`functions` count, `browser.filter`, `browser.only_instrumented` (only the instrumented set is listed), `browser.selected` address, and `browser.shown`, how many functions are listed or `\"all\"`; a filter is applied in the background, and has settled when `browser.shown_for` equals `browser.filter` and `browser.partial` is false), the instrumented set keyed by function address, and any notice."
     )]
     async fn state(&self) -> Result<String, String> {
@@ -85,7 +77,7 @@ impl Tools {
         Ok(state.to_string())
     }
 
-    #[tool(
+    #[rmcp::tool(
         description = "Flambé's screen as text, drawn at the given size: exactly what a user at that terminal would see."
     )]
     async fn screen(&self, Parameters(args): Parameters<ScreenArgs>) -> Result<String, String> {
@@ -97,7 +89,7 @@ impl Tools {
         Ok(screen.text)
     }
 
-    #[tool(
+    #[rmcp::tool(
         description = "Wait until Flambé reaches a phase, then return the model as JSON. Fails with the last model seen on timeout."
     )]
     async fn wait_for(&self, Parameters(args): Parameters<WaitArgs>) -> Result<String, String> {
@@ -114,7 +106,7 @@ impl Tools {
 
 /// `"Idle"` serialises as a string; `Recording { capture }` as an object
 /// keyed by its name.
-fn phase_is(model: &Value, phase: &str) -> bool {
+fn phase_is(model: &serde_json::Value, phase: &str) -> bool {
     model["phase"] == phase || model["phase"].get(phase).is_some()
 }
 
@@ -136,13 +128,13 @@ impl Owned {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
-        info!(pid = child.id(), socket = %socket.display(), "started flambe serve");
+        tracing::info!(pid = child.id(), socket = %socket.display(), "started flambe serve");
         Ok(Owned { child, socket })
     }
 
-    async fn stop(mut self, client: &Mutex<Client>) {
-        if let Err(e) = client.lock().await.intent(Intent::Quit).await {
-            warn!("could not ask flambe serve to quit: {e}");
+    async fn stop(mut self, client: &tokio::sync::Mutex<flambe_remote::Client>) {
+        if let Err(e) = client.lock().await.intent(flambe_app::Intent::Quit).await {
+            tracing::warn!("could not ask flambe serve to quit: {e}");
         }
         let deadline = tokio::time::Instant::now() + STARTUP;
         while tokio::time::Instant::now() < deadline {
@@ -151,7 +143,7 @@ impl Owned {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        warn!(socket = %self.socket.display(), "flambe serve did not exit; killing it");
+        tracing::warn!(socket = %self.socket.display(), "flambe serve did not exit; killing it");
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -166,7 +158,7 @@ pub async fn run(socket: Option<PathBuf>) -> std::io::Result<()> {
             (socket, Some(owned))
         }
     };
-    let client = Arc::new(Mutex::new(connect(&socket).await?));
+    let client = Arc::new(tokio::sync::Mutex::new(connect(&socket).await?));
 
     let tools = Tools {
         client: client.clone(),
@@ -178,29 +170,33 @@ pub async fn run(socket: Option<PathBuf>) -> std::io::Result<()> {
     served
 }
 
-async fn connect(socket: &Path) -> std::io::Result<Client> {
-    Client::connect(socket, STARTUP).await.map_err(|e| {
-        std::io::Error::other(format!(
-            "could not reach Flambé at {}: {e}",
-            socket.display()
-        ))
-    })
+async fn connect(socket: &Path) -> std::io::Result<flambe_remote::Client> {
+    flambe_remote::Client::connect(socket, STARTUP)
+        .await
+        .map_err(|e| {
+            std::io::Error::other(format!(
+                "could not reach Flambé at {}: {e}",
+                socket.display()
+            ))
+        })
 }
 
 /// Speak MCP on stdin and stdout until the client hangs up.
 async fn serve(tools: Tools) -> std::io::Result<()> {
+    use rmcp::ServiceExt;
+
     let running = tools
         .serve(rmcp::transport::stdio())
         .await
         .map_err(|e| std::io::Error::other(format!("MCP handshake failed: {e}")))?;
     let reason = running.waiting().await.map_err(std::io::Error::other)?;
-    info!(?reason, "mcp client gone");
+    tracing::info!(?reason, "mcp client gone");
     Ok(())
 }
 
-// NOTE: the instructions are what an agent is shown when it connects.
-#[tool_handler(
+// The instructions are what an agent is shown when it connects.
+#[rmcp::tool_handler(
     name = "flambe",
     instructions = "Flambé is an interactive profiler for macOS. These tools drive a running Flambé exactly as a user at its terminal would. Typical use: `intent` with {\"Attach\":{\"pid\":N}}, `wait_for` phase Idle, `intent` \"ToggleRecording\" to record, wait a moment, `intent` \"ToggleRecording\" again to freeze, `wait_for` Idle, then `state` for the numbers or `screen` for what a user would see. Intents are asynchronous: they return at once, and `wait_for` or `state` shows their effect. A failure shows up as the model's `notice`."
 )]
-impl ServerHandler for Tools {}
+impl rmcp::ServerHandler for Tools {}

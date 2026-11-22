@@ -26,7 +26,6 @@ use flambe_aquisition::{
     RunState, SchedulingFidelity, Slot, Span, StackId, Symbol, ThreadCalls, ThreadId,
     ThreadIdSpace, Unclosed, UnclosedReason, Window, intervals,
 };
-use rpds::VectorSync;
 
 // -- an allocation counter -----------------------------------------------------
 
@@ -44,18 +43,24 @@ static UNCOUNTED: AtomicUsize = AtomicUsize::new(0);
 
 struct Counting;
 
+// SAFETY: every method forwards to the system allocator unchanged, so it keeps
+// `System`'s guarantees. Counting touches only atomics and a thread-local
+// counter, and never allocates.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         note_allocation();
+        // SAFETY: forwarded unchanged to the system allocator.
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: forwarded unchanged to the system allocator.
         unsafe { System.dealloc(ptr, layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         note_allocation();
+        // SAFETY: forwarded unchanged to the system allocator.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }
@@ -123,7 +128,7 @@ fn everything_the_model_can_hold_is_a_value() {
     assert_model_value::<FunctionSpec>();
     assert_model_value::<InstrumentedFunction>();
     assert_model_value::<ResolvedFrame>();
-    assert_model_value::<VectorSync<FuncId>>();
+    assert_model_value::<rpds::VectorSync<FuncId>>();
     // The projections, which the app model holds next to the capture they came
     // from.
     assert_model_value::<Window>();
@@ -257,7 +262,7 @@ fn meta() -> CaptureMeta {
         frozen_at: None,
         wall_clock_unix_nanos: None,
         probe_cost: ProbeCost::UNKNOWN,
-        instrumented: VectorSync::new_sync(),
+        instrumented: rpds::VectorSync::new_sync(),
     }
 }
 

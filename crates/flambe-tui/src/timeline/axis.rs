@@ -6,17 +6,9 @@
 
 use std::time::Duration;
 
-use flambe_app::viewport::Resolved;
-use flambe_aquisition::{RunState, TimeScale};
-use ratatui::Frame;
-use ratatui::buffer::Buffer;
-use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Style, Stylize};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::layout::Rect;
 
-use super::lanes::state_color;
-use super::{Props, columns_of};
+use crate::timeline::{Props, columns_of, lanes::state_color};
 
 /// Rows the axis takes: the ruler, the info line and the bottom border.
 pub const HEIGHT: u16 = 3;
@@ -24,20 +16,24 @@ pub const HEIGHT: u16 = 3;
 /// Draw the axis into `area`, its ruler across `track`'s columns. Without a
 /// scale there is nothing to point at, so only the border is drawn.
 pub fn draw(
-    frame: &mut Frame,
+    frame: &mut ratatui::Frame,
     area: Rect,
     track: Rect,
     props: &Props,
-    scale: Option<TimeScale>,
-    resolved: Option<Resolved>,
+    scale: Option<flambe_aquisition::TimeScale>,
+    resolved: Option<flambe_app::viewport::Resolved>,
 ) {
-    let block = Block::default().borders(Borders::BOTTOM);
+    let block = ratatui::widgets::Block::default().borders(ratatui::widgets::Borders::BOTTOM);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let (Some(scale), Some(resolved)) = (scale, resolved) else {
         return;
     };
-    let [row, info] = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(inner);
+    let [row, info] = ratatui::layout::Layout::vertical([
+        ratatui::layout::Constraint::Length(1),
+        ratatui::layout::Constraint::Length(1),
+    ])
+    .areas(inner);
     ruler(
         frame.buffer_mut(),
         Rect {
@@ -48,11 +44,19 @@ pub fn draw(
         props,
         scale,
     );
-    frame.render_widget(Paragraph::new(info_line(props, resolved.per_column)), info);
+    frame.render_widget(
+        ratatui::widgets::Paragraph::new(info_line(props, resolved.per_column)),
+        info,
+    );
 }
 
 /// `<---->` under the selected call's columns, or `|` when it fits in one.
-fn ruler(buffer: &mut Buffer, area: Rect, props: &Props, scale: TimeScale) {
+fn ruler(
+    buffer: &mut ratatui::buffer::Buffer,
+    area: Rect,
+    props: &Props,
+    scale: flambe_aquisition::TimeScale,
+) {
     let Some((from, to)) = props
         .selected_call()
         .and_then(|(_, slot)| columns_of(scale, slot))
@@ -75,25 +79,34 @@ fn ruler(buffer: &mut Buffer, area: Rect, props: &Props, scale: TimeScale) {
 
 /// How much time a column is, and `[follow]` while the view follows the
 /// newest time. Then the lanes' legend.
-pub fn info_line(props: &Props, per_column: Duration) -> Line<'static> {
+pub fn info_line(props: &Props, per_column: Duration) -> ratatui::text::Line<'static> {
+    use ratatui::style::Stylize;
+
     let place = format!(
         "one column is {}{}",
         duration(per_column.as_nanos() as u64),
         if props.following() { "  [follow]" } else { "" }
     );
-    // NOTE: a long description pushes the legend along rather than running
+    // A long description pushes the legend along rather than running
     // into it.
-    let mut spans = vec![Span::raw(format!("{place:<42}  "))];
+    let mut spans = vec![ratatui::text::Span::raw(format!("{place:<42}  "))];
     for (glyph, state, name) in [
-        ("█", RunState::Running, "running "),
-        ("░", RunState::Waiting, "waiting "),
-        ("░", RunState::Uninterruptible, "blocked "),
-        ("▓", RunState::Running, "mixed"),
+        ("█", flambe_aquisition::RunState::Running, "running "),
+        ("░", flambe_aquisition::RunState::Waiting, "waiting "),
+        (
+            "░",
+            flambe_aquisition::RunState::Uninterruptible,
+            "blocked ",
+        ),
+        ("▓", flambe_aquisition::RunState::Running, "mixed"),
     ] {
-        spans.push(Span::styled(glyph, Style::default().fg(state_color(state))));
-        spans.push(Span::raw(format!(" {name} ")).dim());
+        spans.push(ratatui::text::Span::styled(
+            glyph,
+            ratatui::style::Style::default().fg(state_color(state)),
+        ));
+        spans.push(ratatui::text::Span::raw(format!(" {name} ")).dim());
     }
-    Line::from(spans)
+    ratatui::text::Line::from(spans)
 }
 
 /// A length of time in the largest unit that leaves it at least one.

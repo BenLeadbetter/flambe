@@ -7,30 +7,31 @@
 
 use std::sync::Arc;
 
-use crossterm::event::KeyEvent;
-use flambe_app::Model;
-use flambe_aquisition::{CallRef, Capture, Nanos, Slot};
-use ratatui::Frame;
-use ratatui::layout::Rect;
-use ratatui::style::Stylize;
 use ratatui::text::Line;
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
-use crate::component::{Component, NoAction};
-use crate::timeline::axis::duration;
+use crate::{
+    component::{Component, NoAction},
+    timeline::axis::duration,
+};
 
 pub struct Inspector;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Props {
-    pub capture: Option<Arc<Capture>>,
+    pub capture: Option<Arc<flambe_aquisition::Capture>>,
     /// The selected call.
-    pub selected: Option<CallRef>,
+    pub selected: Option<flambe_aquisition::CallRef>,
 }
 
 impl Props {
     /// The selected call, with the capture it is in.
-    pub fn selected_call(&self) -> Option<(&Capture, CallRef, Slot)> {
+    pub fn selected_call(
+        &self,
+    ) -> Option<(
+        &flambe_aquisition::Capture,
+        flambe_aquisition::CallRef,
+        flambe_aquisition::Slot,
+    )> {
         let capture = self.capture.as_deref()?;
         let call = self.selected?;
         Some((capture, call, *capture.calls().call(call)?))
@@ -43,7 +44,7 @@ impl Component for Inspector {
     type View = ();
     type Key = ();
 
-    fn props(model: &Model) -> Props {
+    fn props(model: &flambe_app::Model) -> Props {
         Props {
             capture: model.capture.clone(),
             selected: model.selected,
@@ -52,15 +53,17 @@ impl Component for Inspector {
 
     fn key(_: &Props) {}
 
-    fn on_key(_: &Props, _: &(), _: KeyEvent) -> Option<NoAction> {
+    fn on_key(_: &Props, _: &(), _: crossterm::event::KeyEvent) -> Option<NoAction> {
         None
     }
 
-    fn render(props: &Props, _: &mut (), frame: &mut Frame, area: Rect) {
-        let block = Block::default().borders(Borders::ALL).title(" Inspector ");
-        let paragraph = Paragraph::new(lines(props))
+    fn render(props: &Props, _: &mut (), frame: &mut ratatui::Frame, area: ratatui::layout::Rect) {
+        let block = ratatui::widgets::Block::default()
+            .borders(ratatui::widgets::Borders::ALL)
+            .title(" Inspector ");
+        let paragraph = ratatui::widgets::Paragraph::new(lines(props))
             .block(block)
-            .wrap(Wrap { trim: false });
+            .wrap(ratatui::widgets::Wrap { trim: false });
         frame.render_widget(paragraph, area);
     }
 }
@@ -68,6 +71,8 @@ impl Component for Inspector {
 /// What the inspector says: the call, then its thread, or that there is no
 /// call selected.
 pub fn lines(props: &Props) -> Vec<Line<'static>> {
+    use ratatui::style::Stylize;
+
     let Some((capture, call, slot)) = props.selected_call() else {
         return vec![Line::from("No call selected.").dim()];
     };
@@ -99,12 +104,16 @@ pub fn lines(props: &Props) -> Vec<Line<'static>> {
 /// the microsecond. A half-seen call's open end is the capture's edge, as far
 /// as it was seen: `≤` where it began before the capture, `≥` where it had
 /// not returned.
-pub fn when(capture: &Capture, slot: Slot) -> (String, String) {
+pub fn when(
+    capture: &flambe_aquisition::Capture,
+    slot: flambe_aquisition::Slot,
+) -> (String, String) {
     let (first, _) = capture.span().unwrap_or_default();
     let (start, end) = seen(capture, slot);
-    // NOTE: calls are often microseconds long, so their times are said to the
+    // Calls are often microseconds long, so their times are said to the
     // microsecond.
-    let precise = |t: Nanos| format!("{:.6}s", t.saturating_sub(first) as f64 / 1e9);
+    let precise =
+        |t: flambe_aquisition::Nanos| format!("{:.6}s", t.saturating_sub(first) as f64 / 1e9);
     (
         format!(
             "{}{}",
@@ -116,14 +125,20 @@ pub fn when(capture: &Capture, slot: Slot) -> (String, String) {
 }
 
 /// How long a call ran, as far as it was seen.
-fn span(capture: &Capture, slot: Slot) -> Nanos {
+fn span(
+    capture: &flambe_aquisition::Capture,
+    slot: flambe_aquisition::Slot,
+) -> flambe_aquisition::Nanos {
     let (start, end) = seen(capture, slot);
     end.saturating_sub(start)
 }
 
 /// A call's start and end, clamped to the capture: a half-seen call's open
 /// end is the clock's extreme.
-fn seen(capture: &Capture, slot: Slot) -> (Nanos, Nanos) {
+fn seen(
+    capture: &flambe_aquisition::Capture,
+    slot: flambe_aquisition::Slot,
+) -> (flambe_aquisition::Nanos, flambe_aquisition::Nanos) {
     let (first, last) = capture.span().unwrap_or((slot.start, slot.end));
     (slot.start.max(first), slot.end.min(last))
 }

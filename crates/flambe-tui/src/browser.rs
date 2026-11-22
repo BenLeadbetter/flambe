@@ -11,20 +11,13 @@
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use flambe_app::browser::Shown;
-use flambe_app::{Functions, Intent, Model, Pane, Probe};
-use flambe_aquisition::FunctionList;
-use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style, Stylize};
+use crossterm::event::{KeyCode, KeyModifiers};
+use flambe_app::Intent;
+use ratatui::layout::Constraint;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
-use rpds::HashTrieMapSync;
-use throbber_widgets_tui::{Throbber, ThrobberState};
+use ratatui::widgets::Paragraph;
 
-use crate::component::Component;
-use crate::timeline::FOCUS;
+use crate::{component::Component, timeline::FOCUS};
 
 pub struct SymbolBrowser;
 
@@ -51,12 +44,12 @@ pub enum Mark {
 
 impl Mark {
     /// The function at `address`'s place in the instrumented set.
-    pub fn of(instrumented: &HashTrieMapSync<u64, Probe>, address: u64) -> Mark {
+    pub fn of(instrumented: &rpds::HashTrieMapSync<u64, flambe_app::Probe>, address: u64) -> Mark {
         match instrumented.get(&address) {
             None => Mark::Off,
-            Some(Probe::Adding) => Mark::Adding,
-            Some(Probe::On(_)) => Mark::On,
-            Some(Probe::Removing(_)) => Mark::Removing,
+            Some(flambe_app::Probe::Adding) => Mark::Adding,
+            Some(flambe_app::Probe::On(_)) => Mark::On,
+            Some(flambe_app::Probe::Removing(_)) => Mark::Removing,
         }
     }
 
@@ -124,16 +117,16 @@ impl Props {
 /// draw does only for the rows on screen.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Rows {
-    functions: Option<FunctionList>,
-    shown: Shown,
-    instrumented: HashTrieMapSync<u64, Probe>,
+    functions: Option<flambe_aquisition::FunctionList>,
+    shown: flambe_app::browser::Shown,
+    instrumented: rpds::HashTrieMapSync<u64, flambe_app::Probe>,
 }
 
 impl Rows {
     pub fn new(
-        functions: FunctionList,
-        shown: Shown,
-        instrumented: HashTrieMapSync<u64, Probe>,
+        functions: flambe_aquisition::FunctionList,
+        shown: flambe_app::browser::Shown,
+        instrumented: rpds::HashTrieMapSync<u64, flambe_app::Probe>,
     ) -> Rows {
         Rows {
             functions: Some(functions),
@@ -181,7 +174,7 @@ pub struct View {
     pub height: u16,
     /// The first row shown. Moves only as far as keeps the selection in view.
     pub top: usize,
-    pub spinner: ThrobberState,
+    pub spinner: throbber_widgets_tui::ThrobberState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,28 +219,28 @@ impl Component for SymbolBrowser {
     /// Cheap whatever the size of the target: the rows are an index, built
     /// from three shared values. So a recording's ~30 Hz polls, which rerun
     /// this, cost nothing to speak of.
-    fn props(model: &Model) -> Props {
+    fn props(model: &flambe_app::Model) -> Props {
         let browser = &model.browser;
         let base = Props {
             filter: Arc::clone(&browser.filter),
             only_instrumented: browser.only_instrumented,
             editing: browser.editing,
-            focused: model.focus == Pane::Browser,
+            focused: model.focus == flambe_app::Pane::Browser,
             selected: browser.selected,
             anchor: browser.anchor,
             ..Props::default()
         };
         match &model.functions {
-            Functions::NotLoaded => base,
-            Functions::Loading => Props {
+            flambe_app::Functions::NotLoaded => base,
+            flambe_app::Functions::Loading => Props {
                 status: Status::Loading,
                 ..base
             },
-            Functions::Failed(message) => Props {
+            flambe_app::Functions::Failed(message) => Props {
                 status: Status::Failed(Arc::clone(message)),
                 ..base
             },
-            Functions::Loaded(list) => Props {
+            flambe_app::Functions::Loaded(list) => Props {
                 status: Status::Loaded,
                 module: Some(Arc::clone(list.module())),
                 rows: Rows::new(
@@ -265,7 +258,11 @@ impl Component for SymbolBrowser {
     fn key(_: &Self::Props) {}
 
     /// Only with the focus, or while the filter is being typed into.
-    fn on_key(props: &Props, view: &View, key: KeyEvent) -> Option<BrowserAction> {
+    fn on_key(
+        props: &Props,
+        view: &View,
+        key: crossterm::event::KeyEvent,
+    ) -> Option<BrowserAction> {
         if !props.focused && !props.editing {
             return None;
         }
@@ -304,20 +301,30 @@ impl Component for SymbolBrowser {
         }
     }
 
-    fn render(props: &Props, view: &mut View, frame: &mut Frame, area: Rect) {
+    fn render(
+        props: &Props,
+        view: &mut View,
+        frame: &mut ratatui::Frame,
+        area: ratatui::layout::Rect,
+    ) {
+        use ratatui::style::Stylize;
+
         let title = match &props.module {
             Some(module) => format!(" Symbols · {module} "),
             None => " Symbols ".to_string(),
         };
-        let mut block = Block::default().borders(Borders::ALL).title(title);
+        let mut block = ratatui::widgets::Block::default()
+            .borders(ratatui::widgets::Borders::ALL)
+            .title(title);
         if props.focused {
-            block = block.border_style(Style::default().fg(FOCUS));
+            block = block.border_style(ratatui::style::Style::default().fg(FOCUS));
         }
         let inner = block.inner(area);
         frame.render_widget(block, area);
 
         let [filter, list] =
-            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
+            ratatui::layout::Layout::vertical([Constraint::Length(1), Constraint::Min(0)])
+                .areas(inner);
         frame.render_widget(Paragraph::new(filter_line(props)), filter);
 
         view.height = list.height.saturating_sub(1);
@@ -343,7 +350,8 @@ impl Component for SymbolBrowser {
             Status::Loaded => None,
             Status::Loading => {
                 view.spinner.calc_next();
-                let throbber = Throbber::default().label("reading the executable's symbols…");
+                let throbber = throbber_widgets_tui::Throbber::default()
+                    .label("reading the executable's symbols…");
                 frame.render_widget(Paragraph::new(throbber.to_line(&view.spinner)), list);
                 return;
             }
@@ -357,7 +365,7 @@ impl Component for SymbolBrowser {
 }
 
 /// A key while the filter is being edited. `None` lets the list keys through.
-fn edit(props: &Props, key: KeyEvent) -> Option<BrowserAction> {
+fn edit(props: &Props, key: crossterm::event::KeyEvent) -> Option<BrowserAction> {
     let plain = !key
         .modifiers
         .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER);
@@ -472,7 +480,7 @@ fn toggle(props: &Props) -> Option<BrowserAction> {
 
 /// `i` on a range: see [`toggle_batch`].
 fn toggle_range(props: &Props, range: RangeInclusive<usize>) -> Option<BrowserAction> {
-    // NOTE: a walk over the range, which was picked a row at a time.
+    // A walk over the range, which was picked a row at a time.
     let rows: Vec<(u64, Mark)> = range
         .filter_map(|index| props.rows.get(index))
         .map(|row| (row.address, row.mark))
@@ -515,6 +523,8 @@ pub(crate) fn toggle_batch(functions: &[(u64, Mark)]) -> Option<Batch> {
 }
 
 fn filter_line(props: &Props) -> Line<'static> {
+    use ratatui::style::Stylize;
+
     let mut spans = vec![Span::raw("/ ").dim(), Span::raw(props.filter.to_string())];
     if props.editing {
         spans.push(Span::raw(" ").reversed());
@@ -524,7 +534,7 @@ fn filter_line(props: &Props) -> Line<'static> {
         spans.push(Span::raw("instrumented").fg(FOCUS));
     }
     if props.status == Status::Loaded {
-        // NOTE: the ellipsis says the count is not settled: a scan for the
+        // The ellipsis says the count is not settled: a scan for the
         // filter is still running.
         let more = if props.pending { "…" } else { "" };
         spans.push(Span::raw(format!("   {}{more} of {}", props.rows.len(), props.total)).dim());
@@ -537,8 +547,16 @@ fn filter_line(props: &Props) -> Line<'static> {
 
 /// The column header, then as many rows as fit, scrolled so the selection is
 /// in view.
-fn draw_rows(props: &Props, view: &mut View, frame: &mut Frame, area: Rect) {
-    let [header, rows] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
+fn draw_rows(
+    props: &Props,
+    view: &mut View,
+    frame: &mut ratatui::Frame,
+    area: ratatui::layout::Rect,
+) {
+    use ratatui::style::Stylize;
+
+    let [header, rows] =
+        ratatui::layout::Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
     frame.render_widget(Paragraph::new(Line::from(" I  function").bold()), header);
 
     let height = usize::from(rows.height);
@@ -560,10 +578,13 @@ fn draw_rows(props: &Props, view: &mut View, frame: &mut Frame, area: Rect) {
         .map(|(row, index)| {
             let line = Line::from(format!(" {}  {}", row.mark.symbol(), row.name));
             if Some(row.address) == selected {
-                line.style(Style::default().add_modifier(Modifier::REVERSED))
+                line.style(
+                    ratatui::style::Style::default()
+                        .add_modifier(ratatui::style::Modifier::REVERSED),
+                )
             } else if range.as_ref().is_some_and(|range| range.contains(&index)) {
-                // NOTE: shaded as the timeline shades its selection.
-                line.style(Style::default().bg(Color::DarkGray))
+                // Shaded as the timeline shades its selection.
+                line.style(ratatui::style::Style::default().bg(ratatui::style::Color::DarkGray))
             } else {
                 line
             }

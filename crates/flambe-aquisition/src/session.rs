@@ -14,21 +14,21 @@
 use std::sync::Arc;
 
 use flambe_flat::{FlatMap, FlatSet};
-use rpds::VectorSync;
-use tracing::{debug, info, warn};
 
-use crate::backend::{
-    AcquisitionError, Backend, BackendInfo, DrainReport, EventSink, FunctionSpec,
-    InstrumentedFunction, ProbeId, RawEvent, Result,
+use crate::{
+    backend::{
+        AcquisitionError, Backend, BackendInfo, DrainReport, EventSink, FunctionSpec,
+        InstrumentedFunction, ProbeId, RawEvent, Result,
+    },
+    callers::{Callers, StackRef},
+    callindex::CallIndex,
+    capture::{Capture, CaptureId, CaptureMeta, Recorder, RecorderCounters},
+    clock::{self, Nanos},
+    event::{Event, EventKind},
+    intern::{FuncId, Function, StackId, Symbol},
+    symbols::{Module, ModuleMap, ResolvedFrame, SymbolIndex},
+    thread::ThreadId,
 };
-use crate::callers::{Callers, StackRef};
-use crate::callindex::CallIndex;
-use crate::capture::{Capture, CaptureId, CaptureMeta, Recorder, RecorderCounters};
-use crate::clock::{self, Nanos};
-use crate::event::{Event, EventKind};
-use crate::intern::{FuncId, Function, StackId, Symbol};
-use crate::symbols::{Module, ModuleMap, ResolvedFrame, SymbolIndex};
-use crate::thread::ThreadId;
 
 /// Counters for one session's ingest, kept rather than logged: a `debug!` per
 /// event would be an allocation and a lock in the hottest code in the project.
@@ -158,7 +158,9 @@ impl Session {
     /// Attach to a running process with the default backend for this platform.
     #[cfg(target_os = "macos")]
     pub fn attach(pid: u32) -> Result<Session> {
-        let backend = crate::backends::frida::FridaBackend::attach(pid)?;
+        use crate::backends::frida::FridaBackend;
+
+        let backend = FridaBackend::attach(pid)?;
         Session::with_backend(pid, Box::new(backend))
     }
 
@@ -166,10 +168,10 @@ impl Session {
     /// tested without a live process.
     pub fn with_backend(pid: u32, mut backend: Box<dyn Backend>) -> Result<Session> {
         let modules = backend.modules().unwrap_or_else(|e| {
-            warn!(pid, "could not read the target's module map: {e}");
+            tracing::warn!(pid, "could not read the target's module map: {e}");
             ModuleMap::default()
         });
-        debug!(pid, modules = modules.len(), "module map read");
+        tracing::debug!(pid, modules = modules.len(), "module map read");
 
         let meta = CaptureMeta {
             pid,
@@ -178,7 +180,7 @@ impl Session {
             frozen_at: None,
             wall_clock_unix_nanos: clock::wall_clock_now(),
             probe_cost: backend.info().probe_cost,
-            instrumented: VectorSync::new_sync(),
+            instrumented: rpds::VectorSync::new_sync(),
         };
 
         Ok(Session {
@@ -273,7 +275,11 @@ impl Session {
                 // target, which can see inside the dyld shared cache.
                 match self.backend.resolve_symbol(name)? {
                     Some(address) => {
-                        debug!(%name, address, "resolved through the target, not from disk");
+                        tracing::debug!(
+                            %name,
+                            address,
+                            "resolved through the target, not from disk"
+                        );
                         Ok(address)
                     }
                     None => Err(AcquisitionError::SymbolNotFound(name.to_string())),
@@ -355,7 +361,7 @@ impl Session {
             frozen_at: None,
             wall_clock_unix_nanos: clock::wall_clock_now(),
             probe_cost: self.backend.info().probe_cost,
-            instrumented: VectorSync::new_sync(),
+            instrumented: rpds::VectorSync::new_sync(),
         };
         self.recorder = Recorder::new(meta);
         for (&thread, name) in &self.thread_names {
@@ -376,7 +382,7 @@ impl Session {
 
         // Re-establish the probe-to-function mapping against the new tables.
         for instrumented in self.backend.instrumented() {
-            // NOTE: a probe is at its function's first instruction, so its
+            // A probe is at its function's first instruction, so its
             // address is where the function starts, symbols or none.
             let function = self.function_starting_at(instrumented.address);
             self.probes.insert(instrumented.probe, function);
@@ -386,7 +392,12 @@ impl Session {
             .set_instrumented(self.probes.values().copied());
 
         let id = self.recorder.id();
-        info!(pid = self.pid, capture = %id, probes = self.probes.len(), "capture started");
+        tracing::info!(
+            pid = self.pid,
+            capture = %id,
+            probes = self.probes.len(),
+            "capture started"
+        );
         Ok(id)
     }
 
@@ -450,7 +461,7 @@ impl Session {
         let resolved = match self.backend.symbolicate_remote(&addresses) {
             Ok(resolved) => resolved,
             Err(e) => {
-                warn!("naming frames through the target failed: {e}");
+                tracing::warn!("naming frames through the target failed: {e}");
                 return;
             }
         };
@@ -495,14 +506,14 @@ impl Session {
         let report = self.ingest(|backend, sink| Ok(backend.final_events(sink)));
         let read = report.map(|r| r.events).unwrap_or(0);
         if read > 0 {
-            info!(
+            tracing::info!(
                 pid = self.pid,
                 capture = %self.recorder.id(),
                 events = read,
                 "read what the target left behind"
             );
         } else {
-            warn!(
+            tracing::warn!(
                 pid = self.pid,
                 capture = %self.recorder.id(),
                 "freezing without a final drain; events after the last poll are lost"
@@ -546,12 +557,18 @@ impl Session {
 
     fn finish(&mut self) -> Arc<Capture> {
         self.recording = false;
-
         let capture = self.recorder.freeze(clock::now());
+        self.report_freeze(&capture);
+        capture
+    }
+
+    /// Log what went into a capture as it freezes, and warn of what it lacks.
+    ///
+    /// The counters are reported here rather than logged as they happened:
+    /// this is the substitute for logging in the drain loop.
+    fn report_freeze(&self, capture: &Capture) {
         let counters = self.recorder.counters();
-        // The counters are reported here rather than logged as they happened:
-        // this is the substitute for logging in the drain loop.
-        info!(
+        tracing::info!(
             pid = self.pid,
             capture = %capture.id(),
             samples = counters.events.samples,
@@ -572,7 +589,7 @@ impl Session {
             "capture frozen"
         );
         if self.stats.stacks > 0 && self.stats.calls_without_stack > 0 {
-            warn!(
+            tracing::warn!(
                 pid = self.pid,
                 capture = %capture.id(),
                 calls = self.stats.calls_without_stack,
@@ -580,7 +597,7 @@ impl Session {
             );
         }
         if counters.calls_out_of_order > 0 {
-            warn!(
+            tracing::warn!(
                 pid = self.pid,
                 capture = %capture.id(),
                 out_of_order = counters.calls_out_of_order,
@@ -589,7 +606,7 @@ impl Session {
             );
         }
         if counters.dropped > 0 {
-            warn!(
+            tracing::warn!(
                 pid = self.pid,
                 capture = %capture.id(),
                 dropped = counters.dropped,
@@ -597,7 +614,6 @@ impl Session {
                  this capture is incomplete"
             );
         }
-        capture
     }
 
     pub fn is_recording(&self) -> bool {
@@ -723,7 +739,7 @@ impl Ingest<'_> {
                     name,
                     raw_name: raw,
                     module,
-                    // NOTE: only where the function starts is known. A
+                    // Only where the function starts is known. A
                     // probe goes at a function's first instruction, and an
                     // address in the middle of one is no place for it.
                     address: frame.function_start.or(start),
@@ -754,7 +770,7 @@ impl Ingest<'_> {
                     break;
                 }
                 Interned::Uncaptured => {
-                    // NOTE: an ancestor was not captured, so neither is this.
+                    // An ancestor was not captured, so neither is this.
                     mark_uncaptured(interned, &chain);
                     return None;
                 }
@@ -864,33 +880,13 @@ impl EventSink for Ingest<'_> {
                 probe,
                 thread,
                 timestamp,
-                ..
-            }
-            | RawEvent::Exit {
+                stack,
+            } => self.function_event(probe, thread, timestamp, EventKind::FunctionEnter, stack),
+            RawEvent::Exit {
                 probe,
                 thread,
                 timestamp,
-            } => {
-                let Some(&function) = self.probes.get(&probe) else {
-                    // A probe we never recorded — an event from a previous
-                    // capture's ring, most likely. Counted, not guessed at.
-                    self.stats.orphan_probe_events += 1;
-                    return;
-                };
-                let (kind, stack) = match event {
-                    RawEvent::Enter { stack, .. } => (EventKind::FunctionEnter(function), stack),
-                    _ => (EventKind::FunctionExit(function), None),
-                };
-                self.recorder.push_with_stack(
-                    Event {
-                        timestamp,
-                        thread,
-                        cpu: None,
-                        kind,
-                    },
-                    stack,
-                );
-            }
+            } => self.function_event(probe, thread, timestamp, EventKind::FunctionExit, None),
             RawEvent::Sample {
                 thread,
                 timestamp,
@@ -905,47 +901,17 @@ impl EventSink for Ingest<'_> {
                 if agent_thread {
                     self.recorder.see_thread(thread, timestamp, None, true);
                 }
-                // Frames arrive leaf first; the stack table wants each frame's
-                // caller interned before it, so walk outwards and build inwards.
-                // The buffer is the session's, reused: a fresh `Vec` here would
-                // be one allocation per sample.
-                self.scratch.clear();
-                for (i, &address) in frames.iter().enumerate() {
-                    let id = self.frame_for(address, i == 0);
-                    self.scratch.push(id);
-                }
-                let interned = self.scratch.as_slice();
-                let stack = self
-                    .recorder
-                    .tables_mut()
-                    .stacks
-                    .intern_leaf_first(interned);
-                let Some(stack) = stack else { return };
-                self.recorder.push(Event {
-                    timestamp,
-                    thread,
-                    cpu: None,
-                    kind: EventKind::Sample(stack),
-                });
-                self.recorder.push(Event {
-                    timestamp,
-                    thread,
-                    cpu: None,
-                    kind: EventKind::ThreadSwitch { state },
-                });
+                let Some(stack) = self.intern_sample(frames) else {
+                    return;
+                };
+                self.push(thread, timestamp, EventKind::Sample(stack));
+                self.push(thread, timestamp, EventKind::ThreadSwitch { state });
             }
             RawEvent::ThreadState {
                 thread,
                 timestamp,
                 state,
-            } => {
-                self.recorder.push(Event {
-                    timestamp,
-                    thread,
-                    cpu: None,
-                    kind: EventKind::ThreadSwitch { state },
-                });
-            }
+            } => self.push(thread, timestamp, EventKind::ThreadSwitch { state }),
             RawEvent::ThreadName { thread, name } => {
                 self.recorder.name_thread(thread, name);
                 self.thread_names.insert(thread, name.to_string());
@@ -963,6 +929,59 @@ impl EventSink for Ingest<'_> {
                 );
             }
         }
+    }
+}
+
+impl Ingest<'_> {
+    /// Record an event on a thread that carries no stack.
+    fn push(&mut self, thread: ThreadId, timestamp: Nanos, kind: EventKind) {
+        self.recorder.push(Event {
+            timestamp,
+            thread,
+            cpu: None,
+            kind,
+        });
+    }
+
+    /// Record an entry or a return of the function `probe` is on, as `kind`
+    /// says, with the stack an entry came with.
+    fn function_event(
+        &mut self,
+        probe: ProbeId,
+        thread: ThreadId,
+        timestamp: Nanos,
+        kind: fn(FuncId) -> EventKind,
+        stack: Option<StackRef>,
+    ) {
+        let Some(&function) = self.probes.get(&probe) else {
+            // A probe we never recorded — an event from a previous capture's
+            // ring, most likely. Counted, not guessed at.
+            self.stats.orphan_probe_events += 1;
+            return;
+        };
+        let event = Event {
+            timestamp,
+            thread,
+            cpu: None,
+            kind: kind(function),
+        };
+        self.recorder.push_with_stack(event, stack);
+    }
+
+    /// Intern a sampled stack, given leaf first.
+    fn intern_sample(&mut self, frames: &[u64]) -> Option<StackId> {
+        // The stack table wants each frame's caller interned before it, so walk
+        // outwards and build inwards. The buffer is the session's, reused: a
+        // fresh `Vec` here would be one allocation per sample.
+        self.scratch.clear();
+        for (i, &address) in frames.iter().enumerate() {
+            let id = self.frame_for(address, i == 0);
+            self.scratch.push(id);
+        }
+        self.recorder
+            .tables_mut()
+            .stacks
+            .intern_leaf_first(self.scratch.as_slice())
     }
 }
 
@@ -989,8 +1008,8 @@ fn count_by_stack(calls: &CallIndex) -> Vec<(FuncId, Option<StackRef>, u64)> {
         .threads()
         .flat_map(|(_, thread)| thread.rows())
         .flat_map(|row| row.iter())
-        // NOTE: a call already running when recording began was entered
-        // unseen, so there is no stack of it to count.
+        // A call already running when recording began was entered unseen, so
+        // there is no stack of it to count.
         .filter(|slot| !slot.open.left)
         .map(|slot| (slot.func, slot.stack))
         .collect();

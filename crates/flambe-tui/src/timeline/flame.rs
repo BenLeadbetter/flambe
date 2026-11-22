@@ -11,16 +11,11 @@
 //!   returned (docs/design.md, Q18).
 //! - [`DENSE`]: calls too short to cross a column. Zoom is the way in.
 
-use flambe_aquisition::{Capture, FlameChart, FuncId, Span, TimeScale, Window};
-use ratatui::Frame;
-use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::style::{Color, Style};
 use ratatui::text::Line;
-use ratatui::widgets::Paragraph;
-use rpds::VectorSync;
 
-use super::{Placed, Props, label};
+use crate::timeline::{Placed, Props, label};
 
 pub const TITLE: &str = "Flame chart (instrumented) · blank under a call = not instrumented";
 
@@ -31,8 +26,8 @@ pub const DENSE: &str = "┇";
 const PALETTE: [u8; 8] = [208, 172, 214, 166, 178, 202, 136, 220];
 
 /// The background a function's calls are drawn on, the same everywhere.
-pub fn color_of(func: FuncId) -> Color {
-    // NOTE: a multiplicative hash, so that neighbouring ids (a function and
+pub fn color_of(func: flambe_aquisition::FuncId) -> Color {
+    // A multiplicative hash, so that neighbouring ids (a function and
     // the one it calls, interned one after the other) land apart.
     let index = (func.0.wrapping_mul(2_654_435_761) >> 29) as usize % PALETTE.len();
     Color::Indexed(PALETTE[index])
@@ -42,26 +37,32 @@ pub fn color_of(func: FuncId) -> Color {
 /// `scale` and its labels in the gutter to the left of them. Returns where its
 /// bands went, top to bottom.
 pub fn draw(
-    frame: &mut Frame,
+    frame: &mut ratatui::Frame,
     area: Rect,
     track: Rect,
     props: &Props,
-    scale: Option<TimeScale>,
+    scale: Option<flambe_aquisition::TimeScale>,
 ) -> Vec<Placed> {
+    use ratatui::style::Stylize;
+
     let chart = match (&props.capture, scale) {
-        (Some(capture), Some(scale)) if props.attached() && !capture.calls().is_empty() => {
-            Some((capture, FlameChart::build(capture, &Window::all(), scale)))
-        }
+        (Some(capture), Some(scale)) if props.attached() && !capture.calls().is_empty() => Some((
+            capture,
+            flambe_aquisition::FlameChart::build(capture, &flambe_aquisition::Window::all(), scale),
+        )),
         _ => None,
     };
     let Some((capture, chart)) = chart else {
-        frame.render_widget(Paragraph::new(empty(props)), area);
+        frame.render_widget(ratatui::widgets::Paragraph::new(empty(props)), area);
         return Vec::new();
     };
     if area.height == 0 {
         return Vec::new();
     }
-    frame.render_widget(Paragraph::new(Line::from(TITLE).bold()), area);
+    frame.render_widget(
+        ratatui::widgets::Paragraph::new(Line::from(TITLE).bold()),
+        area,
+    );
     let rows = Rect {
         y: area.y + 1,
         height: area.height - 1,
@@ -77,6 +78,8 @@ pub fn draw(
 
 /// What the slot says when there is no chart to draw.
 fn empty(props: &Props) -> Vec<Line<'static>> {
+    use ratatui::style::Stylize;
+
     let mut lines = vec![Line::from(TITLE).bold()];
     if !props.attached() {
         lines.push(Line::from("Not attached.").dim());
@@ -109,13 +112,13 @@ fn empty(props: &Props) -> Vec<Line<'static>> {
 /// short says in its gutter how many depths are hidden: `+k deeper` on its
 /// last row, or `+k` after its label when it has only the one.
 fn bands(
-    buffer: &mut Buffer,
+    buffer: &mut ratatui::buffer::Buffer,
     area: Rect,
     track: Rect,
-    capture: &Capture,
-    chart: &FlameChart,
+    capture: &flambe_aquisition::Capture,
+    chart: &flambe_aquisition::FlameChart,
 ) -> Vec<Placed> {
-    // NOTE: a column is kept between a label and the track.
+    // A column is kept between a label and the track.
     let width = track.x.saturating_sub(area.x).saturating_sub(1);
     let total = chart.len();
     let mut y = area.y;
@@ -143,19 +146,8 @@ fn bands(
         for (d, row) in band.rows.iter().take(usize::from(shown)).enumerate() {
             let at = y + d as u16;
             let last = d as u16 + 1 == shown;
-            let cut = hidden > 0 && last;
-            let text = match (d, cut) {
-                (0, false) => label(capture, band.thread, width),
-                // NOTE: a band cut to a single row shares it with its label,
-                // so the note is short enough to leave a `tid N` whole.
-                (0, true) => {
-                    let note = format!(" +{hidden}");
-                    let left = width.saturating_sub(note.len() as u16);
-                    format!("{}{note}", label(capture, band.thread, left))
-                }
-                (_, true) => format!("+{hidden} deeper"),
-                (_, false) => String::new(),
-            };
+            let cut = (hidden > 0 && last).then_some(hidden);
+            let text = gutter_text(capture, band.thread, width, d, cut);
             let style = if d == 0 {
                 Style::default()
             } else {
@@ -175,20 +167,28 @@ fn bands(
 }
 
 /// Draw one row's spans: the dense runs first, then the calls over them.
-fn spans(buffer: &mut Buffer, track: Rect, y: u16, capture: &Capture, spans: &VectorSync<Span>) {
+fn spans(
+    buffer: &mut ratatui::buffer::Buffer,
+    track: Rect,
+    y: u16,
+    capture: &flambe_aquisition::Capture,
+    spans: &rpds::VectorSync<flambe_aquisition::Span>,
+) {
     let x = |column: u16| track.x + column;
     let fits = |column: u16| column < track.width;
     for span in spans {
-        if let Span::Dense { from, to, .. } = *span {
+        if let flambe_aquisition::Span::Dense { from, to, .. } = *span {
             for column in (from..=to).filter(|&c| fits(c)) {
-                buffer[(x(column), y)]
-                    .set_symbol(DENSE)
-                    .set_style(Style::default().fg(Color::Gray).add_modifier(Modifier::DIM));
+                buffer[(x(column), y)].set_symbol(DENSE).set_style(
+                    Style::default()
+                        .fg(Color::Gray)
+                        .add_modifier(ratatui::style::Modifier::DIM),
+                );
             }
         }
     }
     for span in spans {
-        let Span::Call {
+        let flambe_aquisition::Span::Call {
             func,
             from,
             to,
@@ -198,39 +198,75 @@ fn spans(buffer: &mut Buffer, track: Rect, y: u16, capture: &Capture, spans: &Ve
         else {
             continue;
         };
-        let width = usize::from(to - from) + 1;
-        // NOTE: an end the view cuts off has no bracket: the name runs to the
-        // edge, as the call runs on past it.
-        let end = |open: bool, clipped: bool, glyph| match (open, clipped) {
-            (true, _) => Some(if glyph == '[' { '‹' } else { '›' }),
-            (false, true) => None,
-            (false, false) => Some(glyph),
-        };
-        let (left, right) = (
-            end(open.left, clipped.left, '['),
-            end(open.right, clipped.right, ']'),
-        );
-        let glyphs: Vec<char> = match (width, left, right) {
-            (1, Some('‹'), _) => vec!['‹'],
-            (1, _, Some('›')) => vec!['›'],
-            (1, _, _) => vec![' '],
-            _ => {
-                let inside = width - usize::from(left.is_some()) - usize::from(right.is_some());
-                let name = capture
-                    .function_name(func)
-                    .chars()
-                    .chain(std::iter::repeat(' '));
-                left.into_iter()
-                    .chain(name.take(inside))
-                    .chain(right)
-                    .collect()
-            }
-        };
+        let glyphs = call_glyphs(capture, func, usize::from(to - from) + 1, open, clipped);
         let style = Style::default().fg(Color::Black).bg(color_of(func));
         for (column, glyph) in (from..=to).zip(glyphs).filter(|&(c, _)| fits(c)) {
             buffer[(x(column), y)]
                 .set_symbol(glyph.encode_utf8(&mut [0; 4]))
                 .set_style(style);
+        }
+    }
+}
+
+/// What the gutter says beside row `d` of `thread`'s band: the thread's label
+/// on its first row, and on the last row shown, how many depths are `hidden`
+/// below it.
+fn gutter_text(
+    capture: &flambe_aquisition::Capture,
+    thread: flambe_aquisition::ThreadId,
+    width: u16,
+    d: usize,
+    hidden: Option<u16>,
+) -> String {
+    match (d, hidden) {
+        (0, None) => label(capture, thread, width),
+        // A band cut to a single row shares it with its label, so the note is
+        // short enough to leave a `tid N` whole.
+        (0, Some(hidden)) => {
+            let note = format!(" +{hidden}");
+            let left = width.saturating_sub(note.len() as u16);
+            format!("{}{note}", label(capture, thread, left))
+        }
+        (_, Some(hidden)) => format!("+{hidden} deeper"),
+        (_, None) => String::new(),
+    }
+}
+
+/// The glyphs of a call `width` columns wide: its name between brackets, or
+/// the brackets alone when it is too narrow for a name.
+///
+/// An end the capture did not see is `‹` or `›`. An end the view cuts off has
+/// no bracket: the name runs to the edge, as the call runs on past it.
+fn call_glyphs(
+    capture: &flambe_aquisition::Capture,
+    func: flambe_aquisition::FuncId,
+    width: usize,
+    open: flambe_aquisition::Open,
+    clipped: flambe_aquisition::Open,
+) -> Vec<char> {
+    let end = |open: bool, clipped: bool, glyph| match (open, clipped) {
+        (true, _) => Some(if glyph == '[' { '‹' } else { '›' }),
+        (false, true) => None,
+        (false, false) => Some(glyph),
+    };
+    let (left, right) = (
+        end(open.left, clipped.left, '['),
+        end(open.right, clipped.right, ']'),
+    );
+    match (width, left, right) {
+        (1, Some('‹'), _) => vec!['‹'],
+        (1, _, Some('›')) => vec!['›'],
+        (1, _, _) => vec![' '],
+        _ => {
+            let inside = width - usize::from(left.is_some()) - usize::from(right.is_some());
+            let name = capture
+                .function_name(func)
+                .chars()
+                .chain(std::iter::repeat(' '));
+            left.into_iter()
+                .chain(name.take(inside))
+                .chain(right)
+                .collect()
         }
     }
 }

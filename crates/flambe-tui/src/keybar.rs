@@ -2,13 +2,8 @@
 //! focus between the panes (`T`, `B` and `C`), and quit. It lists the keys of the pane with the
 //! focus.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use flambe_app::{Intent, Model, Pane};
-use ratatui::Frame;
-use ratatui::layout::Rect;
-use ratatui::style::Stylize;
-use ratatui::text::Line;
-use ratatui::widgets::Paragraph;
+use crossterm::event::KeyCode;
+use flambe_app::Pane;
 
 use crate::component::Component;
 
@@ -35,12 +30,12 @@ pub enum KeyBarAction {
     Quit,
 }
 
-impl From<KeyBarAction> for Intent {
-    fn from(action: KeyBarAction) -> Intent {
+impl From<KeyBarAction> for flambe_app::Intent {
+    fn from(action: KeyBarAction) -> flambe_app::Intent {
         match action {
-            KeyBarAction::ToggleRecording => Intent::ToggleRecording,
-            KeyBarAction::Focus(pane) => Intent::Focus { pane },
-            KeyBarAction::Quit => Intent::Quit,
+            KeyBarAction::ToggleRecording => flambe_app::Intent::ToggleRecording,
+            KeyBarAction::Focus(pane) => flambe_app::Intent::Focus { pane },
+            KeyBarAction::Quit => flambe_app::Intent::Quit,
         }
     }
 }
@@ -51,7 +46,7 @@ impl Component for KeyBar {
     type View = ();
     type Key = ();
 
-    fn props(model: &Model) -> Props {
+    fn props(model: &flambe_app::Model) -> Props {
         let recording = model.phase.is_recording();
         Props {
             attached: model.target.is_some(),
@@ -72,9 +67,9 @@ impl Component for KeyBar {
     /// the press started.
     fn key(_: &Self::Props) {}
 
-    fn on_key(_: &Props, _: &(), key: KeyEvent) -> Option<KeyBarAction> {
+    fn on_key(_: &Props, _: &(), key: crossterm::event::KeyEvent) -> Option<KeyBarAction> {
         match key.code {
-            KeyCode::Char(' ') if key.kind == KeyEventKind::Press => {
+            KeyCode::Char(' ') if key.kind == crossterm::event::KeyEventKind::Press => {
                 Some(KeyBarAction::ToggleRecording)
             }
             // TODO: make the key bindings configurable (issue #23).
@@ -82,21 +77,29 @@ impl Component for KeyBar {
             KeyCode::Char('B') => Some(KeyBarAction::Focus(Pane::Browser)),
             KeyCode::Char('C') => Some(KeyBarAction::Focus(Pane::CallStack)),
             KeyCode::Char('q') => Some(KeyBarAction::Quit),
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Char('c')
+                if key
+                    .modifiers
+                    .contains(crossterm::event::KeyModifiers::CONTROL) =>
+            {
                 Some(KeyBarAction::Quit)
             }
             _ => None,
         }
     }
 
-    fn render(props: &Props, _: &mut (), frame: &mut Frame, area: Rect) {
-        frame.render_widget(Paragraph::new(line(props)).dim(), area);
+    fn render(props: &Props, _: &mut (), frame: &mut ratatui::Frame, area: ratatui::layout::Rect) {
+        use ratatui::style::Stylize;
+
+        frame.render_widget(ratatui::widgets::Paragraph::new(line(props)).dim(), area);
     }
 }
 
-pub fn line(props: &Props) -> Line<'static> {
+pub fn line(props: &Props) -> ratatui::text::Line<'static> {
     if props.editing {
-        return Line::from("typing a filter  [enter] done  [↑↓] select  [ctrl-c] quit");
+        return ratatui::text::Line::from(
+            "typing a filter  [enter] done  [↑↓] select  [ctrl-c] quit",
+        );
     }
     let mut keys = vec![if props.recording {
         "[space] freeze"
@@ -145,5 +148,5 @@ pub fn line(props: &Props) -> Line<'static> {
         }
     }
     keys.push("[q] quit");
-    Line::from(keys.join("  "))
+    ratatui::text::Line::from(keys.join("  "))
 }

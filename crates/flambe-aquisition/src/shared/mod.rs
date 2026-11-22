@@ -20,7 +20,7 @@
 //! * [`ring`] is the layout inside a region and the protocol for reading it,
 //!   and is the same everywhere.
 //!
-//! NOTE: this is a module per platform rather than a trait, as `std::sys` does
+//! This is a module per platform rather than a trait, as `std::sys` does
 //! it: each platform has exactly one way to share memory, so there is nothing
 //! to choose between at run time.
 
@@ -83,7 +83,7 @@ impl SharedRegion {
             name: name.to_string(),
             base,
             len,
-            // NOTE: the creator owns the name, so this mapping never removes it.
+            // The creator owns the name, so this mapping never removes it.
             linked: false,
         })
     }
@@ -152,7 +152,9 @@ mod tests {
         let region = SharedRegion::create(65536).unwrap();
         // SAFETY: the mapping is `len` bytes long.
         let bytes = unsafe { std::slice::from_raw_parts(region.as_ptr(), region.len()) };
-        assert!(bytes.iter().all(|&b| b == 0));
+        for (offset, &byte) in bytes.iter().enumerate() {
+            assert_eq!(byte, 0, "byte {offset}");
+        }
     }
 
     #[test]

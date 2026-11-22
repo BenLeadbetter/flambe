@@ -3,14 +3,7 @@
 
 use std::sync::Arc;
 
-use crossterm::event::KeyEvent;
-use flambe_app::{Model, Phase, Target};
-use flambe_aquisition::Capture;
-use ratatui::Frame;
-use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::text::Span;
 
 use crate::component::{Component, NoAction};
 
@@ -18,9 +11,9 @@ pub struct StatusLine;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Props {
-    pub phase: Phase,
-    pub target: Option<Target>,
-    pub capture: Option<Arc<Capture>>,
+    pub phase: flambe_app::Phase,
+    pub target: Option<flambe_app::Target>,
+    pub capture: Option<Arc<flambe_aquisition::Capture>>,
 }
 
 impl Component for StatusLine {
@@ -29,7 +22,7 @@ impl Component for StatusLine {
     type View = ();
     type Key = ();
 
-    fn props(model: &Model) -> Props {
+    fn props(model: &flambe_app::Model) -> Props {
         Props {
             phase: model.phase,
             target: model.target.clone(),
@@ -39,37 +32,39 @@ impl Component for StatusLine {
 
     fn key(_: &Self::Props) {}
 
-    fn on_key(_: &Props, _: &(), _: KeyEvent) -> Option<NoAction> {
+    fn on_key(_: &Props, _: &(), _: crossterm::event::KeyEvent) -> Option<NoAction> {
         None
     }
 
-    fn render(props: &Props, _: &mut (), frame: &mut Frame, area: Rect) {
-        frame.render_widget(Paragraph::new(line(props)), area);
+    fn render(props: &Props, _: &mut (), frame: &mut ratatui::Frame, area: ratatui::layout::Rect) {
+        frame.render_widget(ratatui::widgets::Paragraph::new(line(props)), area);
     }
 }
 
 /// The status, then the dropped-events warning if there is one.
-pub fn line(props: &Props) -> Line<'static> {
+pub fn line(props: &Props) -> ratatui::text::Line<'static> {
     let process = match (&props.target, props.phase) {
         (Some(t), _) => format!("Process: {} ({})", t.pid, t.backend.name),
-        (None, Phase::Attaching { pid }) => format!("Process: attaching to {pid}…"),
+        (None, flambe_app::Phase::Attaching { pid }) => format!("Process: attaching to {pid}…"),
         (None, _) => "Process: none".to_string(),
     };
     let recording = match props.phase {
-        Phase::Recording { .. } => Span::styled(
+        flambe_app::Phase::Recording { .. } => Span::styled(
             "Recording: ON",
-            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            ratatui::style::Style::default()
+                .fg(ratatui::style::Color::Red)
+                .add_modifier(ratatui::style::Modifier::BOLD),
         ),
-        Phase::Starting => Span::raw("Recording: starting…"),
-        Phase::Freezing => Span::raw("Recording: freezing…"),
-        Phase::Detaching => Span::raw("Detaching…"),
+        flambe_app::Phase::Starting => Span::raw("Recording: starting…"),
+        flambe_app::Phase::Freezing => Span::raw("Recording: freezing…"),
+        flambe_app::Phase::Detaching => Span::raw("Detaching…"),
         _ => Span::raw("Recording: OFF"),
     };
 
     let mut spans = vec![Span::raw(process), Span::raw("   "), recording];
     if let Some(capture) = &props.capture {
         let threads = capture.threads().filter(|t| !t.is_agent).count();
-        // NOTE: calls rather than `capture.len()`. Most events are polled
+        // Calls rather than `capture.len()`. Most events are polled
         // thread states, which the lanes show; a count of them means nothing.
         let counts = capture.counts();
         spans.push(Span::raw(format!(
@@ -84,11 +79,11 @@ pub fn line(props: &Props) -> Line<'static> {
                     "   {} events dropped: this capture is incomplete",
                     capture.dropped()
                 ),
-                Style::default().fg(Color::Yellow),
+                ratatui::style::Style::default().fg(ratatui::style::Color::Yellow),
             ));
         }
     }
-    Line::from(spans)
+    ratatui::text::Line::from(spans)
 }
 
 fn seconds(nanos: u64) -> String {

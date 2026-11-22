@@ -22,10 +22,12 @@
 //! throws one away or the ring is lapped, and the probe sends again whatever it
 //! sent before the bump.
 
-use crate::backend::{EventSink, RawEvent};
-use crate::callers::StackRef;
-use crate::shared::ring::Record;
-use crate::thread::ThreadId;
+use crate::{
+    backend::{EventSink, RawEvent},
+    callers::StackRef,
+    shared::ring::Record,
+    thread::ThreadId,
+};
 
 /// The most frames the probe walks. Baked into the probe's C, and the most a
 /// head record may claim.
@@ -78,7 +80,7 @@ impl StackAssembler {
         }
 
         let Some(partial) = &self.partial else {
-            // NOTE: a frame whose head was lost, to a lap or a read that
+            // A frame whose head was lost, to a lap or a read that
             // began part way through.
             self.discarded += 1;
             return;

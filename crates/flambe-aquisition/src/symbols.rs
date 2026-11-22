@@ -23,10 +23,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use rpds::VectorSync;
-
-use object::{Object, ObjectSection, ObjectSegment, ObjectSymbol, SectionFlags, SectionKind};
-
 /// One module loaded in the target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Module {
@@ -48,7 +44,7 @@ impl Module {
 /// The address space of the target, as a sorted list of modules.
 #[derive(Debug, Default, Clone)]
 pub struct ModuleMap {
-    modules: VectorSync<Module>,
+    modules: rpds::VectorSync<Module>,
 }
 
 impl ModuleMap {
@@ -108,8 +104,8 @@ impl ModuleMap {
 #[derive(Debug)]
 struct ModuleSymbols {
     /// `(file address, index into names)`, sorted by address.
-    addresses: Vec<(u64, u32)>,
-    names: Vec<String>,
+    addresses: Box<[(u64, u32)]>,
+    names: Box<[String]>,
     /// `(index into names, file address)`, sorted by name, one per name: the
     /// first symbol of that name in the table.
     by_name: Box<[(u32, u64)]>,
@@ -120,10 +116,10 @@ struct ModuleSymbols {
 
 impl ModuleSymbols {
     fn load(path: &Path) -> Result<ModuleSymbols, SymbolError> {
-        with_object(path, |obj| {
+        with_object(path, |binary| {
             let mut names = Vec::new();
             let mut addresses = Vec::new();
-            for (address, raw) in text_symbols(obj) {
+            for (address, raw) in text_symbols(binary) {
                 let index = names.len() as u32;
                 addresses.push((address, index));
                 names.push(raw.to_string());
@@ -132,10 +128,10 @@ impl ModuleSymbols {
             addresses.sort_by_key(|(a, _)| *a);
 
             ModuleSymbols {
-                addresses,
-                names,
+                addresses: addresses.into_boxed_slice(),
+                names: names.into_boxed_slice(),
                 by_name,
-                preferred_base: preferred_base(obj),
+                preferred_base: preferred_base(binary),
             }
         })
     }
@@ -194,11 +190,11 @@ fn with_object<T>(
         source: e,
     })?;
     let slice = select_arch_slice(&data)?;
-    let obj = object::File::parse(slice).map_err(|e| SymbolError::Parse {
+    let binary = object::File::parse(slice).map_err(|e| SymbolError::Parse {
         path: path.to_path_buf(),
         message: e.to_string(),
     })?;
-    Ok(read(&obj))
+    Ok(read(&binary))
 }
 
 /// The module's preferred base: `__TEXT`'s vmaddr. That is where the Mach-O
@@ -210,22 +206,27 @@ fn with_object<T>(
 /// and, because the agent's own symbol lookup silently covered for it, the
 /// integration test still passed. Hence the test below, which pins the value
 /// against a real binary.
-fn preferred_base(obj: &object::File<'_>) -> u64 {
-    obj.segments()
+fn preferred_base(binary: &object::File<'_>) -> u64 {
+    use object::{Object, ObjectSegment};
+
+    binary
+        .segments()
         .find(|segment| matches!(segment.name(), Ok(Some("__TEXT"))))
         .map(|segment| segment.address())
-        .unwrap_or_else(|| obj.relative_address_base())
+        .unwrap_or_else(|| binary.relative_address_base())
 }
 
-/// Every named code symbol defined in `obj`, as `(file address, raw name)`, in
+/// Every named code symbol defined in `binary`, as `(file address, raw name)`, in
 /// symbol-table order. The names borrow from the mapped file.
-fn text_symbols<'d>(obj: &object::File<'d>) -> impl Iterator<Item = (u64, &'d str)> {
-    obj.symbols().filter_map(|symbol| {
+fn text_symbols<'d>(binary: &object::File<'d>) -> impl Iterator<Item = (u64, &'d str)> {
+    use object::{Object, ObjectSymbol};
+
+    binary.symbols().filter_map(|symbol| {
         // Undefined symbols have no address here; absolute ones are not code.
         if symbol.address() == 0 || !symbol.is_definition() {
             return None;
         }
-        let section = obj.section_by_index(symbol.section_index()?).ok()?;
+        let section = binary.section_by_index(symbol.section_index()?).ok()?;
         if !holds_code(&section) {
             return None;
         }
@@ -240,13 +241,16 @@ fn text_symbols<'d>(obj: &object::File<'d>) -> impl Iterator<Item = (u64, &'d st
 /// knows and calls the rest unknown. Data sections it does not know, such as
 /// `__DATA_CONST,__const`, came through as code: issue #34.
 fn holds_code(section: &object::Section<'_, '_>) -> bool {
-    use object::macho::{S_ATTR_PURE_INSTRUCTIONS, S_ATTR_SOME_INSTRUCTIONS};
+    use object::{
+        ObjectSection,
+        macho::{S_ATTR_PURE_INSTRUCTIONS, S_ATTR_SOME_INSTRUCTIONS},
+    };
 
     match section.flags() {
-        SectionFlags::MachO { flags } => {
+        object::SectionFlags::MachO { flags } => {
             flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) != 0
         }
-        _ => section.kind() == SectionKind::Text,
+        _ => section.kind() == object::SectionKind::Text,
     }
 }
 
@@ -626,6 +630,7 @@ impl Eq for FunctionList {}
 impl serde::Serialize for FunctionList {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
+
         let mut summary = serializer.serialize_struct("FunctionList", 2)?;
         summary.serialize_field("module", &self.module)?;
         summary.serialize_field("count", &self.entries.len())?;
@@ -646,14 +651,14 @@ pub fn read_functions(module: &Module) -> Result<FunctionList, SymbolError> {
     let path = module.path.as_ref().ok_or_else(|| SymbolError::NoFile {
         module: module.name.to_string(),
     })?;
-    let entries = with_object(path, |obj| {
-        let slide = module.base.wrapping_sub(preferred_base(obj));
-        let mut symbols: Vec<(u64, &str)> = text_symbols(obj)
-            // NOTE: `ltmp` symbols are the assembler's section-start labels, not
+    let entries = with_object(path, |binary| {
+        let slide = module.base.wrapping_sub(preferred_base(binary));
+        let mut symbols: Vec<(u64, &str)> = text_symbols(binary)
+            // `ltmp` symbols are the assembler's section-start labels, not
             // functions.
             .filter(|(_, raw)| !strip_underscore(raw).starts_with("ltmp"))
             .collect();
-        // NOTE: one name per address, the first in the symbol table, chosen
+        // One name per address, the first in the symbol table, chosen
         // before demangling: demangling is the costly part, and an alias's
         // name would only be thrown away.
         symbols.sort_by_key(|(address, _)| *address);
@@ -767,7 +772,7 @@ mod tests {
         let table = ModuleSymbols {
             by_name: by_name(&names, &addresses),
             addresses: addresses.into(),
-            names,
+            names: names.into(),
             preferred_base: 0,
         };
         assert_eq!(table.by_name.len(), 3, "one entry per name");
@@ -843,8 +848,8 @@ mod tests {
     #[test]
     fn demangling_on_every_core_gives_what_one_thread_gives() {
         let exe = std::env::current_exe().expect("test binary path");
-        let (mut parallel, mut serial) = with_object(&exe, |obj| {
-            let symbols: Vec<(u64, &str)> = text_symbols(obj).collect();
+        let (mut parallel, mut serial) = with_object(&exe, |binary| {
+            let symbols: Vec<(u64, &str)> = text_symbols(binary).collect();
             assert!(
                 symbols.len() > DEMANGLE_CHUNK,
                 "only {} symbols: not enough to share out",
@@ -961,16 +966,18 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn data_symbols_are_not_functions() {
+        use object::{Object, ObjectSection, ObjectSymbol};
+
         let exe = std::env::current_exe().expect("test binary path");
-        let section = with_object(&exe, |obj| {
-            let symbol = obj
+        let section = with_object(&exe, |binary| {
+            let symbol = binary
                 .symbols()
                 .find(|s| {
                     s.name()
                         .is_ok_and(|n| n.contains("A_LOCALLY_DEFINED_MARKER_TABLE"))
                 })
                 .expect("the marker table is in the symbol table");
-            let section = obj
+            let section = binary
                 .section_by_index(symbol.section_index().expect("in a section"))
                 .expect("its section");
             format!(
@@ -982,8 +989,8 @@ mod tests {
         .expect("read own symbol table");
         assert_eq!(section, "__DATA_CONST,__const", "where the test expects it");
 
-        let symbols = with_object(&exe, |obj| {
-            text_symbols(obj)
+        let symbols = with_object(&exe, |binary| {
+            text_symbols(binary)
                 .map(|(_, raw)| raw.to_string())
                 .collect::<Vec<_>>()
         })

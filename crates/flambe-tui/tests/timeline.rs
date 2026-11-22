@@ -8,13 +8,13 @@
 
 mod support;
 
-use crossterm::event::{KeyCode, KeyModifiers};
+use crossterm::event::KeyCode;
 use std::time::Duration;
 
 use flambe_app::viewport::Viewport;
-use flambe_app::{Action, Intent, Model, Pane, Phase, Probe};
+use flambe_app::{Action, Model, Pane};
 use flambe_aquisition::testing::Scripted;
-use flambe_aquisition::{CallRef, Capture, FuncId, ProbeId, RunState, ThreadId};
+use flambe_aquisition::{CallRef, RunState};
 use flambe_tui::timeline::flame::{DENSE, TITLE, color_of};
 use flambe_tui::timeline::{
     FOCUS, GUTTER_MAX, GUTTER_MIN, Props, RAMP, Timeline, TimelineAction, View,
@@ -119,11 +119,13 @@ fn the_flame_chart_sits_under_the_lanes_with_no_border_between() {
         "{}",
         text(&buffer)
     );
-    assert!(
-        (0..BORDER).all(|y| !row(&buffer, y).contains('─') || y == 0),
-        "only the title and the bottom are ruled:\n{}",
-        text(&buffer)
-    );
+    for y in 1..BORDER {
+        assert!(
+            !row(&buffer, y).contains('─'),
+            "only the title and the bottom are ruled, not row {y}:\n{}",
+            text(&buffer)
+        );
+    }
     assert_eq!(
         row(&buffer, BORDER),
         format!("{}{}", "─".repeat(usize::from(GUTTER_MAX)), "━".repeat(10)),
@@ -147,8 +149,10 @@ fn with_the_focus_the_frame_is_drawn_in_the_accent_colour() {
     let (unfocused, _) = draw(&frozen());
     let (focused, _) = draw(&apply(frozen(), [Action::Focus(Pane::Timeline)]));
     for y in [0, BORDER] {
-        assert!((0..WIDTH).all(|x| focused[(x, y)].fg == FOCUS), "row {y}");
-        assert!((0..WIDTH).all(|x| unfocused[(x, y)].fg != FOCUS), "row {y}");
+        for x in 0..WIDTH {
+            assert_eq!(focused[(x, y)].fg, FOCUS, "({x}, {y})");
+            assert_ne!(unfocused[(x, y)].fg, FOCUS, "({x}, {y})");
+        }
     }
     assert_ne!(
         focused[(GUTTER_MAX, 1)].fg,
@@ -188,8 +192,8 @@ fn without_a_capture_the_lanes_say_what_to_do() {
         );
         row(&drawn, 1)
     };
-    assert!(says(Phase::Detached).starts_with("Not attached."));
-    assert!(says(Phase::Idle).starts_with("Press space to record."));
+    assert!(says(flambe_app::Phase::Detached).starts_with("Not attached."));
+    assert!(says(flambe_app::Phase::Idle).starts_with("Press space to record."));
 }
 
 fn flame_text(props: Props) -> String {
@@ -201,7 +205,7 @@ fn flame_text(props: Props) -> String {
 #[test]
 fn with_nothing_instrumented_the_flame_chart_says_where_to_choose() {
     let text = flame_text(Props {
-        phase: Phase::Idle,
+        phase: flambe_app::Phase::Idle,
         ..Props::default()
     });
     assert!(text.contains("Nothing instrumented"), "{text}");
@@ -223,7 +227,7 @@ fn without_calls_the_flame_chart_counts_the_instrumented_set() {
     assert!(text.contains("No calls in this capture."), "{text}");
 
     let text = flame_text(Props {
-        phase: Phase::Idle,
+        phase: flambe_app::Phase::Idle,
         instrumented: 1,
         ..Props::default()
     });
@@ -239,7 +243,7 @@ fn props_count_only_probes_on_the_target_as_instrumented() {
             Action::Instrument(1),
             Action::Instrumented {
                 address: 1,
-                probe: ProbeId(0),
+                probe: flambe_aquisition::ProbeId(0),
             },
             Action::Instrument(2),
         ],
@@ -247,13 +251,13 @@ fn props_count_only_probes_on_the_target_as_instrumented() {
     let props = Timeline::props(&model);
     assert_eq!((props.instrumented, props.pending), (1, 1));
     assert!(props.attached());
-    assert_eq!(model.instrumented.get(&2), Some(&Probe::Adding));
+    assert_eq!(model.instrumented.get(&2), Some(&flambe_app::Probe::Adding));
 }
 
 #[test]
 fn its_actions_are_the_call_selection_intents() {
     let call = CallRef {
-        thread: ThreadId(7),
+        thread: flambe_aquisition::ThreadId(7),
         depth: 2,
         index: 3,
     };
@@ -262,11 +266,11 @@ fn its_actions_are_the_call_selection_intents() {
         per_column: Duration::from_millis(1),
     };
     assert_eq!(
-        Intent::from(TimelineAction::Select {
+        flambe_app::Intent::from(TimelineAction::Select {
             call,
             viewport: Some(there)
         }),
-        Intent::SelectCall {
+        flambe_app::Intent::SelectCall {
             thread: 7,
             depth: 2,
             index: 3,
@@ -274,12 +278,12 @@ fn its_actions_are_the_call_selection_intents() {
         }
     );
     assert_eq!(
-        Intent::from(TimelineAction::ClearSelection),
-        Intent::ClearCall
+        flambe_app::Intent::from(TimelineAction::ClearSelection),
+        flambe_app::Intent::ClearCall
     );
     assert_eq!(
-        Intent::from(TimelineAction::Show(there)),
-        Intent::SetViewport { viewport: there }
+        flambe_app::Intent::from(TimelineAction::Show(there)),
+        flambe_app::Intent::SetViewport { viewport: there }
     );
 }
 
@@ -333,7 +337,7 @@ fn from(buffer: &Buffer, x: u16, y: u16) -> String {
         .collect()
 }
 
-fn func_named(capture: &Capture, name: &str) -> FuncId {
+fn func_named(capture: &flambe_aquisition::Capture, name: &str) -> flambe_aquisition::FuncId {
     capture
         .tables()
         .functions
@@ -375,8 +379,12 @@ fn a_call_is_named_inside_its_columns_on_its_functions_colour() {
         func_named(capture, "fake+0x40"),
     );
     let bg = |column: u16, y: u16| buffer[(GUTTER_MAX + column, y)].bg;
-    assert!((5..=30).all(|c| bg(c, 5) == color_of(a)), "the whole call");
-    assert!((10..=20).all(|c| bg(c, 6) == color_of(b)));
+    for c in 5..=30 {
+        assert_eq!(bg(c, 5), color_of(a), "the whole call, column {c}");
+    }
+    for c in 10..=20 {
+        assert_eq!(bg(c, 6), color_of(b), "column {c}");
+    }
     assert_eq!(bg(4, 5), Color::Reset, "nothing before it");
     assert_eq!(
         bg(25, 6),
@@ -410,7 +418,9 @@ fn a_call_two_or_three_columns_across_is_brackets_on_its_functions_colour() {
 
     let func = func_named(model.capture.as_ref().expect("capture"), "fake+0x20");
     let bg = |column: u16| buffer[(GUTTER_MAX + column, 5)].bg;
-    assert!([5, 6, 15, 16, 17].iter().all(|&c| bg(c) == color_of(func)));
+    for c in [5, 6, 15, 16, 17] {
+        assert_eq!(bg(c), color_of(func), "column {c}");
+    }
     assert_eq!(bg(7), Color::Reset, "nothing after it");
 }
 
@@ -444,7 +454,7 @@ fn a_call_the_capture_cut_is_open_at_that_end() {
         enter(0, 259, 500),
         at(259, 999, Running),
     ];
-    // NOTE: the whole capture, rather than the newest 10 ms columns a
+    // The whole capture, rather than the newest 10 ms columns a
     // recording follows.
     let model = apply(
         recorded_with(&[0x20, 0x40], script, 0, false),
@@ -503,7 +513,7 @@ fn bands_and_depths_that_do_not_fit_are_counted_not_dropped() {
 
 fn call(thread: u32, depth: usize, index: usize) -> CallRef {
     CallRef {
-        thread: ThreadId(thread),
+        thread: flambe_aquisition::ThreadId(thread),
         depth,
         index,
     }
@@ -527,17 +537,21 @@ fn a_selected_call_is_reversed_on_its_row_and_its_time_shaded_in_the_lanes() {
     let all = text(&buffer);
     let cell = |column: u16, y: u16| &buffer[(GUTTER_MAX + column, y)];
     let reversed = |column, y| cell(column, y).modifier.contains(Modifier::REVERSED);
-    assert!((10..=20).all(|c| reversed(c, 6)), "{all}");
-    assert!(!reversed(9, 6) && !reversed(21, 6), "only its columns");
-    assert!((0..50).all(|c| !reversed(c, 5)), "not its caller's row");
+    for c in 10..=20 {
+        assert!(reversed(c, 6), "column {c}:\n{all}");
+    }
+    assert!(!reversed(9, 6), "only its columns");
+    assert!(!reversed(21, 6), "only its columns");
+    for c in 0..50 {
+        assert!(!reversed(c, 5), "not its caller's row, column {c}");
+    }
     // What is under it still shows through.
     assert_eq!(cell(10, 6).symbol(), "[");
 
     for y in [1, 2] {
-        assert!(
-            (10..=20).all(|c| cell(c, y).bg == Color::DarkGray),
-            "lane {y}"
-        );
+        for c in 10..=20 {
+            assert_eq!(cell(c, y).bg, Color::DarkGray, "lane {y}, column {c}");
+        }
         assert_eq!(cell(9, y).bg, Color::Reset, "lane {y}");
     }
     assert_eq!(
@@ -550,7 +564,7 @@ fn a_selected_call_is_reversed_on_its_row_and_its_time_shaded_in_the_lanes() {
         ruler.trim_end(),
         format!("{}<{}>", " ".repeat(10), "-".repeat(9))
     );
-    // NOTE: what the call is and when it ran is the inspector's to say.
+    // What the call is and when it ran is the inspector's to say.
     let info = row(&buffer, INFO);
     assert!(info.starts_with("one column is 20.0 ms"), "{info}");
     assert!(!info.contains("fake+0x40"), "{info}");
@@ -580,14 +594,14 @@ fn on(model: &Model, code: KeyCode) -> Option<TimelineAction> {
     Timeline::on_key(
         &Timeline::props(&model),
         &View::default(),
-        press(code, KeyModifiers::NONE),
+        press(code, crossterm::event::KeyModifiers::NONE),
     )
 }
 
 #[test]
 fn hjkl_and_the_arrows_walk_the_calls_as_they_are_drawn() {
     let none = called();
-    // NOTE: no draw yet, so nothing to scroll from: just the selection.
+    // No draw yet, so nothing to scroll from: just the selection.
     let selected = |call| {
         Some(TimelineAction::Select {
             call,
@@ -646,7 +660,7 @@ fn without_the_focus_or_a_frozen_capture_no_key_is_taken() {
     let props = Timeline::props(&selected);
     assert!(!props.focused, "the browser has the focus to begin with");
     for code in [KeyCode::Char('l'), KeyCode::Char('j'), KeyCode::Esc] {
-        let key = press(code, KeyModifiers::NONE);
+        let key = press(code, crossterm::event::KeyModifiers::NONE);
         assert_eq!(Timeline::on_key(&props, &View::default(), key), None);
     }
 
@@ -702,7 +716,7 @@ fn plus_zooms_in_about_the_selected_call_and_names_what_was_too_short() {
         track(&buffer, 6)[10..].starts_with("[fake+0x40"),
         "still at column 10, twice as wide:\n{all}"
     );
-    // NOTE: ten columns along, so the gutter has given ten columns to the
+    // Ten columns along, so the gutter has given ten columns to the
     // time before 100 ms.
     assert!(
         row(&buffer, 0).contains("0.00s–0.60s of 1.00s"),
@@ -731,13 +745,13 @@ fn z_fits_the_view_to_a_call_too_short_to_see() {
 
     let buffer = ui.draw(WIDE, 12);
     let all = text(&buffer);
-    // NOTE: only thread 515 has a call in view, so its band is the first.
+    // Only thread 515 has a call in view, so its band is the first.
     let calls: String = track(&buffer, 5).chars().skip(14).collect();
     assert!(
         calls.starts_with("[fake+0x40"),
         "named where it was a ┇:\n{all}"
     );
-    // NOTE: far along, so the gutter has given way its whole ramp.
+    // Far along, so the gutter has given way its whole ramp.
     assert!(
         row(&buffer, 0).contains("0.700400s–0.703800s"),
         "to the microsecond at this zoom:\n{all}"
@@ -813,7 +827,7 @@ fn selecting_a_call_that_runs_off_the_edge_scrolls_it_whole_into_view() {
     // starts in view and runs off the right edge.
     let ui = mounted_at(call(259, 0, 0), at_ms(0, 5));
     assert!(ui.press(KeyCode::Char('j')));
-    // NOTE: its 41 columns fit in the 50 with four to spare either side, so
+    // Its 41 columns fit in the 50 with four to spare either side, so
     // its end lands four short of the right edge: the view starts at column
     // 35, 175 ms.
     assert_eq!(
@@ -1134,7 +1148,7 @@ fn half_a_view_across_the_end_of_the_ramp_lands_where_single_steps_would() {
     assert_eq!(ui.settle(), [Action::SetViewport(along(30))]);
     let scrolled = ui.draw(WIDE, 12);
     let (stepped_ui, stepped) = ramped_along(30);
-    // NOTE: below the title, which names a capture of its own.
+    // Below the title, which names a capture of its own.
     for y in 1..12 {
         assert_eq!(row(&scrolled, y), row(&stepped, y), "row {y}");
     }
@@ -1295,7 +1309,7 @@ fn a_timeline_too_narrow_for_its_gutter_draws_without_time() {
 
 #[test]
 fn zooming_out_and_back_in_with_no_call_selected_keeps_the_capture_in_view() {
-    // NOTE: thread states only, so no call to zoom about. Far out, the
+    // Thread states only, so no call to zoom about. Far out, the
     // capture fills the left of the view; zooming back in must not keep the
     // empty middle of the view and leave nothing of the capture on screen.
     let model = apply(frozen(), [Action::Focus(Pane::Timeline)]);

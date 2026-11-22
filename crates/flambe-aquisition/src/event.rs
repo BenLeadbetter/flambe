@@ -24,9 +24,11 @@
 //! The rule this bends is
 //! "state is persistent"; the rule it keeps is "a published value is immutable".
 
-use crate::clock::Nanos;
-use crate::intern::{FuncId, StackId};
-use crate::thread::ThreadId;
+use crate::{
+    clock::Nanos,
+    intern::{FuncId, StackId},
+    thread::ThreadId,
+};
 
 /// A physical CPU core.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

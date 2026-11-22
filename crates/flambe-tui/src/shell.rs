@@ -5,43 +5,44 @@
 //! model state: a pane without it ignores its keys, so the shell need not
 //! know.
 
-use flambe_app::{Action, Model, Tab};
-use ratatui::backend::TestBackend;
-use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::{Frame, Terminal};
-use uniflow::{Context, Deps, Read, Reader};
+use ratatui::layout::{Constraint, Rect};
 
-use crate::browser::{self, SymbolBrowser};
-use crate::callstack::CallStackTab;
-use crate::component::{Mounted, render_model};
-use crate::inspector::Inspector;
-use crate::keybar::KeyBar;
-use crate::notice::NoticeLine;
-use crate::status::StatusLine;
-use crate::timeline::Timeline;
+use crate::{
+    browser::{self, SymbolBrowser},
+    callstack::CallStackTab,
+    component::{Mounted, render_model},
+    inspector::Inspector,
+    keybar::KeyBar,
+    notice::NoticeLine,
+    status::StatusLine,
+    timeline::Timeline,
+};
 
 /// The timeline, the inspector over the symbol browser or the call-stack tab
 /// down the right, then a footer: the notice line, the status line and the
 /// key bar.
 ///
 /// The browser and the call stack share their place, and which of them is
-/// drawn is the model's [`Tab`].
+/// drawn is the model's [`Tab`](flambe_app::Tab).
 ///
 /// Its whole contract is a reader of the model and a context to dispatch into;
 /// each component zooms the one and maps the other.
-pub struct Shell<D: Deps = ()> {
+pub struct Shell<D: uniflow::Deps = ()> {
     timeline: Mounted<Timeline, D>,
     inspector: Mounted<Inspector, D>,
     browser: Mounted<SymbolBrowser, D>,
     call_stack: Mounted<CallStackTab, D>,
-    tab: Reader<Tab>,
+    tab: uniflow::Reader<flambe_app::Tab>,
     notice: Mounted<NoticeLine, D>,
     status: Mounted<StatusLine, D>,
     keys: Mounted<KeyBar, D>,
 }
 
-impl<D: Deps> Shell<D> {
-    pub fn new(model: Reader<Model>, context: Context<Action, D>) -> Self {
+impl<D: uniflow::Deps> Shell<D> {
+    pub fn new(
+        model: uniflow::Reader<flambe_app::Model>,
+        context: uniflow::Context<flambe_app::Action, D>,
+    ) -> Self {
         Shell {
             timeline: Mounted::new(&model, &context),
             inspector: Mounted::new(&model, &context),
@@ -70,13 +71,15 @@ impl<D: Deps> Shell<D> {
             || self.keys.handle_key(key)
     }
 
-    pub fn draw(&self, frame: &mut Frame) {
+    pub fn draw(&self, frame: &mut ratatui::Frame) {
+        use uniflow::Read;
+
         let areas = areas(frame.area());
         self.timeline.draw(frame, areas.timeline);
         self.inspector.draw(frame, areas.inspector);
         match self.tab.get() {
-            Tab::Symbols => self.browser.draw(frame, areas.tab),
-            Tab::CallStack => self.call_stack.draw(frame, areas.tab),
+            flambe_app::Tab::Symbols => self.browser.draw(frame, areas.tab),
+            flambe_app::Tab::CallStack => self.call_stack.draw(frame, areas.tab),
         }
         self.notice.draw(frame, areas.notice);
         self.status.draw(frame, areas.status);
@@ -108,7 +111,7 @@ pub const INSPECTOR: (u32, u32) = (382, 1_000);
 /// The timeline beside the inspector over the symbol browser, then a footer
 /// of the notice line, the status line and the key bar.
 fn areas(area: Rect) -> Areas {
-    let [body, notice, status, keys] = Layout::vertical([
+    let [body, notice, status, keys] = ratatui::layout::Layout::vertical([
         Constraint::Min(1),
         Constraint::Length(1),
         Constraint::Length(1),
@@ -116,13 +119,17 @@ fn areas(area: Rect) -> Areas {
     ])
     .areas(area);
     let [timeline, side] =
-        Layout::horizontal([Constraint::Fill(1), Constraint::Percentage(35)]).areas(body);
+        ratatui::layout::Layout::horizontal([Constraint::Fill(1), Constraint::Percentage(35)])
+            .areas(body);
     // NOTE: computed rather than a `Ratio` beside a `Fill`, which the layout
     // solver does not hold to exactly.
     let (part, whole) = INSPECTOR;
     let inspector_height = (u32::from(side.height) * part / whole) as u16;
-    let [inspector, tab] =
-        Layout::vertical([Constraint::Length(inspector_height), Constraint::Fill(1)]).areas(side);
+    let [inspector, tab] = ratatui::layout::Layout::vertical([
+        Constraint::Length(inspector_height),
+        Constraint::Fill(1),
+    ])
+    .areas(side);
     Areas {
         timeline,
         inspector,
@@ -134,13 +141,13 @@ fn areas(area: Rect) -> Areas {
 }
 
 /// Draw a model, as [`Shell::draw`] would with that model in its store.
-pub fn draw(frame: &mut Frame, model: &Model) {
+pub fn draw(frame: &mut ratatui::Frame, model: &flambe_app::Model) {
     let areas = areas(frame.area());
     render_model::<Timeline>(model, frame, areas.timeline);
     render_model::<Inspector>(model, frame, areas.inspector);
     match model.tab {
-        Tab::Symbols => _ = render_model::<SymbolBrowser>(model, frame, areas.tab),
-        Tab::CallStack => _ = render_model::<CallStackTab>(model, frame, areas.tab),
+        flambe_app::Tab::Symbols => _ = render_model::<SymbolBrowser>(model, frame, areas.tab),
+        flambe_app::Tab::CallStack => _ = render_model::<CallStackTab>(model, frame, areas.tab),
     }
     render_model::<NoticeLine>(model, frame, areas.notice);
     render_model::<StatusLine>(model, frame, areas.status);
@@ -151,12 +158,13 @@ pub fn draw(frame: &mut Frame, model: &Model) {
 /// size would see. Remote control's `screen` request.
 ///
 /// Returns the screen, one line per row.
-pub fn screen_text(model: &Model, width: u16, height: u16) -> String {
-    // NOTE: a `TestBackend` cannot fail to draw; the error type is `Infallible`.
-    let mut terminal = match Terminal::new(TestBackend::new(width, height)) {
-        Ok(terminal) => terminal,
-        Err(never) => match never {},
-    };
+pub fn screen_text(model: &flambe_app::Model, width: u16, height: u16) -> String {
+    // A `TestBackend` cannot fail to draw; the error type is `Infallible`.
+    let mut terminal =
+        match ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)) {
+            Ok(terminal) => terminal,
+            Err(never) => match never {},
+        };
     if let Err(never) = terminal.draw(|f| draw(f, model)) {
         match never {}
     }

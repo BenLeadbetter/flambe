@@ -4,13 +4,9 @@
 mod support;
 
 use crossterm::event::KeyCode;
-use crossterm::event::KeyModifiers;
-use flambe_app::{Action, Model, Pane};
 use flambe_aquisition::testing::Scripted;
-use flambe_aquisition::{CallRef, RunState, ThreadId};
 use flambe_tui::Component;
 use flambe_tui::inspector::{Inspector, Props};
-use ratatui::style::Modifier;
 
 use support::harness::Harness;
 use support::{apply, buffer, press, recorded_with, row, text};
@@ -24,7 +20,7 @@ const NAME: &str = "com.example.render-pipeline.worker";
 /// calls 0x20 from 100 to 600 ms, which calls 0x40 from 200 to 400 ms.
 /// Thread 515, unnamed, returns from 0x40 at 300 ms without having entered it
 /// in the capture.
-fn called() -> Model {
+fn called() -> flambe_app::Model {
     let script = vec![
         Scripted::ThreadName {
             thread: 259,
@@ -33,7 +29,7 @@ fn called() -> Model {
         Scripted::ThreadState {
             thread: 259,
             timestamp: 0,
-            state: RunState::Running,
+            state: flambe_aquisition::RunState::Running,
         },
         Scripted::Enter(0, 259, 100 * MS),
         Scripted::Enter(1, 259, 200 * MS),
@@ -43,24 +39,24 @@ fn called() -> Model {
         Scripted::ThreadState {
             thread: 259,
             timestamp: 999 * MS,
-            state: RunState::Running,
+            state: flambe_aquisition::RunState::Running,
         },
     ];
     recorded_with(&[0x20, 0x40], script, 0, true)
 }
 
-fn call(thread: u32, depth: usize, index: usize) -> CallRef {
-    CallRef {
-        thread: ThreadId(thread),
+fn call(thread: u32, depth: usize, index: usize) -> flambe_aquisition::CallRef {
+    flambe_aquisition::CallRef {
+        thread: flambe_aquisition::ThreadId(thread),
         depth,
         index,
     }
 }
 
-fn selecting(call: CallRef) -> Model {
+fn selecting(call: flambe_aquisition::CallRef) -> flambe_app::Model {
     apply(
         called(),
-        [Action::SelectCall {
+        [flambe_app::Action::SelectCall {
             call: Some(call),
             viewport: None,
         }],
@@ -79,7 +75,10 @@ fn props_are_the_capture_and_the_selection() {
     let props = Inspector::props(&model);
     assert_eq!(props.selected, Some(call(259, 1, 0)));
     assert!(props.capture.is_some());
-    assert_eq!(Inspector::props(&Model::default()), Props::default());
+    assert_eq!(
+        Inspector::props(&flambe_app::Model::default()),
+        Props::default()
+    );
 }
 
 #[test]
@@ -128,11 +127,15 @@ fn a_call_says_what_it_is_when_it_ran_and_its_thread_by_name_and_id() {
         "{all}"
     );
     assert!(
-        drawn[(1, 1)].modifier.contains(Modifier::BOLD),
+        drawn[(1, 1)]
+            .modifier
+            .contains(ratatui::style::Modifier::BOLD),
         "headings are bold"
     );
     assert!(
-        drawn[(1, 4)].modifier.contains(Modifier::DIM),
+        drawn[(1, 4)]
+            .modifier
+            .contains(ratatui::style::Modifier::DIM),
         "the length is dim"
     );
 }
@@ -167,7 +170,10 @@ fn an_unnamed_thread_is_its_id_and_a_half_seen_call_runs_to_the_capture_edge() {
 
 #[test]
 fn it_takes_no_keys() {
-    let model = apply(selecting(call(259, 1, 0)), [Action::Focus(Pane::Timeline)]);
+    let model = apply(
+        selecting(call(259, 1, 0)),
+        [flambe_app::Action::Focus(flambe_app::Pane::Timeline)],
+    );
     let props = Inspector::props(&model);
     for code in [
         KeyCode::Char('j'),
@@ -176,7 +182,11 @@ fn it_takes_no_keys() {
         KeyCode::Char(' '),
     ] {
         assert_eq!(
-            Inspector::on_key(&props, &(), press(code, KeyModifiers::NONE)),
+            Inspector::on_key(
+                &props,
+                &(),
+                press(code, crossterm::event::KeyModifiers::NONE)
+            ),
             None
         );
     }
@@ -187,7 +197,7 @@ fn mounted_it_follows_the_selection_as_the_model_changes() {
     let ui = Harness::<Inspector>::new(called());
     assert!(text(&ui.draw(50, 12)).contains("No call selected."));
 
-    ui.apply([Action::SelectCall {
+    ui.apply([flambe_app::Action::SelectCall {
         call: Some(call(259, 0, 0)),
         viewport: None,
     }]);
@@ -195,7 +205,7 @@ fn mounted_it_follows_the_selection_as_the_model_changes() {
     assert!(drawn.contains("fake+0x20"), "{drawn}");
     assert!(drawn.contains(NAME), "{drawn}");
 
-    ui.apply([Action::SelectCall {
+    ui.apply([flambe_app::Action::SelectCall {
         call: None,
         viewport: None,
     }]);

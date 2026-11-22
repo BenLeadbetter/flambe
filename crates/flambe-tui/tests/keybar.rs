@@ -2,8 +2,8 @@
 
 mod support;
 
-use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
-use flambe_app::{Intent, Pane};
+use crossterm::event::{KeyCode, KeyModifiers};
+use flambe_app::Pane;
 use flambe_tui::Component;
 use flambe_tui::keybar::{KeyBar, KeyBarAction, Props};
 
@@ -51,7 +51,7 @@ fn capital_t_b_and_c_move_the_focus() {
 fn holding_space_does_not_toggle_again() {
     let repeat = with_kind(
         press(KeyCode::Char(' '), KeyModifiers::NONE),
-        KeyEventKind::Repeat,
+        crossterm::event::KeyEventKind::Repeat,
     );
     assert_eq!(KeyBar::on_key(&Props::default(), &(), repeat), None);
 }
@@ -59,13 +59,16 @@ fn holding_space_does_not_toggle_again() {
 #[test]
 fn its_actions_are_the_intents_of_the_same_name() {
     assert_eq!(
-        Intent::from(KeyBarAction::ToggleRecording),
-        Intent::ToggleRecording
+        flambe_app::Intent::from(KeyBarAction::ToggleRecording),
+        flambe_app::Intent::ToggleRecording
     );
-    assert_eq!(Intent::from(KeyBarAction::Quit), Intent::Quit);
     assert_eq!(
-        Intent::from(KeyBarAction::Focus(Pane::Timeline)),
-        Intent::Focus {
+        flambe_app::Intent::from(KeyBarAction::Quit),
+        flambe_app::Intent::Quit
+    );
+    assert_eq!(
+        flambe_app::Intent::from(KeyBarAction::Focus(Pane::Timeline)),
+        flambe_app::Intent::Focus {
             pane: Pane::Timeline
         }
     );

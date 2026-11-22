@@ -5,31 +5,30 @@
 //! ([`Lanes::build`](flambe_aquisition::Lanes::build)), over the time the view
 //! shows, on the flame chart's scale.
 
-use flambe_aquisition::{Bucket, Capture, Lanes, RunState, TimeScale, Window};
-use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 
-use super::label;
+use crate::timeline::label;
 
 /// Draw a lane per thread into `rows`: its label in the gutter, then its run
 /// state across `track`'s columns, on `scale`. Returns `false`, drawing
 /// nothing, when there is no room or nothing to draw.
 pub fn draw(
-    buffer: &mut Buffer,
-    rows: Rect,
-    track: Rect,
-    capture: &Capture,
-    scale: TimeScale,
+    buffer: &mut ratatui::buffer::Buffer,
+    rows: ratatui::layout::Rect,
+    track: ratatui::layout::Rect,
+    capture: &flambe_aquisition::Capture,
+    scale: flambe_aquisition::TimeScale,
 ) -> bool {
-    // NOTE: a window over the scale's range, in as many columns, makes the
+    // A window over the scale's range, in as many columns, makes the
     // lanes' scale the same value as the chart's.
     let (from, to) = scale.range();
-    let window = Window::all().between(from, to);
-    let Some(lanes) = Lanes::build(capture, &window, scale.columns().min(track.width)) else {
+    let window = flambe_aquisition::Window::all().between(from, to);
+    let Some(lanes) =
+        flambe_aquisition::Lanes::build(capture, &window, scale.columns().min(track.width))
+    else {
         return false;
     };
-    // NOTE: one row is kept back to say how many threads did not fit, rather
+    // One row is kept back to say how many threads did not fit, rather
     // than letting them vanish off the bottom.
     let fits = usize::from(rows.height);
     let shown = if lanes.len() > fits {
@@ -37,7 +36,7 @@ pub fn draw(
     } else {
         lanes.len()
     };
-    // NOTE: a column is kept between a label and the track.
+    // A column is kept between a label and the track.
     let room = track.x.saturating_sub(rows.x).saturating_sub(1);
     for (row, lane) in lanes.lanes().take(shown).enumerate() {
         let y = rows.y + row as u16;
@@ -66,7 +65,7 @@ pub fn draw(
 
 /// How much of a column was on a core, as a glyph: solid for all of it, light
 /// shade for none of it, blank for no evidence at all.
-pub fn glyph(bucket: &Bucket) -> &'static str {
+pub fn glyph(bucket: &flambe_aquisition::Bucket) -> &'static str {
     match bucket.on_cpu() {
         None => " ",
         Some(f) if f >= 1.0 => "█",
@@ -77,17 +76,17 @@ pub fn glyph(bucket: &Bucket) -> &'static str {
 }
 
 /// What a column was mostly doing, as a colour.
-pub fn state_color(state: RunState) -> Color {
+pub fn state_color(state: flambe_aquisition::RunState) -> Color {
     match state {
-        RunState::Running => Color::Green,
-        RunState::Waiting => Color::Blue,
-        RunState::Uninterruptible => Color::Red,
-        RunState::Halted => Color::Magenta,
-        RunState::Unknown => Color::DarkGray,
+        flambe_aquisition::RunState::Running => Color::Green,
+        flambe_aquisition::RunState::Waiting => Color::Blue,
+        flambe_aquisition::RunState::Uninterruptible => Color::Red,
+        flambe_aquisition::RunState::Halted => Color::Magenta,
+        flambe_aquisition::RunState::Unknown => Color::DarkGray,
     }
 }
 
-fn bucket_style(bucket: &Bucket) -> Style {
+fn bucket_style(bucket: &flambe_aquisition::Bucket) -> Style {
     bucket
         .dominant()
         .map_or_else(Style::default, |s| Style::default().fg(state_color(s)))

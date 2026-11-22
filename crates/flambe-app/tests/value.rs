@@ -22,6 +22,9 @@ static UNCOUNTED: AtomicUsize = AtomicUsize::new(0);
 
 struct Counting;
 
+// SAFETY: every method forwards to the system allocator unchanged, so it keeps
+// `System`'s guarantees. Counting touches only atomics and a thread-local
+// counter, and never allocates.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         note_allocation();
@@ -85,7 +88,8 @@ fn full_model() -> Model {
     });
     model.focus = flambe_app::Pane::Timeline;
     model.notice = Some(Notice::warning("a notice"));
-    assert!(model.target.is_some() && model.capture.is_some());
+    assert!(model.target.is_some());
+    assert!(model.capture.is_some());
     model
 }
 

@@ -53,7 +53,7 @@ impl Session {
     fn new(child: &mut Child) -> Session {
         let stdout = child.stdout.take().unwrap();
         let (send, lines) = mpsc::channel();
-        // NOTE: a thread, so a reply that never comes is a timeout and not a
+        // A thread, so a reply that never comes is a timeout and not a
         // hung test.
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
@@ -147,7 +147,9 @@ fn an_agent_records_and_freezes_a_live_process_over_mcp() {
     }
     // The intent's schema is derived from `Intent`, so every key binding is in it.
     let schemas = tools.to_string();
-    assert!(schemas.contains("ToggleRecording") && schemas.contains("SelectCall"));
+    for intent in ["ToggleRecording", "SelectCall"] {
+        assert!(schemas.contains(intent), "{intent} missing from {schemas}");
+    }
 
     session.call("intent", json!({"intent": {"Attach": {"pid": pid}}}));
     let model: Value = serde_json::from_str(
@@ -163,7 +165,7 @@ fn an_agent_records_and_freezes_a_live_process_over_mcp() {
     let model: Value =
         serde_json::from_str(&session.call("wait_for", json!({"phase": "Idle"}))).unwrap();
     assert_eq!(model["capture"]["frozen"], true, "{model}");
-    // NOTE: two busy threads polled at 1 kHz for at least 300 ms.
+    // Two busy threads polled at 1 kHz for at least 300 ms.
     assert!(
         model["capture"]["counts"]["thread_switches"].as_u64() > Some(300),
         "{model}"
