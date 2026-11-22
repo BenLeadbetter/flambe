@@ -151,7 +151,7 @@ impl Eq for Capture {}
 /// A summary, never the events.
 ///
 /// The application model holds an `Arc<Capture>` and is serialised whole for
-/// remote control (`flambe-ipc`). A capture's events run to tens of megabytes
+/// remote control (`flambe-remote`). A capture's events run to tens of megabytes
 /// a second, so what goes on the wire is what the header shows: identity,
 /// size and health. Anything that wants the events exports a capture instead
 /// (see [`crate::gecko`]).

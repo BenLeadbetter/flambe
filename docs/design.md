@@ -221,11 +221,11 @@ flambe-app          The application proper: tokio runtime, uniflow store, the ap
                     data model, acquisition driven as a side effect.
 flambe-tui          ratatui/crossterm frontend over flambe-app's model, including
                     the zoomable flamegraph widget.
-flambe-ipc          Remote control of a running store: intents in, the model and
+flambe-remote       Remote control of a running store: intents in, the model and
                     screen text out, over a Unix socket. See "Remote control"
                     under the milestones.
 flambe              The binary: CLI parsing, logging setup, wiring; `serve`
-                    (headless) and `mcp` (an MCP server over flambe-ipc).
+                    (headless) and `mcp` (an MCP server over flambe-remote).
 ```
 
 The split that _matters_ is `app` from `tui`. It is what lets the application model be
@@ -463,7 +463,7 @@ flambe record      # launch or attach and capture
 flambe attach      # attach to a running pid
 flambe launch      # prepare a program to run under Flambé: flambe launch ./bin -- args
 flambe inspect     # open a capture in the TUI
-flambe instrument  # add/remove a function in a running session's instrumented set (via flambe-ipc)
+flambe instrument  # add/remove a function in a running session's instrumented set (via flambe-remote)
 flambe export      # emit a Gecko profile
 ```
 
@@ -557,7 +557,7 @@ here: each unfinished milestone is a
 | **M1 — Acquisition layer**                 | The `Backend` trait, the Frida backend, symbolication, the event path.                                                                                  | [m1-acquisition.md](m1-acquisition.md), [acquisition-threading.md](acquisition-threading.md), [spike-shared-memory.md](spike-shared-memory.md) |
 | **M2 — Profile model and Gecko interop**   | The event stream, interning, projections over a `Window`, Gecko import and export.                                                                      | [m2-profile-model.md](m2-profile-model.md)                                                                                                     |
 | **M3 — The application model and the TUI** | The store, thread lanes, the symbol browser, the flame chart, the viewport.                                                                             | [m3-app.md](m3-app.md), GitHub milestone "M3 — App and TUI"                                                                                    |
-| **Remote control**                         | `flambe-ipc`, `flambe serve`, `flambe mcp`: drive and observe Flambé with no terminal.                                                                  | [remote-control.md](remote-control.md)                                                                                                         |
+| **Remote control**                         | `flambe-remote`, `flambe serve`, `flambe mcp`: drive and observe Flambé with no terminal.                                                               | [remote-control.md](remote-control.md)                                                                                                         |
 | **M4 — Close the loop**                    | The second way to choose: the call-stack tab, from stacks captured at probe entry. Batch toggles, statistics, managing the instrumented set.            | [m4-loop.md](m4-loop.md), [spike-call-stacks.md](spike-call-stacks.md), GitHub milestone "M4 — Close the loop"                                 |
 | **Launch mode**                            | Run a short-lived program under Flambé so the capture covers its whole lifetime. Not a milestone in the sequence; it can be done at any point after M3. | GitHub milestone "Launch mode"                                                                                                                 |
 | **M5 — Sharpening**                        | Save and load, DWARF in the symbol browser, "Open in Firefox Profiler", the cooperative path, configuration.                                            | GitHub milestone "M5 — Sharpening"                                                                                                             |

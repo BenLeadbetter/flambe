@@ -740,7 +740,7 @@ dependencies = [
  "crossterm",
  "flambe-app",
  "flambe-aquisition",
- "flambe-ipc",
+ "flambe-remote",
  "flambe-tui",
  "futures",
  "ratatui",
@@ -793,7 +793,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "flambe-ipc"
+name = "flambe-remote"
 version = "0.1.0"
 dependencies = [
  "flambe-app",

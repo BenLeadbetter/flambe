@@ -15,7 +15,7 @@ workspace = true
 [dependencies]
 flambe-app = { workspace = true }
 flambe-tui = { workspace = true }
-flambe-ipc = { workspace = true }
+flambe-remote = { workspace = true }
 rmcp = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
@@ -36,6 +36,6 @@ tracing-oslog = { workspace = true }
 [dev-dependencies]
 flambe-app = { workspace = true }
 flambe-aquisition = { workspace = true }
-flambe-ipc = { workspace = true }
+flambe-remote = { workspace = true }
 tokio = { workspace = true }
 serde_json = { workspace = true }

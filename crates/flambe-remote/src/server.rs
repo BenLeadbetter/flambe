@@ -42,7 +42,7 @@ impl Server {
     /// # use std::{os::unix::fs::PermissionsExt, sync::Arc};
     /// # use flambe_app::{Acquisition, Action, Deps, store};
     /// # use flambe_aquisition::testing::session_with;
-    /// # use flambe_ipc::{Renderer, Screen, Server};
+    /// # use flambe_remote::{Renderer, Screen, Server};
     /// # #[tokio::main]
     /// # async fn main() -> std::io::Result<()> {
     /// # let _ = uniflow::any_spawner::Executor::init_tokio();

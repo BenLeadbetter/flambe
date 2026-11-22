@@ -1,5 +1,5 @@
 [package]
-name = "flambe-ipc"
+name = "flambe-remote"
 description = "Remote control of a running Flambé: intents in, the model and screen text out, over a Unix socket."
 version.workspace = true
 edition.workspace = true

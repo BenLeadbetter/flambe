@@ -4,12 +4,12 @@
 //! tools a program offers. The client starts `flambe mcp` as a child and
 //! speaks JSON-RPC over its stdin and stdout.
 //!
-//! This is a thin adapter over the `flambe-ipc` socket, not a second way into
+//! This is a thin adapter over the `flambe-remote` socket, not a second way into
 //! the store. Each tool is one or two [`Client`] calls, and the arguments and
 //! results are the same derived JSON the socket speaks: an `Intent` in, the
 //! model out. Without `--socket` it starts a headless `flambe serve` of its own
 //! and stops it on exit; with one, it drives a Flambé that is already running,
-//! such as a TUI started with `FLAMBE_IPC`.
+//! such as a TUI started with `FLAMBE_REMOTE`.
 //!
 //! NOTE: stdout is the MCP channel here. Logging goes to the file and the
 //! unified log as everywhere else, and nothing else may write to stdout.
@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flambe_app::Intent;
-use flambe_ipc::Client;
+use flambe_remote::Client;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
@@ -161,7 +161,7 @@ pub async fn run(socket: Option<PathBuf>) -> std::io::Result<()> {
     let (socket, owned) = match socket {
         Some(socket) => (socket, None),
         None => {
-            let socket = flambe_ipc::default_socket_path();
+            let socket = flambe_remote::default_socket_path();
             let owned = Owned::spawn(socket.clone())?;
             (socket, Some(owned))
         }

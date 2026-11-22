@@ -4,7 +4,7 @@ members = [
     "crates/flambe-walk",
     "crates/flambe-app",
     "crates/flambe-tui",
-    "crates/flambe-ipc",
+    "crates/flambe-remote",
     "crates/flambe",
 ]
 resolver = "3"
@@ -34,7 +34,7 @@ cpp_demangle = "0.4"
 flambe-aquisition = { path = "crates/flambe-aquisition" }
 flambe-app = { path = "crates/flambe-app" }
 flambe-tui = { path = "crates/flambe-tui" }
-flambe-ipc = { path = "crates/flambe-ipc" }
+flambe-remote = { path = "crates/flambe-remote" }
 flambe-walk = { path = "crates/flambe-walk" }
 uniflow = "0.4.0"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }

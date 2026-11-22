@@ -25,7 +25,7 @@ once.
 format, an error case, a guarantee such as a socket's mode), show it as an example on
 the item that makes the claim, and assert in the example. `cargo test` runs it, so the
 docs cannot drift from the code. Don't write a separate test that re-checks a doc's
-claim: put the claim's example in the doc. `flambe-ipc`'s crate docs and
+claim: put the claim's example in the doc. `flambe-remote`'s crate docs and
 `Server::bind` show the pattern. Hide setup lines with `# `, and give each doctest its
 own socket name: edition 2024 runs a crate's doctests in one process.
 
@@ -49,7 +49,7 @@ them for what the lower rungs can't reach:
 
 `crates/flambe/tests/remote.rs` is the pattern to copy. It starts the `demo-target`
 example (cargo builds it beside the binary, under `examples/`), runs
-`flambe serve --attach <pid> --socket <tmp>`, and drives it with `flambe_ipc::Client`:
+`flambe serve --attach <pid> --socket <tmp>`, and drives it with `flambe_remote::Client`:
 
 - `client.intent(Intent::…)` sends what a keypress would. It returns at once.
 - `client.wait_until(timeout, |model| …)` polls the model, which is JSON, until a
@@ -113,7 +113,7 @@ through MCP.** Don't hand the user steps to follow.
 
    With no `--socket`, `flambe mcp` starts and stops a headless Flambé of its own. To
    drive a TUI the user has open, they start it with
-   `FLAMBE_IPC=/tmp/f.sock just run attach <N>`, and you use an MCP server registered
+   `FLAMBE_REMOTE=/tmp/f.sock just run attach <N>`, and you use an MCP server registered
    with `--socket /tmp/f.sock`.
 
    **The server runs the binary it was started with.** `flambe mcp` starts its

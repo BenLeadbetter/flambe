@@ -32,7 +32,7 @@ under way: the probes take the stack of every instrumented call (`Capture::calle
 and the call-stack tab shows the selected call's and instruments its callers (see
 [docs/m4-loop.md](docs/m4-loop.md)). The probe's stack walk lives in `flambe-walk`, in
 C and in assembly, which the host copies into the target.
-`flambe-ipc` drives a running Flambé over a socket, and `flambe serve` / `flambe mcp`
+`flambe-remote` drives a running Flambé over a socket, and `flambe serve` / `flambe mcp`
 run it headless or as an MCP server (see [docs/remote-control.md](docs/remote-control.md)).
 
 ## The one thing to keep straight

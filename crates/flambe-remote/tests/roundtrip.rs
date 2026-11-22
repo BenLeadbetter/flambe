@@ -8,7 +8,7 @@ use std::time::Duration;
 use flambe_app::{Acquisition, Action, Deps, Intent, Store, store};
 use flambe_aquisition::RunState;
 use flambe_aquisition::testing::{Scripted, session_with};
-use flambe_ipc::{Client, Screen, Server};
+use flambe_remote::{Client, Screen, Server};
 use serde_json::Value;
 
 const TIMEOUT: Duration = Duration::from_secs(5);

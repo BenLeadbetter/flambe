@@ -22,7 +22,7 @@
 //! # use std::{sync::Arc, time::Duration};
 //! # use flambe_app::{Acquisition, Action, Deps, store};
 //! # use flambe_aquisition::testing::session_with;
-//! # use flambe_ipc::{Client, Screen, Server};
+//! # use flambe_remote::{Client, Screen, Server};
 //! # use serde_json::json;
 //! # #[tokio::main]
 //! # async fn main() -> std::io::Result<()> {

@@ -1,6 +1,6 @@
 # Remote control
 
-Status: **done** (2026-11-11). Slice 1 adds `flambe-ipc`, `flambe serve` and an E2E test.
+Status: **done** (2026-11-11). Slice 1 adds `flambe-remote`, `flambe serve` and an E2E test.
 Slice 2 adds `flambe mcp`. Both are tested against a live process.
 
 Remote control lets a test, a script or an agent drive a running Flambé and read back
@@ -9,7 +9,7 @@ sends the same `Intent` values the keyboard does, and reads the same `Model` the
 draws.
 
 ```sh
-cargo test -p flambe-ipc                      # protocol and the doc examples, over a scripted session
+cargo test -p flambe-remote                   # protocol and the doc examples, over a scripted session
 cargo test -p flambe --test remote            # the real binary on demo-target, over the socket
 cargo test -p flambe --test mcp               # the same, as an MCP client sees it
 ```
@@ -18,7 +18,7 @@ cargo test -p flambe --test mcp               # the same, as an MCP client sees 
 
 | Command                                           | What it is                                                                                    |
 | ------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `FLAMBE_IPC=<path> flambe attach <pid>`           | the TUI, also listening on a socket (or `--socket <path>`)                                    |
+| `FLAMBE_REMOTE=<path> flambe attach <pid>`        | the TUI, also listening on a socket (or `--socket <path>`)                                    |
 | `flambe serve [--attach <pid>] [--socket <path>]` | headless: no terminal, exits on `Quit`, SIGINT or SIGTERM after detaching                     |
 | `flambe mcp [--socket <path>]`                    | an MCP server on stdio, over a socket; without `--socket` it starts and stops its own `serve` |
 
@@ -34,7 +34,7 @@ each reply is one line, in order.
 | `screen` | `width`, `height` | `{ "text": … }`                              |
 
 A failure replies `{"error": "…"}`, and the connection stays open. The request lines
-and replies are shown, and run, as doctests: the wire in `flambe-ipc`'s crate docs, the
+and replies are shown, and run, as doctests: the wire in `flambe-remote`'s crate docs, the
 socket's privacy on `Server::bind`, the intent forms in `flambe_app::intent`, and the
 capture summary on `Capture`'s `Serialize`.
 
@@ -71,7 +71,7 @@ echo '{"op":"screen","width":120,"height":40}'         | socat - UNIX-CONNECT:/t
 
 **The wire format is derived, never written by hand.** `Intent` derives `Deserialize` and
 `Model` derives `Serialize`. A new key binding is a new `Intent` variant, and a new
-model field shows up in `state`. Neither change touches `flambe-ipc`. The one written
+model field shows up in `state`. Neither change touches `flambe-remote`. The one written
 choice is `Capture`'s `Serialize`. It sends a summary (id, generation, frozen, duration,
 span, thread count, the threads' names by id, event counts, dropped) and never the
 events. Its doctest holds a 50,000-sample capture under 1 KB.

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use flambe_app::viewport::Viewport;
 use flambe_app::{Intent, Pane};
-use flambe_ipc::Client;
+use flambe_remote::Client;
 use serde_json::Value;
 
 const TIMEOUT: Duration = Duration::from_secs(30);

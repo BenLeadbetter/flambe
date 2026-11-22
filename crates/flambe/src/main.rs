@@ -16,7 +16,7 @@ use tracing::{error, info};
 use uniflow::{Dispatch, Read};
 
 use flambe_app::{Acquisition, Action, Deps, Store};
-use flambe_ipc::{Screen, Server};
+use flambe_remote::{Screen, Server};
 use flambe_tui::Shell;
 
 /// Redraws are coalesced to this. The model can change faster (a keypress and
@@ -40,7 +40,7 @@ enum Command {
     Attach {
         pid: u32,
         /// Also accept remote control on this Unix socket.
-        #[arg(long, env = "FLAMBE_IPC")]
+        #[arg(long, env = "FLAMBE_REMOTE")]
         socket: Option<PathBuf>,
     },
     /// Run without a terminal, driven only by remote control.
@@ -52,7 +52,7 @@ enum Command {
         #[arg(long)]
         attach: Option<u32>,
         /// The Unix socket to listen on. Defaults to `$TMPDIR/flambe-<pid>.sock`.
-        #[arg(long, env = "FLAMBE_IPC")]
+        #[arg(long, env = "FLAMBE_REMOTE")]
         socket: Option<PathBuf>,
     },
     /// Speak MCP on stdin and stdout, so an agent can drive Flambé.
@@ -60,7 +60,7 @@ enum Command {
     /// Register it with an MCP client, e.g. `claude mcp add flambe -- flambe mcp`.
     Mcp {
         /// Drive the Flambé already listening here, such as a TUI started with
-        /// `FLAMBE_IPC`. Without it, start a headless one and stop it on exit.
+        /// `FLAMBE_REMOTE`. Without it, start a headless one and stop it on exit.
         #[arg(long)]
         socket: Option<PathBuf>,
     },
@@ -97,7 +97,7 @@ fn main() -> ExitCode {
         Command::Attach { pid, socket } => runtime.block_on(attach(pid, socket)),
         Command::Serve { attach, socket } => runtime.block_on(serve(
             attach,
-            socket.unwrap_or_else(flambe_ipc::default_socket_path),
+            socket.unwrap_or_else(flambe_remote::default_socket_path),
         )),
         Command::Mcp { socket } => runtime.block_on(mcp::run(socket)),
     };
