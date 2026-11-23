@@ -24,12 +24,39 @@ const FRAME: Duration = Duration::from_millis(33);
     about = "An interactive profiling workbench for macOS"
 )]
 struct Cli {
+    /// With none, open with no process: launch a program from the launch
+    /// panel (`P`), or attach.
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
+    /// Also accept remote control on this Unix socket.
+    #[arg(long, env = "FLAMBE_REMOTE")]
+    socket: Option<PathBuf>,
 }
 
 #[derive(clap::Subcommand)]
 enum Command {
+    /// Open with a program ready to run under Flambé: `R` runs it, recording
+    /// it from its first instruction to its exit. Choose what to instrument
+    /// first, in its symbols.
+    ///
+    /// `flambe launch ./bin --env NAME=VALUE -- args`
+    Launch {
+        /// The program to run.
+        #[arg(value_name = "PROGRAM", value_parser = program)]
+        program: String,
+        /// Where it runs; Flambé's working directory by default.
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+        /// A variable to add to the environment it inherits. Repeatable.
+        #[arg(long = "env", value_name = "NAME=VALUE", value_parser = env_pair)]
+        env: Vec<String>,
+        /// Also accept remote control on this Unix socket.
+        #[arg(long, env = "FLAMBE_REMOTE")]
+        socket: Option<PathBuf>,
+        /// Its arguments, after `--`.
+        #[arg(last = true, value_name = "ARGS")]
+        args: Vec<String>,
+    },
     /// Attach to a running process. `space` records and freezes; `q` quits.
     Attach {
         /// The process: its pid, or its name if exactly one process has it.
@@ -93,12 +120,25 @@ fn main() -> ExitCode {
         }
     };
     let result = match cli.command {
-        Command::Attach { pid, socket } => runtime.block_on(attach(pid, socket)),
-        Command::Serve { attach, socket } => runtime.block_on(serve(
+        None => runtime.block_on(tui(cli.socket, vec![app::Action::Focus(app::Pane::Launch)])),
+        Some(Command::Launch {
+            program,
+            cwd,
+            env,
+            socket,
+            args,
+        }) => match launch_actions(&program, cwd, &env, &args) {
+            Ok(initial) => runtime.block_on(tui(socket, initial)),
+            Err(e) => Err(e),
+        },
+        Some(Command::Attach { pid, socket }) => {
+            runtime.block_on(tui(socket, vec![app::Action::Attach(pid)]))
+        }
+        Some(Command::Serve { attach, socket }) => runtime.block_on(serve(
             attach,
             socket.unwrap_or_else(remote::default_socket_path),
         )),
-        Command::Mcp { socket } => runtime.block_on(mcp::run(socket)),
+        Some(Command::Mcp { socket }) => runtime.block_on(mcp::run(socket)),
     };
     match result {
         Ok(()) => {
@@ -145,6 +185,46 @@ fn listing(process: &app::acquisition::Process) -> String {
         .as_deref()
         .map_or("(path unknown)".into(), Path::to_string_lossy);
     format!("\n  {:>7}  {path}", process.pid)
+}
+
+/// `arg` as a program's absolute path, if it is a file. This runs while the
+/// arguments are parsed, so a program that is not there is a usage error.
+fn program(arg: &str) -> Result<String, String> {
+    let path = std::fs::canonicalize(arg).map_err(|e| format!("{arg}: {e}"))?;
+    if !path.is_file() {
+        return Err(format!("{arg} is not a file"));
+    }
+    path.into_os_string()
+        .into_string()
+        .map_err(|_| format!("{arg}: the path is not UTF-8"))
+}
+
+/// `arg` if it is `NAME=VALUE`, with a name.
+fn env_pair(arg: &str) -> Result<String, String> {
+    match arg.split_once('=') {
+        Some((name, _)) if !name.is_empty() => Ok(arg.to_string()),
+        _ => Err(format!("{arg:?} is not NAME=VALUE")),
+    }
+}
+
+/// What `flambe launch` starts with: its launch config set, and the launch
+/// panel forward. It waits for `R`.
+fn launch_actions(
+    program: &str,
+    cwd: Option<PathBuf>,
+    env: &[String],
+    args: &[String],
+) -> std::io::Result<Vec<app::Action>> {
+    let cwd = cwd
+        .map(|cwd| cwd.into_os_string().into_string())
+        .transpose()
+        .map_err(|_| std::io::Error::other("the working directory is not UTF-8"))?;
+    let spec = app::launch::spec(program, args, cwd.as_deref(), env)
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    Ok(vec![
+        app::Action::SetLaunch(Ok(spec)),
+        app::Action::Focus(app::Pane::Launch),
+    ])
 }
 
 /// Restores the terminal however we leave, including by `?`.
@@ -217,7 +297,9 @@ async fn serve(pid: Option<u32>, socket: PathBuf) -> std::io::Result<()> {
     }
 }
 
-async fn attach(pid: u32, socket: Option<PathBuf>) -> std::io::Result<()> {
+/// Run the TUI over live acquisition, dispatching `initial` first, until the
+/// user quits.
+async fn tui(socket: Option<PathBuf>, initial: Vec<app::Action>) -> std::io::Result<()> {
     use futures::StreamExt;
     use uniflow::{Dispatch, Read};
 
@@ -230,7 +312,9 @@ async fn attach(pid: u32, socket: Option<PathBuf>) -> std::io::Result<()> {
     // most once a frame.
     let changed = notify_on_change(&store);
 
-    store.dispatch(app::Action::Attach(pid));
+    for action in initial {
+        store.dispatch(action);
+    }
 
     let mut terminal = ratatui::init();
     let _teardown = Teardown;
@@ -283,6 +367,60 @@ mod tests {
             pid,
             path: Some(path.into()),
         }
+    }
+
+    #[test]
+    fn an_environment_variable_is_a_name_and_a_value() {
+        assert_eq!(env_pair("A=b"), Ok("A=b".into()));
+        assert_eq!(env_pair("A="), Ok("A=".into()));
+        assert_eq!(env_pair("A=b=c"), Ok("A=b=c".into()));
+        assert!(env_pair("=x").is_err());
+        assert!(env_pair("noequals").is_err());
+    }
+
+    #[test]
+    fn launch_takes_a_program_its_environment_and_its_arguments_after_a_double_dash() {
+        use clap::Parser;
+
+        let me = std::env::current_exe().unwrap();
+        let me = me.to_str().unwrap();
+        let cli = Cli::try_parse_from(["flambe", "launch", me, "--env", "A=1", "--", "-v", "x"])
+            .expect("parses");
+        let Some(Command::Launch {
+            program, env, args, ..
+        }) = cli.command
+        else {
+            panic!("not a launch");
+        };
+        assert_eq!(
+            program,
+            std::fs::canonicalize(me).unwrap().to_str().unwrap()
+        );
+        assert_eq!(env, ["A=1"]);
+        assert_eq!(args, ["-v", "x"]);
+
+        let actions = launch_actions(&program, None, &env, &args).expect("a launch config");
+        assert!(matches!(actions[0], app::Action::SetLaunch(Ok(_))));
+        assert_eq!(actions[1], app::Action::Focus(app::Pane::Launch));
+    }
+
+    #[test]
+    fn a_program_that_is_not_there_is_a_usage_error() {
+        use clap::Parser;
+
+        assert!(Cli::try_parse_from(["flambe", "launch", "/no/such/program"]).is_err());
+    }
+
+    #[test]
+    fn no_subcommand_opens_with_no_process() {
+        use clap::Parser;
+
+        assert!(
+            Cli::try_parse_from(["flambe"])
+                .expect("parses")
+                .command
+                .is_none()
+        );
     }
 
     #[test]
