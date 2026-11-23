@@ -28,7 +28,7 @@ pub struct CallStackTab;
 pub struct Props {
     /// How the selected call was reached, or `None` with no call selected.
     pub stack: Option<CallStack>,
-    pub instrumented: rpds::HashTrieMapSync<u64, app::Probe>,
+    pub instrumented: rpds::HashTrieMapSync<app::Function, app::Probe>,
     /// The keys come here.
     pub focused: bool,
 }
@@ -37,8 +37,14 @@ impl Props {
     /// The selected frame's place in the instrumented set, with its address,
     /// or `None` if it cannot be instrumented.
     fn selected_mark(&self) -> Option<(u64, Mark)> {
-        let address = self.stack.as_ref()?.selected_frame()?.address?;
-        Some((address, Mark::of(&self.instrumented, address)))
+        self.mark(self.stack.as_ref()?.selected_frame()?)
+    }
+
+    /// A frame's place in the instrumented set, with its address, or `None` if
+    /// it cannot be instrumented.
+    fn mark(&self, frame: &app::callstack::Frame) -> Option<(u64, Mark)> {
+        let function = frame.function.as_ref()?;
+        Some((frame.address?, Mark::of(&self.instrumented, function)))
     }
 }
 
@@ -220,7 +226,7 @@ fn toggle(props: &Props) -> Option<CallStackAction> {
     }
     match props.selected_mark()? {
         (address, Mark::Off) => Some(CallStackAction::Instrument(address)),
-        (address, Mark::On) => Some(CallStackAction::Uninstrument(address)),
+        (address, Mark::On | Mark::Waiting) => Some(CallStackAction::Uninstrument(address)),
         (_, Mark::Adding | Mark::Removing) => None,
     }
 }
@@ -240,9 +246,9 @@ fn toggle_frames<'a>(
     frames: impl Iterator<Item = &'a app::callstack::Frame>,
 ) -> Option<CallStackAction> {
     let mut functions: Vec<(u64, Mark)> = Vec::new();
-    for address in frames.filter_map(|f| f.address) {
+    for (address, mark) in frames.filter_map(|f| props.mark(f)) {
         if functions.iter().all(|&(a, _)| a != address) {
-            functions.push((address, Mark::of(&props.instrumented, address)));
+            functions.push((address, mark));
         }
     }
     Some(match toggle_batch(&functions)? {
@@ -408,11 +414,8 @@ fn frame_line(props: &Props, stack: &CallStack, at: FrameRef) -> Line<'static> {
     let Some(f) = stack.frame(at) else {
         return Line::default();
     };
-    match f.address {
-        Some(address) => {
-            let mark = Mark::of(&props.instrumented, address);
-            Line::from(format!(" {}  {}", mark.symbol(), f.name))
-        }
+    match props.mark(f) {
+        Some((_, mark)) => Line::from(format!(" {}  {}", mark.symbol(), f.name)),
         None => Line::from(format!("    {}", f.name)).dim(),
     }
 }

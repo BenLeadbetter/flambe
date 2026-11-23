@@ -240,21 +240,19 @@ fn without_calls_the_flame_chart_counts_the_instrumented_set() {
 
 #[test]
 fn props_count_only_probes_on_the_target_as_instrumented() {
-    let model = apply(
-        recorded(vec![], 0, false),
-        [
-            Action::Instrument(1),
-            Action::Instrumented {
-                address: 1,
-                probe: acquisition::ProbeId(0),
-            },
-            Action::Instrument(2),
-        ],
-    );
+    let mut model = recorded(vec![], 0, false);
+    let function = |offset| app::Function {
+        module: "fake".into(),
+        offset,
+    };
+    let on = app::Probe::On(acquisition::ProbeId(0));
+    model.instrumented.insert_mut(function(1), on);
+    model
+        .instrumented
+        .insert_mut(function(2), app::Probe::Adding);
     let props = Timeline::props(&model);
     assert_eq!((props.instrumented, props.pending), (1, 1));
     assert!(props.attached());
-    assert_eq!(model.instrumented.get(&2), Some(&app::Probe::Adding));
 }
 
 #[test]

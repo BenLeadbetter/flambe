@@ -91,7 +91,8 @@ pub struct Function {
     pub module: Symbol,
     /// Runtime start address, when known.
     pub address: Option<u64>,
-    /// Offset of `address` from the module's preferred base.
+    /// Offset of `address` from the module's base where it was loaded: the
+    /// same in every run, wherever ASLR put the module.
     pub module_offset: Option<u64>,
 }
 

@@ -16,12 +16,13 @@ use std::sync::Arc;
 use flambe_acquisition as acquisition;
 
 use crate::{
+    acquisition::Placed,
     acquisition::{Acquisition, Failure},
     action::{Action, Op},
     browser::{self, Shown},
     callstack::{CallStack, FrameRef},
     deps::{Deps, FilterScans, FunctionSource},
-    model::{Functions, Model, Notice, Pane, Phase, Probe, Tab, Target},
+    model::{Function, Functions, Model, Notice, Pane, Phase, Probe, Tab, Target},
     viewport::{self, Viewport},
 };
 
@@ -53,9 +54,9 @@ pub enum Command {
         within: Shown,
     },
     /// Instrument these functions, in order: one, or a batch.
-    Instrument(Vec<u64>),
-    /// Remove these probes, each with its function's address, in order.
-    Uninstrument(Vec<(u64, acquisition::ProbeId)>),
+    Instrument(Vec<Function>),
+    /// Remove these probes, each with its function, in order.
+    Uninstrument(Vec<(Function, acquisition::ProbeId)>),
 }
 
 /// The pure reducer.
@@ -147,27 +148,25 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
         Action::InstrumentAll(addresses) => instrument(&mut model, &addresses),
         Action::Uninstrument(address) => uninstrument(&mut model, &[address]),
         Action::UninstrumentAll(addresses) => uninstrument(&mut model, &addresses),
-        Action::Instrumented { address, probe } => {
-            if model.instrumented.get(&address) == Some(&Probe::Adding) {
-                model.instrumented.insert_mut(address, Probe::On(probe));
-            }
+        Action::Instrumented { function, placed } => {
+            instrumented(&mut model, function, placed);
             None
         }
-        Action::InstrumentFailed { address, message } => {
-            instrument_failed(&mut model, address, message);
+        Action::InstrumentFailed { function, message } => {
+            instrument_failed(&mut model, function, message);
             None
         }
-        Action::Uninstrumented { address } => {
-            model.instrumented.remove_mut(&address);
+        Action::Uninstrumented { function } => {
+            model.instrumented.remove_mut(&function);
             relist(&mut model);
             None
         }
         Action::UninstrumentFailed {
-            address,
+            function,
             probe,
             message,
         } => {
-            uninstrument_failed(&mut model, address, probe, message);
+            uninstrument_failed(&mut model, function, probe, message);
             None
         }
         Action::Quit => {
@@ -373,10 +372,22 @@ fn select_function(model: &mut Model, address: u64, extend: bool) {
     browser.selected = Some(address);
 }
 
+/// A probe went in, or is waiting for its module to load.
+fn instrumented(model: &mut Model, function: Function, placed: Placed) {
+    if model.instrumented.get(&function) != Some(&Probe::Adding) {
+        return;
+    }
+    let probe = match placed {
+        Placed::On { probe, .. } => Probe::On(probe),
+        Placed::Waiting(probe) => Probe::Waiting(probe),
+    };
+    model.instrumented.insert_mut(function, probe);
+}
+
 /// A probe could not go in: the function leaves the instrumented set.
-fn instrument_failed(model: &mut Model, address: u64, message: Arc<str>) {
-    if model.instrumented.get(&address) == Some(&Probe::Adding) {
-        model.instrumented.remove_mut(&address);
+fn instrument_failed(model: &mut Model, function: Function, message: Arc<str>) {
+    if model.instrumented.get(&function) == Some(&Probe::Adding) {
+        model.instrumented.remove_mut(&function);
         relist(model);
     }
     model.notice = Some(Notice::error(message));
@@ -385,12 +396,12 @@ fn instrument_failed(model: &mut Model, address: u64, message: Arc<str>) {
 /// A probe could not come out: it is still on.
 fn uninstrument_failed(
     model: &mut Model,
-    address: u64,
+    function: Function,
     probe: acquisition::ProbeId,
     message: Arc<str>,
 ) {
-    if model.instrumented.get(&address) == Some(&Probe::Removing(probe)) {
-        model.instrumented.insert_mut(address, Probe::On(probe));
+    if model.instrumented.get(&function) == Some(&Probe::Removing(probe)) {
+        model.instrumented.insert_mut(function, Probe::On(probe));
     }
     model.notice = Some(Notice::error(message));
 }
@@ -460,7 +471,8 @@ fn filter(model: &mut Model) -> Option<Command> {
         return None;
     };
     if model.browser.only_instrumented {
-        let shown = browser::instrumented(&functions, model.instrumented.keys().copied(), &text);
+        let addresses = listed_addresses(&functions, &model.instrumented);
+        let shown = browser::instrumented(&functions, addresses, &text);
         show(model, shown, text, false);
         return None;
     }
@@ -518,11 +530,8 @@ fn relist(model: &mut Model) {
     };
     let listed = |shown: &Shown, address: Option<u64>| shown.row(functions.position(address?)?);
     let was = listed(&browser.shown, browser.selected);
-    let shown = browser::instrumented(
-        &functions,
-        model.instrumented.keys().copied(),
-        &browser.filter,
-    );
+    let addresses = listed_addresses(&functions, &model.instrumented);
+    let shown = browser::instrumented(&functions, addresses, &browser.filter);
     let browser = &mut model.browser;
     if listed(&shown, browser.anchor).is_none() {
         browser.anchor = None;
@@ -552,7 +561,10 @@ fn reselect(model: &mut Model) {
         let shown = functions
             .position(address)
             .is_some_and(|entry| browser::shows(&functions.entries()[entry], &browser.filter));
-        shown && (!browser.only_instrumented || model.instrumented.contains_key(&address))
+        let set = &model.instrumented;
+        shown
+            && (!browser.only_instrumented
+                || set.contains_key(&Function::listed(functions, address)))
     });
     if kept {
         return;
@@ -560,6 +572,30 @@ fn reselect(model: &mut Model) {
     let first = browser.shown.entry(0, functions.len());
     model.browser.selected = first.map(|entry| functions.entries()[entry].address);
     model.browser.anchor = None;
+}
+
+/// The addresses in `functions` of the instrumented set's functions in its
+/// module.
+fn listed_addresses(
+    functions: &acquisition::FunctionList,
+    set: &rpds::HashTrieMapSync<Function, Probe>,
+) -> Vec<u64> {
+    set.keys().filter_map(|f| f.address_in(functions)).collect()
+}
+
+/// The functions at `addresses`, as the browser or the call stack lists them.
+/// An address that neither lists is no function the user can see, and says so.
+fn functions_at(model: &mut Model, addresses: &[u64]) -> Vec<Function> {
+    let functions: Vec<Function> = addresses
+        .iter()
+        .filter_map(|&address| model.function_at(address))
+        .collect();
+    if functions.len() < addresses.len() {
+        model.notice = Some(Notice::warning(
+            "no function the symbols or the call stack list is at that address",
+        ));
+    }
+    functions
 }
 
 /// Add these functions to the instrumented set, as one command, and list it
@@ -574,11 +610,13 @@ fn instrument(model: &mut Model, addresses: &[u64]) -> Option<Command> {
         return None;
     }
     let mut adding = Vec::new();
-    for &address in addresses {
-        // This also skips an address the batch names twice.
-        if !model.instrumented.contains_key(&address) {
-            model.instrumented.insert_mut(address, Probe::Adding);
-            adding.push(address);
+    for function in functions_at(model, addresses) {
+        // This also skips a function the batch names twice.
+        if !model.instrumented.contains_key(&function) {
+            model
+                .instrumented
+                .insert_mut(function.clone(), Probe::Adding);
+            adding.push(function);
         }
     }
     relist(model);
@@ -589,12 +627,13 @@ fn instrument(model: &mut Model, addresses: &[u64]) -> Option<Command> {
 /// in it, or on their way in or out, are left alone.
 fn uninstrument(model: &mut Model, addresses: &[u64]) -> Option<Command> {
     let mut removing = Vec::new();
-    for &address in addresses {
-        if let Some(&Probe::On(probe)) = model.instrumented.get(&address) {
+    for function in functions_at(model, addresses) {
+        let standing = model.instrumented.get(&function).and_then(Probe::standing);
+        if let Some(probe) = standing {
             model
                 .instrumented
-                .insert_mut(address, Probe::Removing(probe));
-            removing.push((address, probe));
+                .insert_mut(function.clone(), Probe::Removing(probe));
+            removing.push((function, probe));
         }
     }
     (!removing.is_empty()).then_some(Command::Uninstrument(removing))
@@ -656,8 +695,8 @@ pub fn effect(command: Command) -> uniflow::Effect<Action, Deps> {
                 filter,
                 within,
             } => scan(context, ticket, functions, filter, within).await,
-            Command::Instrument(addresses) => {
-                instrument_each(&context, &acquisition, addresses).await
+            Command::Instrument(functions) => {
+                instrument_each(&context, &acquisition, functions).await
             }
             Command::Uninstrument(probes) => {
                 uninstrument_each(&context, &acquisition, probes).await
@@ -689,13 +728,13 @@ async fn poll(context: &uniflow::Context<Action, Deps>, acquisition: &Acquisitio
 async fn instrument_each(
     context: &uniflow::Context<Action, Deps>,
     acquisition: &Acquisition,
-    addresses: Vec<u64>,
+    functions: Vec<Function>,
 ) {
-    for address in addresses {
-        context.dispatch(match acquisition.instrument(address).await {
-            Ok(probe) => Action::Instrumented { address, probe },
+    for function in functions {
+        context.dispatch(match acquisition.instrument(function.clone()).await {
+            Ok(placed) => Action::Instrumented { function, placed },
             Err(failure) => failed_probe(failure, |message| Action::InstrumentFailed {
-                address,
+                function,
                 message,
             }),
         })
@@ -706,13 +745,13 @@ async fn instrument_each(
 async fn uninstrument_each(
     context: &uniflow::Context<Action, Deps>,
     acquisition: &Acquisition,
-    probes: Vec<(u64, acquisition::ProbeId)>,
+    probes: Vec<(Function, acquisition::ProbeId)>,
 ) {
-    for (address, probe) in probes {
+    for (function, probe) in probes {
         context.dispatch(match acquisition.uninstrument(probe).await {
-            Ok(()) => Action::Uninstrumented { address },
+            Ok(()) => Action::Uninstrumented { function },
             Err(failure) => failed_probe(failure, |message| Action::UninstrumentFailed {
-                address,
+                function,
                 probe,
                 message,
             }),

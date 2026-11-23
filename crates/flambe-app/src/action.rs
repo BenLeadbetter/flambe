@@ -14,9 +14,10 @@ use std::sync::Arc;
 use flambe_acquisition as acquisition;
 
 use crate::{
+    acquisition::Placed,
     browser::Shown,
     callstack::FrameRef,
-    model::{Pane, Target},
+    model::{Function, Pane, Target},
     viewport::Viewport,
 };
 
@@ -105,18 +106,18 @@ pub enum Action {
         complete: bool,
     },
     Instrumented {
-        address: u64,
-        probe: acquisition::ProbeId,
+        function: Function,
+        placed: Placed,
     },
     InstrumentFailed {
-        address: u64,
+        function: Function,
         message: Arc<str>,
     },
     Uninstrumented {
-        address: u64,
+        function: Function,
     },
     UninstrumentFailed {
-        address: u64,
+        function: Function,
         probe: acquisition::ProbeId,
         message: Arc<str>,
     },

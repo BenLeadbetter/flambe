@@ -42,27 +42,40 @@ pub enum Mark {
     /// Asked for, not yet on the target.
     Adding,
     On,
+    /// Waiting for its module to load: instrumented, as far as a toggle goes.
+    Waiting,
     /// Asked to come off, not yet off.
     Removing,
 }
 
 impl Mark {
-    /// The function at `address`'s place in the instrumented set.
-    pub fn of(instrumented: &rpds::HashTrieMapSync<u64, app::Probe>, address: u64) -> Mark {
-        match instrumented.get(&address) {
+    /// `function`'s place in the instrumented set.
+    pub fn of(
+        instrumented: &rpds::HashTrieMapSync<app::Function, app::Probe>,
+        function: &app::Function,
+    ) -> Mark {
+        match instrumented.get(function) {
             None => Mark::Off,
             Some(app::Probe::Adding) => Mark::Adding,
             Some(app::Probe::On(_)) => Mark::On,
+            Some(app::Probe::Waiting(_)) => Mark::Waiting,
             Some(app::Probe::Removing(_)) => Mark::Removing,
         }
     }
 
-    /// The column that shows it: `X` for on, `+` and `-` on the way in and out.
+    /// Whether it is in the set and staying: `i` takes it out.
+    pub fn is_on(self) -> bool {
+        matches!(self, Mark::On | Mark::Waiting)
+    }
+
+    /// The column that shows it: `X` for on, `~` waiting for its module, `+`
+    /// and `-` on the way in and out.
     pub fn symbol(self) -> &'static str {
         match self {
             Mark::Off => " ",
             Mark::Adding => "+",
             Mark::On => "X",
+            Mark::Waiting => "~",
             Mark::Removing => "-",
         }
     }
@@ -123,14 +136,14 @@ impl Props {
 pub struct Rows {
     functions: Option<acquisition::FunctionList>,
     shown: app::browser::Shown,
-    instrumented: rpds::HashTrieMapSync<u64, app::Probe>,
+    instrumented: rpds::HashTrieMapSync<app::Function, app::Probe>,
 }
 
 impl Rows {
     pub fn new(
         functions: acquisition::FunctionList,
         shown: app::browser::Shown,
-        instrumented: rpds::HashTrieMapSync<u64, app::Probe>,
+        instrumented: rpds::HashTrieMapSync<app::Function, app::Probe>,
     ) -> Rows {
         Rows {
             functions: Some(functions),
@@ -156,7 +169,10 @@ impl Rows {
         Some(Row {
             name: Arc::clone(&entry.name),
             address: entry.address,
-            mark: Mark::of(&self.instrumented, entry.address),
+            mark: Mark::of(
+                &self.instrumented,
+                &app::Function::listed(functions, entry.address),
+            ),
         })
     }
 
@@ -477,7 +493,7 @@ fn toggle(props: &Props) -> Option<BrowserAction> {
     let row = props.rows.get(props.selected_index()?)?;
     match row.mark {
         Mark::Off => Some(BrowserAction::Instrument(row.address)),
-        Mark::On => Some(BrowserAction::Uninstrument(row.address)),
+        Mark::On | Mark::Waiting => Some(BrowserAction::Uninstrument(row.address)),
         Mark::Adding | Mark::Removing => None,
     }
 }
@@ -509,20 +525,20 @@ pub(crate) enum Batch {
 /// alone until it lands: uninstrumenting the rest meanwhile would leave it
 /// mixed. One on its way out is skipped.
 pub(crate) fn toggle_batch(functions: &[(u64, Mark)]) -> Option<Batch> {
-    let marked = |mark| {
+    let marked = |wanted: fn(Mark) -> bool| {
         functions
             .iter()
-            .filter(move |(_, m)| *m == mark)
+            .filter(move |(_, m)| wanted(*m))
             .map(|(address, _)| *address)
     };
-    let off: Vec<u64> = marked(Mark::Off).collect();
+    let off: Vec<u64> = marked(|m| m == Mark::Off).collect();
     if !off.is_empty() {
         return Some(Batch::Instrument(off));
     }
-    if marked(Mark::Adding).next().is_some() {
+    if marked(|m| m == Mark::Adding).next().is_some() {
         return None;
     }
-    let on: Vec<u64> = marked(Mark::On).collect();
+    let on: Vec<u64> = marked(Mark::is_on).collect();
     (!on.is_empty()).then_some(Batch::Uninstrument(on))
 }
 

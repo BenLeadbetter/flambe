@@ -25,7 +25,19 @@ use flambe_acquisition as acquisition;
 
 use acquisition::AcquisitionError;
 
-use crate::model::Target;
+use crate::model::{Function, Target};
+
+/// Where a probe went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placed {
+    /// On the live target, at `address`.
+    On {
+        probe: acquisition::ProbeId,
+        address: u64,
+    },
+    /// Waiting for its module to load (issue #18).
+    Waiting(acquisition::ProbeId),
+}
 
 /// Looking a process up by name, which the binary does before it attaches.
 #[cfg(target_os = "macos")]
@@ -73,8 +85,8 @@ enum Request {
         reply: Reply<acquisition::Module>,
     },
     Instrument {
-        address: u64,
-        reply: Reply<acquisition::ProbeId>,
+        function: Function,
+        reply: Reply<Placed>,
     },
     Uninstrument {
         probe: acquisition::ProbeId,
@@ -131,10 +143,10 @@ impl Acquisition {
         self.ask(|reply| Request::MainModule { reply }).await
     }
 
-    /// Add the function at `address` to the instrumented set on the live
-    /// target.
-    pub async fn instrument(&self, address: u64) -> Result<acquisition::ProbeId, Failure> {
-        self.ask(|reply| Request::Instrument { address, reply })
+    /// Add `function` to the instrumented set on the live target: now, or as
+    /// its module loads.
+    pub async fn instrument(&self, function: Function) -> Result<Placed, Failure> {
+        self.ask(|reply| Request::Instrument { function, reply })
             .await
     }
 
@@ -281,11 +293,9 @@ fn run(connector: Connector, inbox: mpsc::Receiver<Request>) {
                 });
                 let _ = reply.send(settle(&mut attached, result, "no main executable"));
             }
-            Request::Instrument { address, reply } => {
+            Request::Instrument { function, reply } => {
                 let result = in_session(&mut attached, |session| {
-                    session
-                        .instrument(&acquisition::FunctionSpec::Address(address))
-                        .map(|instrumented| instrumented.probe)
+                    session.instrument_when_loaded(&function.spec()).map(placed)
                 });
                 let _ = reply.send(settle(&mut attached, result, "could not instrument"));
             }
@@ -304,6 +314,17 @@ fn run(connector: Connector, inbox: mpsc::Receiver<Request>) {
                 let _ = reply.send(());
             }
         }
+    }
+}
+
+/// Where the session put a probe, as the model hears it.
+fn placed(placement: acquisition::Placement) -> Placed {
+    match placement {
+        acquisition::Placement::Placed(on) => Placed::On {
+            probe: on.probe,
+            address: on.address,
+        },
+        acquisition::Placement::Waiting(probe) => Placed::Waiting(probe),
     }
 }
 

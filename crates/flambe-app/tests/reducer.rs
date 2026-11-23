@@ -18,7 +18,8 @@ use acquisition::testing::{BASE, Scripted};
 use app::browser::{Shown, scan};
 use app::viewport::{self, Viewport};
 use app::{
-    Action, Command, FrameRef, Functions, Model, Op, Pane, Phase, Probe, Severity, Tab, reduce,
+    Action, Command, FrameRef, Function, Functions, Model, Op, Pane, Phase, Placed, Probe,
+    Severity, Tab, reduce,
 };
 
 /// Apply actions in turn, collecting the commands they asked for.
@@ -693,6 +694,14 @@ fn functions() -> acquisition::FunctionList {
     )
 }
 
+/// The function at `address` in [`functions`].
+fn at(address: u64) -> Function {
+    Function {
+        module: "demo".into(),
+        offset: address,
+    }
+}
+
 /// Idle, with the functions read.
 fn browsing() -> Model {
     run(idle(), [Action::FunctionsLoaded(Ok(functions()))]).0
@@ -950,8 +959,8 @@ fn editing_the_filter_is_a_flag_in_the_model() {
 #[test]
 fn instrumenting_is_pending_until_the_target_answers() {
     let (model, commands) = run(browsing(), [Action::Instrument(0x20)]);
-    assert_eq!(commands, [Command::Instrument(vec![0x20])]);
-    assert_eq!(model.instrumented.get(&0x20), Some(&Probe::Adding));
+    assert_eq!(commands, [Command::Instrument(vec![at(0x20)])]);
+    assert_eq!(model.instrumented.get(&at(0x20)), Some(&Probe::Adding));
 
     // Asking again while it is on its way in does not ask twice.
     let (model, commands) = run(model, [Action::Instrument(0x20)]);
@@ -960,21 +969,117 @@ fn instrumenting_is_pending_until_the_target_answers() {
     let (model, _) = run(
         model,
         [Action::Instrumented {
-            address: 0x20,
-            probe: ProbeId(3),
+            function: at(0x20),
+            placed: Placed::On {
+                probe: ProbeId(3),
+                address: 0x20,
+            },
         }],
     );
-    assert_eq!(model.instrumented.get(&0x20), Some(&Probe::On(ProbeId(3))));
+    assert_eq!(
+        model.instrumented.get(&at(0x20)),
+        Some(&Probe::On(ProbeId(3)))
+    );
 
     let (model, commands) = run(model, [Action::Uninstrument(0x20)]);
-    assert_eq!(commands, [Command::Uninstrument(vec![(0x20, ProbeId(3))])]);
     assert_eq!(
-        model.instrumented.get(&0x20),
+        commands,
+        [Command::Uninstrument(vec![(at(0x20), ProbeId(3))])]
+    );
+    assert_eq!(
+        model.instrumented.get(&at(0x20)),
         Some(&Probe::Removing(ProbeId(3)))
     );
 
-    let (model, _) = run(model, [Action::Uninstrumented { address: 0x20 }]);
+    let (model, _) = run(model, [Action::Uninstrumented { function: at(0x20) }]);
     assert!(model.instrumented.is_empty());
+}
+
+#[test]
+fn an_address_no_list_shows_is_refused() {
+    let (model, commands) = run(browsing(), [Action::Instrument(0x99)]);
+    assert!(commands.is_empty());
+    assert!(model.instrumented.is_empty());
+    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Warning));
+}
+
+#[test]
+fn a_probe_waiting_for_its_module_is_in_the_set_and_comes_out() {
+    let (model, _) = run(
+        browsing(),
+        [
+            Action::Instrument(0x20),
+            Action::Instrumented {
+                function: at(0x20),
+                placed: Placed::Waiting(ProbeId(4)),
+            },
+        ],
+    );
+    assert_eq!(
+        model.instrumented.get(&at(0x20)),
+        Some(&Probe::Waiting(ProbeId(4)))
+    );
+
+    let (model, commands) = run(model, [Action::Uninstrument(0x20)]);
+    assert_eq!(
+        commands,
+        [Command::Uninstrument(vec![(at(0x20), ProbeId(4))])]
+    );
+    assert_eq!(
+        model.instrumented.get(&at(0x20)),
+        Some(&Probe::Removing(ProbeId(4)))
+    );
+}
+
+#[test]
+fn a_frame_of_the_call_stack_is_instrumented_by_its_function() {
+    let main = Function {
+        module: "fake".into(),
+        offset: 0x300,
+    };
+    let frame = app::callstack::Frame {
+        name: "main".into(),
+        address: Some(BASE + 0x300),
+        function: Some(main.clone()),
+    };
+    let model = Model {
+        call_stack: Some(app::CallStack {
+            function: "c".into(),
+            ways: [app::callstack::Way {
+                calls: 1,
+                this_call: true,
+                frames: Some([frame].into()),
+            }]
+            .into(),
+            selected: None,
+            anchor: None,
+        }),
+        ..idle()
+    };
+    let (_, commands) = run(model, [Action::Instrument(BASE + 0x300)]);
+    assert_eq!(commands, [Command::Instrument(vec![main])]);
+}
+
+#[test]
+fn the_set_serialises_by_module_and_offset() {
+    let (model, _) = run(
+        browsing(),
+        [
+            Action::Instrument(0x20),
+            Action::Instrumented {
+                function: at(0x20),
+                placed: Placed::On {
+                    probe: ProbeId(3),
+                    address: 0x20,
+                },
+            },
+        ],
+    );
+    let json = serde_json::to_value(&model).expect("serialise");
+    assert_eq!(
+        json["instrumented"],
+        serde_json::json!({ "demo+0x20": { "On": 3 } })
+    );
 }
 
 #[test]
@@ -984,7 +1089,7 @@ fn a_failed_probe_says_why_and_leaves_the_set_as_it_was() {
         [
             Action::Instrument(0x20),
             Action::InstrumentFailed {
-                address: 0x20,
+                function: at(0x20),
                 message: "no".into(),
             },
         ],
@@ -997,18 +1102,24 @@ fn a_failed_probe_says_why_and_leaves_the_set_as_it_was() {
         [
             Action::Instrument(0x20),
             Action::Instrumented {
-                address: 0x20,
-                probe: ProbeId(1),
+                function: at(0x20),
+                placed: Placed::On {
+                    probe: ProbeId(1),
+                    address: 0x20,
+                },
             },
             Action::Uninstrument(0x20),
             Action::UninstrumentFailed {
-                address: 0x20,
+                function: at(0x20),
                 probe: ProbeId(1),
                 message: "no".into(),
             },
         ],
     );
-    assert_eq!(model.instrumented.get(&0x20), Some(&Probe::On(ProbeId(1))));
+    assert_eq!(
+        model.instrumented.get(&at(0x20)),
+        Some(&Probe::On(ProbeId(1)))
+    );
 }
 
 #[test]
@@ -1041,7 +1152,7 @@ fn instrumenting_while_recording_is_allowed() {
         [
             Command::Start,
             Command::Poll,
-            Command::Instrument(vec![0x20])
+            Command::Instrument(vec![at(0x20)])
         ]
     );
 }
@@ -1054,8 +1165,11 @@ fn losing_the_target_forgets_its_functions_and_probes_but_not_the_filter() {
             Action::SetFilter("update".into()),
             Action::Instrument(0x20),
             Action::Instrumented {
-                address: 0x20,
-                probe: ProbeId(1),
+                function: at(0x20),
+                placed: Placed::On {
+                    probe: ProbeId(1),
+                    address: 0x20,
+                },
             },
             Action::SessionEnded {
                 message: "gone".into(),
@@ -1104,12 +1218,12 @@ fn a_batch_is_one_command_for_what_is_not_already_on_its_way() {
     );
     assert_eq!(
         commands,
-        [Command::Instrument(vec![0x10, 0x30])],
+        [Command::Instrument(vec![at(0x10), at(0x30)])],
         "0x20 is on its way in, and 0x10 is named twice"
     );
     for address in [0x10, 0x20, 0x30] {
         assert_eq!(
-            model.instrumented.get(&address),
+            model.instrumented.get(&at(address)),
             Some(&Probe::Adding),
             "{address:#x}"
         );
@@ -1120,21 +1234,30 @@ fn a_batch_is_one_command_for_what_is_not_already_on_its_way() {
         model,
         [
             Action::Instrumented {
-                address: 0x10,
-                probe: ProbeId(1),
+                function: at(0x10),
+                placed: Placed::On {
+                    probe: ProbeId(1),
+                    address: 0x10,
+                },
             },
             Action::InstrumentFailed {
-                address: 0x30,
+                function: at(0x30),
                 message: "no".into(),
             },
             Action::Instrumented {
-                address: 0x20,
-                probe: ProbeId(2),
+                function: at(0x20),
+                placed: Placed::On {
+                    probe: ProbeId(2),
+                    address: 0x20,
+                },
             },
         ],
     );
-    assert_eq!(model.instrumented.get(&0x10), Some(&Probe::On(ProbeId(1))));
-    assert_eq!(model.instrumented.get(&0x30), None);
+    assert_eq!(
+        model.instrumented.get(&at(0x10)),
+        Some(&Probe::On(ProbeId(1)))
+    );
+    assert_eq!(model.instrumented.get(&at(0x30)), None);
     assert_eq!(
         model.notice.as_ref().map(|n| n.severity),
         Some(Severity::Error)
@@ -1144,17 +1267,17 @@ fn a_batch_is_one_command_for_what_is_not_already_on_its_way() {
     assert_eq!(
         commands,
         [Command::Uninstrument(vec![
-            (0x10, ProbeId(1)),
-            (0x20, ProbeId(2))
+            (at(0x10), ProbeId(1)),
+            (at(0x20), ProbeId(2))
         ])],
         "0x30 is not instrumented"
     );
     assert_eq!(
-        model.instrumented.get(&0x10),
+        model.instrumented.get(&at(0x10)),
         Some(&Probe::Removing(ProbeId(1)))
     );
     assert_eq!(
-        model.instrumented.get(&0x20),
+        model.instrumented.get(&at(0x20)),
         Some(&Probe::Removing(ProbeId(2)))
     );
 }
@@ -1176,8 +1299,11 @@ fn a_batch_with_nothing_to_change_asks_for_nothing() {
 fn instrumented(addresses: &[u64]) -> Model {
     let (model, _) = run(browsing(), [Action::InstrumentAll(addresses.into())]);
     let landed = addresses.iter().map(|&address| Action::Instrumented {
-        address,
-        probe: ProbeId(address as u32),
+        function: at(address),
+        placed: Placed::On {
+            probe: ProbeId(address as u32),
+            address,
+        },
     });
     run(model, landed).0
 }
@@ -1260,7 +1386,7 @@ fn the_list_follows_the_instrumented_set() {
     let (model, _) = run(
         model,
         [Action::InstrumentFailed {
-            address: 0x30,
+            function: at(0x30),
             message: "no".into(),
         }],
     );
@@ -1282,7 +1408,7 @@ fn an_uninstrumented_function_leaves_and_the_selection_takes_the_next_row() {
     assert_eq!(listed(&model).len(), 3, "listed while it is on its way out");
     assert_eq!(model.browser.selected, Some(0x30));
 
-    let (model, _) = run(model, [Action::Uninstrumented { address: 0x30 }]);
+    let (model, _) = run(model, [Action::Uninstrumented { function: at(0x30) }]);
     assert_eq!(listed(&model), ["render_frame", "update_scene"]);
     assert_eq!(
         model.browser.selected,
@@ -1294,7 +1420,7 @@ fn an_uninstrumented_function_leaves_and_the_selection_takes_the_next_row() {
         model,
         [
             Action::Uninstrument(0x20),
-            Action::Uninstrumented { address: 0x20 },
+            Action::Uninstrumented { function: at(0x20) },
         ],
     );
     assert_eq!(
@@ -1307,7 +1433,7 @@ fn an_uninstrumented_function_leaves_and_the_selection_takes_the_next_row() {
         model,
         [
             Action::Uninstrument(0x10),
-            Action::Uninstrumented { address: 0x10 },
+            Action::Uninstrumented { function: at(0x10) },
         ],
     );
     assert_eq!(model.browser.selected, None);
@@ -1334,7 +1460,7 @@ fn a_range_whose_anchor_leaves_is_dropped() {
         model,
         [
             Action::Uninstrument(0x10),
-            Action::Uninstrumented { address: 0x10 },
+            Action::Uninstrumented { function: at(0x10) },
         ],
     );
     assert_eq!(model.browser.anchor, None);

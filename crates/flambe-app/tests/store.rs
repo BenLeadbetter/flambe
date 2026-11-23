@@ -205,13 +205,12 @@ async fn attaching_reads_the_functions_and_i_instruments_one_on_the_session() {
     // would fail. This stands in for it, and records what it was asked for.
     deps.functions = Arc::new(move |module| {
         *seen.lock().unwrap() = Some(module.name.to_string());
-        Ok(acquisition::FunctionList::new(
-            module.name.clone(),
-            vec![acquisition::FunctionEntry {
-                name: "update_scene".into(),
-                address: BASE + 0x1000,
-            }],
-        ))
+        // NOTE: at the module's base, as the real reader reads them.
+        let entry = acquisition::FunctionEntry {
+            name: "update_scene".into(),
+            address: BASE + 0x1000,
+        };
+        Ok(acquisition::FunctionList::new(module.name.clone(), vec![entry]).with_base(module.base))
     });
     let store = store(deps);
 
@@ -225,7 +224,7 @@ async fn attaching_reads_the_functions_and_i_instruments_one_on_the_session() {
 
     store.dispatch(Action::Instrument(BASE + 0x1000));
     let model = wait_until(&store, "the probe", |m| {
-        matches!(m.instrumented.get(&(BASE + 0x1000)), Some(Probe::On(_)))
+        matches!(m.instrumented.get(&fake(0x1000)), Some(Probe::On(_)))
     })
     .await;
     assert!(model.notice.is_none(), "{:?}", model.notice);
@@ -258,10 +257,10 @@ async fn a_batch_puts_a_probe_on_each_function_and_takes_them_all_off() {
                     name: format!("f{i}").into(),
                     address,
                 });
-        Ok(acquisition::FunctionList::new(
-            module.name.clone(),
-            entries.collect(),
-        ))
+        Ok(
+            acquisition::FunctionList::new(module.name.clone(), entries.collect())
+                .with_base(module.base),
+        )
     });
     let store = store(deps);
 
@@ -273,9 +272,12 @@ async fn a_batch_puts_a_probe_on_each_function_and_takes_them_all_off() {
 
     store.dispatch(Action::InstrumentAll(addresses.into()));
     let model = wait_until(&store, "every probe", |m| {
-        addresses
-            .iter()
-            .all(|address| matches!(m.instrumented.get(address), Some(Probe::On(_))))
+        addresses.iter().all(|&address| {
+            matches!(
+                m.instrumented.get(&fake(address - BASE)),
+                Some(Probe::On(_))
+            )
+        })
     })
     .await;
     assert!(model.notice.is_none(), "{:?}", model.notice);
@@ -307,10 +309,10 @@ async fn a_filter_is_scanned_off_the_store_and_its_answer_arrives_in_two_parts()
             name: format!("f{i:05}").into(),
             address: BASE + i,
         });
-        Ok(acquisition::FunctionList::new(
-            module.name.clone(),
-            entries.collect(),
-        ))
+        Ok(
+            acquisition::FunctionList::new(module.name.clone(), entries.collect())
+                .with_base(module.base),
+        )
     });
     let store = store(deps);
 
@@ -355,4 +357,12 @@ async fn a_filter_is_scanned_off_the_store_and_its_answer_arrives_in_two_parts()
 
     store.dispatch(Action::Quit);
     wait_until(&store, "the quit", Model::finished).await;
+}
+
+/// The function `offset` into the fake target's module.
+fn fake(offset: u64) -> app::Function {
+    app::Function {
+        module: "fake".into(),
+        offset,
+    }
 }

@@ -126,6 +126,66 @@ pub enum Tab {
     CallStack,
 }
 
+/// A function, by where it is in its module: the same in every run of a
+/// program, wherever the module is loaded. What the instrumented set holds,
+/// since a runtime address is wrong in the next run (issue #17).
+///
+/// It serialises, and displays, as `module+0xoffset`.
+///
+/// ```
+/// use flambe_acquisition::{FunctionEntry, FunctionList};
+/// use flambe_app::Function;
+///
+/// let entry = FunctionEntry { name: "update".into(), address: 0x1_0000_3f5c };
+/// let list = FunctionList::new("demo".into(), vec![entry]).with_base(0x1_0000_0000);
+/// let function = Function::listed(&list, 0x1_0000_3f5c);
+/// assert_eq!(function.to_string(), "demo+0x3f5c");
+/// assert_eq!(function.address_in(&list), Some(0x1_0000_3f5c));
+/// assert_eq!(serde_json::to_value(&function)?, "demo+0x3f5c");
+/// # Ok::<_, serde_json::Error>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Function {
+    pub module: Arc<str>,
+    pub offset: u64,
+}
+
+impl Function {
+    /// The function at `address` in `list`, a module's functions as read at
+    /// its base.
+    pub fn listed(list: &acquisition::FunctionList, address: u64) -> Function {
+        Function {
+            module: Arc::clone(list.module()),
+            offset: address.wrapping_sub(list.base()),
+        }
+    }
+
+    /// Where it is in `list`, if `list` is its module's.
+    pub fn address_in(&self, list: &acquisition::FunctionList) -> Option<u64> {
+        (*self.module == **list.module()).then(|| list.base() + self.offset)
+    }
+
+    /// How the acquisition layer names it.
+    pub fn spec(&self) -> acquisition::FunctionSpec {
+        acquisition::FunctionSpec::ModuleOffset {
+            module: Arc::clone(&self.module),
+            offset: self.offset,
+        }
+    }
+}
+
+impl std::fmt::Display for Function {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}+{:#x}", self.module, self.offset)
+    }
+}
+
+impl Serialize for Function {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
 /// A function in the instrumented set, or on its way in or out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Probe {
@@ -133,8 +193,28 @@ pub enum Probe {
     Adding,
     /// On the live target.
     On(#[serde(serialize_with = "probe_index")] acquisition::ProbeId),
+    /// Waiting for its module to load, and goes on as it does (issue #18).
+    Waiting(#[serde(serialize_with = "probe_index")] acquisition::ProbeId),
     /// Asked to come off; the target has not answered yet.
     Removing(#[serde(serialize_with = "probe_index")] acquisition::ProbeId),
+}
+
+impl Probe {
+    /// The probe on the target, placed or waiting, that is not on its way out.
+    pub fn standing(&self) -> Option<acquisition::ProbeId> {
+        match self {
+            Probe::On(probe) | Probe::Waiting(probe) => Some(*probe),
+            Probe::Adding | Probe::Removing(_) => None,
+        }
+    }
+}
+
+/// The instrumented set, as a map from `module+0xoffset` to its probe.
+fn by_function<S: serde::Serializer>(
+    set: &rpds::HashTrieMapSync<Function, Probe>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_map(set.iter().map(|(f, p)| (f.to_string(), p)))
 }
 
 fn probe_index<S: serde::Serializer>(
@@ -167,14 +247,32 @@ pub struct Model {
     /// The target's functions, for the symbol browser.
     pub functions: Functions,
     pub browser: Browser,
-    /// The instrumented set, keyed by function address.
-    pub instrumented: rpds::HashTrieMapSync<u64, Probe>,
+    /// The instrumented set. It serialises as a map from `module+0xoffset`.
+    #[serde(serialize_with = "by_function")]
+    pub instrumented: rpds::HashTrieMapSync<Function, Probe>,
     /// The user asked to quit. The binary exits once this is set and the phase
     /// is back to [`Phase::Detached`], so the target is let go of first.
     pub quitting: bool,
 }
 
 impl Model {
+    /// The function at `address`, as the symbol browser or the call stack
+    /// lists it: an address is how a key or a remote client names a function,
+    /// and the instrumented set holds where it is in its module.
+    pub fn function_at(&self, address: u64) -> Option<Function> {
+        if let Some(list) = self.functions.loaded()
+            && list.position(address).is_some()
+        {
+            return Some(Function::listed(list, address));
+        }
+        let frames = self.call_stack.as_ref()?.ways.iter();
+        frames
+            .flat_map(|way| way.frames.iter().flat_map(|frames| frames.iter()))
+            .find(|frame| frame.address == Some(address))?
+            .function
+            .clone()
+    }
+
     /// True once it is safe for the binary to exit.
     pub fn finished(&self) -> bool {
         self.quitting && self.phase == Phase::Detached

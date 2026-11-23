@@ -15,6 +15,8 @@ use std::sync::Arc;
 
 use flambe_acquisition as acquisition;
 
+use crate::model::Function;
+
 /// How the selected call's function was reached, and the frame selected in it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct CallStack {
@@ -51,6 +53,9 @@ pub struct Frame {
     /// that is not known, such as for an unmapped frame: such a frame cannot
     /// be instrumented.
     pub address: Option<u64>,
+    /// The function by where it is in its module, which is what the
+    /// instrumented set holds. `None` with no module or no offset.
+    pub function: Option<Function>,
 }
 
 /// A frame in the call-stack tab: the `frame`th caller (nearest `0`) in the
@@ -110,6 +115,7 @@ impl CallStack {
                         .map(|func| Frame {
                             name: capture.function_name(func).into(),
                             address: capture.function(func).and_then(|f| f.address),
+                            function: function_of(capture, func),
                         })
                         .collect()
                 }),
@@ -139,7 +145,7 @@ impl CallStack {
     /// ```
     /// # use flambe_app::callstack::{CallStack, Frame, Way};
     /// # use flambe_app::FrameRef;
-    /// let frame = |name: &str| Frame { name: name.into(), address: None };
+    /// let frame = |name: &str| Frame { name: name.into(), address: None, function: None };
     /// let way = |names: &[&str]| Way {
     ///     calls: 1,
     ///     this_call: false,
@@ -172,4 +178,13 @@ impl CallStack {
                 .map(move |(frame, f)| (FrameRef { stack, frame }, f))
         })
     }
+}
+
+/// `func` by where it is in its module, if the capture knows both.
+fn function_of(capture: &acquisition::Capture, func: acquisition::FuncId) -> Option<Function> {
+    let function = capture.function(func)?;
+    Some(Function {
+        module: capture.string(function.module)?.into(),
+        offset: function.module_offset?,
+    })
 }

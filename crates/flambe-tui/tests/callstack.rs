@@ -22,6 +22,15 @@ fn frame(name: &str, address: Option<u64>) -> app::callstack::Frame {
     app::callstack::Frame {
         name: name.into(),
         address,
+        function: address.map(demo),
+    }
+}
+
+/// The function at `address` in the `demo` module.
+fn demo(address: u64) -> app::Function {
+    app::Function {
+        module: "demo".into(),
+        offset: address,
     }
 }
 
@@ -67,7 +76,7 @@ fn at(stack: usize, frame: usize) -> FrameRef {
 fn props(selected: Option<FrameRef>, probes: &[(u64, Probe)]) -> Props {
     let mut instrumented = rpds::HashTrieMapSync::new_sync();
     for &(address, probe) in probes {
-        instrumented.insert_mut(address, probe);
+        instrumented.insert_mut(demo(address), probe);
     }
     Props {
         stack: Some(stack(selected)),
@@ -648,7 +657,7 @@ fn mounted_it_follows_the_model_underneath() {
     let mut model = ui.model();
     model
         .instrumented
-        .insert_mut(0x30, Probe::On(acquisition::ProbeId(1)));
+        .insert_mut(demo(0x30), Probe::On(acquisition::ProbeId(1)));
     ui.set(model);
     assert!(ui.press(KeyCode::Char('i')));
     assert_eq!(ui.sent(), [Action::Uninstrument(0x30)]);

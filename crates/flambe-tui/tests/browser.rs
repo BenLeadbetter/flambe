@@ -51,9 +51,17 @@ fn model(filter: &str, selected: Option<u64>, probes: &[(u64, Probe)]) -> app::M
     );
     model.browser.selected = selected;
     for &(address, probe) in probes {
-        model.instrumented.insert_mut(address, probe);
+        model.instrumented.insert_mut(demo(address), probe);
     }
     model
+}
+
+/// The function at `address` in the `demo` module, whose list is read at 0.
+fn demo(address: u64) -> app::Function {
+    app::Function {
+        module: "demo".into(),
+        offset: address,
+    }
 }
 
 fn row_of(name: &str, address: u64, mark: Mark) -> Row {
@@ -76,7 +84,7 @@ fn marked(names: &[&str], selected: Option<u64>, probes: &[(u64, Probe)]) -> Pro
         });
     let mut instrumented = rpds::HashTrieMapSync::new_sync();
     for &(address, probe) in probes {
-        instrumented.insert_mut(address, probe);
+        instrumented.insert_mut(demo(address), probe);
     }
     Props {
         status: Status::Loaded,
@@ -146,6 +154,18 @@ fn rows_are_the_filtered_functions_marked_by_the_instrumented_set() {
     assert_eq!(props.rows.len(), 2);
     assert_eq!(props.selected_index(), Some(1));
     assert_eq!(props.module.as_deref(), Some("demo"));
+}
+
+#[test]
+fn a_function_waiting_for_its_module_is_marked_and_i_takes_it_out() {
+    let props = marked(&["a", "b"], Some(1), &[(1, Probe::Waiting(ProbeId(2)))]);
+    assert_eq!(props.rows.get(0).map(|r| r.mark), Some(Mark::Waiting));
+    let (drawn, _) = draw(&props, 40, 6);
+    assert!(text(&drawn).contains(" ~  a"), "{}", text(&drawn));
+    assert_eq!(
+        key(&props, KeyCode::Char('i')),
+        Some(BrowserAction::Uninstrument(1))
+    );
 }
 
 #[test]

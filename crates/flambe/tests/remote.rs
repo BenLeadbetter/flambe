@@ -337,7 +337,7 @@ async fn a_function_chosen_in_the_browser_is_traced_until_it_is_taken_out() {
         .unwrap_or_else(|| panic!("the filter selects the function: {model}"));
 
     client.intent(Intent::Instrument { address }).await.unwrap();
-    let key = address.to_string();
+    let key = key_of(&mut client, address).await;
     let model = client
         .wait_until(TIMEOUT, |m| {
             m["instrumented"][&key]["On"].is_u64() || m["notice"].is_object()
@@ -472,7 +472,7 @@ async fn a_batch_of_functions_is_traced_until_it_is_taken_out_together() {
         })
         .await
         .unwrap();
-    let keys: Vec<String> = addresses.iter().map(u64::to_string).collect();
+    let keys = keys_of(&mut client, &addresses).await;
     let model = client
         .wait_until(TIMEOUT, |m| {
             keys.iter().all(|key| m["instrumented"][key]["On"].is_u64()) || m["notice"].is_object()
@@ -540,7 +540,7 @@ async fn callers_chosen_from_a_calls_stack_are_traced_in_the_next_recording() {
         .intent(Intent::Instrument { address: leaf })
         .await
         .unwrap();
-    let key = leaf.to_string();
+    let key = key_of(&mut client, leaf).await;
     client
         .wait_until(TIMEOUT, |m| m["instrumented"][&key]["On"].is_u64())
         .await
@@ -607,7 +607,7 @@ async fn callers_chosen_from_a_calls_stack_are_traced_in_the_next_recording() {
         })
         .await
         .unwrap();
-    let keys: Vec<String> = callers.iter().map(u64::to_string).collect();
+    let keys = keys_of(&mut client, &callers).await;
     let model = client
         .wait_until(TIMEOUT, |m| {
             keys.iter().all(|key| m["instrumented"][key]["On"].is_u64()) || m["notice"].is_object()
@@ -657,6 +657,24 @@ async fn address_of(client: &mut Client, name: &str) -> u64 {
     model["browser"]["selected"]
         .as_u64()
         .unwrap_or_else(|| panic!("the filter selects {name}: {model}"))
+}
+
+/// The instrumented set's key for the function at `address` in the
+/// executable: `module+0xoffset`, from the browser's list and its base.
+async fn key_of(client: &mut Client, address: u64) -> String {
+    keys_of(client, &[address]).await.remove(0)
+}
+
+/// [`key_of`] for each of `addresses`.
+async fn keys_of(client: &mut Client, addresses: &[u64]) -> Vec<String> {
+    let model = client.state().await.unwrap();
+    let list = &model["functions"]["Loaded"];
+    let module = list["module"].as_str().expect("the functions are loaded");
+    let base = list["base"].as_u64().expect("the list's base");
+    addresses
+        .iter()
+        .map(|address| format!("{module}+{:#x}", address - base))
+        .collect()
 }
 
 /// The demo's thread named `worker`, in a model's capture.

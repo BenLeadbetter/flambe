@@ -210,7 +210,7 @@ fn select(model: &app::Model) -> Props {
     let instrumented = model
         .instrumented
         .values()
-        .filter(|p| matches!(p, app::Probe::On(_)))
+        .filter(|p| matches!(p, app::Probe::On(_) | app::Probe::Waiting(_)))
         .count();
     Props {
         phase: model.phase,
