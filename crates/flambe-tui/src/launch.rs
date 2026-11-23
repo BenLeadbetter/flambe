@@ -111,9 +111,11 @@ impl Component for LaunchPanel {
         if props.focused {
             block = block.border_style(ratatui::style::Style::default().fg(FOCUS));
         }
+        // NOTE: two borders, the label, and a cell for the cursor.
+        let room = usize::from(area.width).saturating_sub(2 + LABEL + 1);
         let mut lines: Vec<Line<'static>> = LaunchField::ALL
             .iter()
-            .map(|&field| field_line(props, field))
+            .map(|&field| field_line(props, field, room))
             .collect();
         lines.push(Line::default());
         lines.push(hint(props.run));
@@ -165,9 +167,13 @@ fn edit(draft: &str, key: crossterm::event::KeyEvent) -> Option<LaunchAction> {
     }
 }
 
-/// A field's name and text: the selected one reversed while the panel has
-/// the keys, and the one being typed into with its draft and a cursor.
-fn field_line(props: &Props, field: LaunchField) -> Line<'static> {
+/// How wide a field's label is, with its margin.
+const LABEL: usize = 9;
+
+/// A field's name and text, its text cut to its last `room` characters: the
+/// selected one reversed while the panel has the keys, and the one being
+/// typed into with its draft and a cursor.
+fn field_line(props: &Props, field: LaunchField, room: usize) -> Line<'static> {
     use ratatui::style::Stylize;
 
     let name = Span::raw(format!(" {:<8}", label(field))).dim();
@@ -175,13 +181,13 @@ fn field_line(props: &Props, field: LaunchField) -> Line<'static> {
     if let (true, Some(draft)) = (selected, &props.draft) {
         return Line::from(vec![
             name,
-            Span::raw(draft.to_string()),
+            Span::raw(tail(draft, room)),
             Span::raw(" ").reversed(),
         ]);
     }
     let text = match field_text(&props.launch, field) {
         text if text.is_empty() && field == LaunchField::Cwd => Span::raw("Flambé's own").dim(),
-        text => Span::raw(text),
+        text => Span::raw(tail(&text, room)),
     };
     let line = Line::from(vec![name, text]);
     if selected && props.focused {
@@ -189,6 +195,18 @@ fn field_line(props: &Props, field: LaunchField) -> Line<'static> {
     } else {
         line
     }
+}
+
+/// `text`, or if it is longer than `room` characters, its end after an
+/// ellipsis: the end of a path is the part that tells one from another, and
+/// where the cursor is.
+fn tail(text: &str, room: usize) -> String {
+    let length = text.chars().count();
+    if length <= room {
+        return text.to_string();
+    }
+    let kept: String = text.chars().skip(length - room.saturating_sub(1)).collect();
+    format!("…{kept}")
 }
 
 fn label(field: LaunchField) -> &'static str {
@@ -206,7 +224,7 @@ fn hint(run: Run) -> Line<'static> {
 
     let text = match run {
         Run::NoProgram => " Choose a program: enter on program, type its path.",
-        Run::Ready => " R runs it, with the functions marked x instrumented.",
+        Run::Ready => " R runs it, tracing the functions marked x.",
         Run::Launching => " Launching…",
         Run::Running => " Running. X kills it; space freezes the capture.",
         Run::Exited => " It exited. R runs it again, with the same functions.",

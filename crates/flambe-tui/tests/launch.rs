@@ -254,3 +254,26 @@ fn mounted_a_field_is_edited_and_kept_through_the_store() {
     assert_eq!(args, ["--calls", "3"]);
     assert_eq!(ui.props().draft, None);
 }
+
+#[test]
+fn a_field_too_long_for_the_panel_shows_its_end() {
+    let long = Props {
+        launch: app::launch::spec(
+            "/a/very/long/path/to/somewhere/deep/demo-target",
+            &[] as &[&str],
+            None,
+            &[] as &[&str],
+        )
+        .unwrap(),
+        ..props(LaunchField::Args, None)
+    };
+    let drawn = draw(&long, 30, 9);
+    let line = row(&drawn, 1);
+    assert!(line.contains("…"), "{}", text(&drawn));
+    assert!(line.contains("demo-target"), "{}", text(&drawn));
+    assert!(
+        !row(&drawn, 2).contains("demo-target"),
+        "no wrap: {}",
+        text(&drawn)
+    );
+}
