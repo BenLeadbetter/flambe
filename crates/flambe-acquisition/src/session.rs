@@ -160,6 +160,9 @@ pub struct Session {
     /// Set when a probe was placed as its module loaded, so the module map
     /// is out of date.
     modules_stale: bool,
+    /// Waiting probes placed since [`Session::take_placed`] last asked, with
+    /// where they went.
+    placed: Vec<(ProbeId, u64)>,
 }
 
 /// Where [`Session::instrument_when_loaded`] put a probe.
@@ -199,6 +202,24 @@ impl Session {
         self.backend.resume()
     }
 
+    /// End a target started by [`Session::launch`], at once. What it recorded
+    /// is still read by [`Session::freeze_drained`].
+    pub fn kill(&mut self) -> Result<()> {
+        self.backend.kill()
+    }
+
+    /// Whether the target is still there, without asking it anything: for
+    /// noticing it has gone while nothing is recording.
+    pub fn alive(&mut self) -> Result<()> {
+        self.backend.alive()
+    }
+
+    /// The waiting probes placed since this was last asked, with where they
+    /// went.
+    pub fn take_placed(&mut self) -> Vec<(ProbeId, u64)> {
+        std::mem::take(&mut self.placed)
+    }
+
     /// Attach with a backend chosen by the caller. Also how the session is
     /// tested without a live process.
     pub fn with_backend(pid: u32, mut backend: Box<dyn Backend>) -> Result<Session> {
@@ -236,6 +257,7 @@ impl Session {
             stacks: SentStacks::default(),
             waiting: FlatMap::default(),
             modules_stale: false,
+            placed: Vec::new(),
         })
     }
 
@@ -501,12 +523,22 @@ impl Session {
     /// recording, whose placement no drain carried.
     fn forget_placed_while_idle(&mut self) {
         let waiting = self.backend.waiting();
-        let before = self.waiting.len();
-        self.waiting
-            .retain(|probe, _| waiting.iter().any(|(p, _)| p == probe));
-        if self.waiting.len() != before {
-            self.modules_stale = true;
+        let placed: Vec<ProbeId> = self
+            .waiting
+            .keys()
+            .filter(|probe| !waiting.iter().any(|(p, _)| p == *probe))
+            .copied()
+            .collect();
+        if placed.is_empty() {
+            return;
         }
+        for instrumented in self.backend.instrumented() {
+            if placed.contains(&instrumented.probe) {
+                self.placed.push((instrumented.probe, instrumented.address));
+            }
+        }
+        self.waiting.retain(|probe, _| !placed.contains(probe));
+        self.modules_stale = true;
     }
 
     fn drain(&mut self) -> Result<DrainReport> {
@@ -527,6 +559,7 @@ impl Session {
             probe_functions: &mut self.probe_functions,
             waiting: &mut self.waiting,
             modules_stale: &mut self.modules_stale,
+            placed: &mut self.placed,
             pending_remote: &mut self.pending_remote,
             scratch: &mut self.frame_scratch,
             unmapped: &mut self.unmapped,
@@ -741,6 +774,7 @@ impl Session {
             probe_functions: &mut self.probe_functions,
             waiting: &mut self.waiting,
             modules_stale: &mut self.modules_stale,
+            placed: &mut self.placed,
             pending_remote: &mut self.pending_remote,
             scratch: &mut self.frame_scratch,
             unmapped: &mut self.unmapped,
@@ -765,6 +799,7 @@ struct Ingest<'a> {
     probe_functions: &'a mut FlatSet<FuncId>,
     waiting: &'a mut FlatMap<ProbeId, FunctionSpec>,
     modules_stale: &'a mut bool,
+    placed: &'a mut Vec<(ProbeId, u64)>,
     pending_remote: &'a mut Vec<u64>,
     scratch: &'a mut Vec<FuncId>,
     unmapped: &'a mut Option<FuncId>,
@@ -1050,6 +1085,7 @@ impl Ingest<'_> {
         self.recorder
             .set_instrumented(self.probes.values().copied());
         *self.modules_stale = true;
+        self.placed.push((probe, address));
     }
 
     /// The function a probe placed at `address` is on.

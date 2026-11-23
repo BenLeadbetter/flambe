@@ -84,9 +84,16 @@ pub enum Scripted {
         thread: u32,
         name: String,
     },
+    /// A waiting probe went on at `address` as its module loaded. See
+    /// [`RawEvent::ProbePlaced`].
+    ProbePlaced {
+        probe: u32,
+        address: u64,
+    },
     /// The target exits here. The drain that reaches this delivers what came
     /// before it and then fails, as does every call after, with
-    /// [`AcquisitionError::TargetExited`].
+    /// [`AcquisitionError::TargetExited`]. At the head of the script, a check
+    /// that the target is [alive](Backend::alive) finds it gone.
     TargetExits,
 }
 
@@ -99,9 +106,25 @@ pub struct FakeBackend {
     started: bool,
     stopped: bool,
     exited: bool,
+    /// Whether it pretends to have been launched, rather than attached to.
+    launched: bool,
+    /// Whether it pretends to have been launched and not yet let run.
+    suspended: bool,
+    /// Probes waiting for a module other than the fake one.
+    waiting: Vec<(ProbeId, FunctionSpec)>,
 }
 
 impl FakeBackend {
+    /// A backend that pretends to have launched its target, suspended: it
+    /// must be resumed, and it can be killed.
+    pub fn launched(script: Vec<Scripted>, dropped: u64) -> FakeBackend {
+        FakeBackend {
+            launched: true,
+            suspended: true,
+            ..FakeBackend::new(script, dropped)
+        }
+    }
+
     pub fn new(script: Vec<Scripted>, dropped: u64) -> FakeBackend {
         FakeBackend {
             info: BackendInfo {
@@ -125,6 +148,9 @@ impl FakeBackend {
             started: false,
             stopped: false,
             exited: false,
+            launched: false,
+            suspended: false,
+            waiting: Vec::new(),
         }
     }
 }
@@ -136,11 +162,32 @@ impl FakeBackend {
         Arc::clone(&self.script)
     }
 
-    fn alive(&self) -> Result<()> {
+    fn still_there(&self) -> Result<()> {
         if self.exited {
             return Err(AcquisitionError::TargetExited { pid: PID });
         }
         Ok(())
+    }
+
+    /// Move a waiting probe placed at `address` into the instrumented set.
+    fn place(&mut self, probe: ProbeId, address: u64) {
+        let Some(at) = self.waiting.iter().position(|(p, _)| *p == probe) else {
+            return;
+        };
+        let (_, spec) = self.waiting.remove(at);
+        self.probes.push(InstrumentedFunction {
+            probe,
+            spec,
+            address,
+            resolved: ResolvedFrame {
+                module: "???".into(),
+                name: None,
+                raw_name: None,
+                module_offset: 0,
+                offset_into_symbol: None,
+                function_start: Some(address),
+            },
+        });
     }
 }
 
@@ -233,6 +280,10 @@ impl Scripted {
                 thread: ThreadId(*thread),
                 name,
             }),
+            Scripted::ProbePlaced { probe, address } => Some(RawEvent::ProbePlaced {
+                probe: ProbeId(*probe),
+                address: *address,
+            }),
             Scripted::TargetExits => None,
         }
     }
@@ -244,13 +295,13 @@ impl Backend for FakeBackend {
     }
 
     fn start(&mut self) -> Result<()> {
-        self.alive()?;
+        self.still_there()?;
         self.started = true;
         Ok(())
     }
 
     fn stop(&mut self) -> Result<()> {
-        self.alive()?;
+        self.still_there()?;
         self.stopped = true;
         Ok(())
     }
@@ -279,9 +330,51 @@ impl Backend for FakeBackend {
         Ok(instrumented)
     }
 
+    fn instrument_when_loaded(&mut self, spec: &FunctionSpec) -> Result<ProbeId> {
+        let probe = ProbeId(self.next_probe);
+        self.next_probe += 1;
+        self.waiting.push((probe, spec.clone()));
+        Ok(probe)
+    }
+
+    fn waiting(&self) -> Vec<(ProbeId, FunctionSpec)> {
+        self.waiting.clone()
+    }
+
     fn uninstrument(&mut self, probe: ProbeId) -> Result<()> {
         self.probes.retain(|p| p.probe != probe);
+        self.waiting.retain(|(p, _)| *p != probe);
         Ok(())
+    }
+
+    fn resume(&mut self) -> Result<()> {
+        if !self.suspended {
+            return Err(AcquisitionError::Unsupported(
+                "resuming a target that is not suspended".into(),
+            ));
+        }
+        self.suspended = false;
+        Ok(())
+    }
+
+    fn kill(&mut self) -> Result<()> {
+        if !self.launched {
+            return Err(AcquisitionError::Unsupported(
+                "killing a target it did not launch".into(),
+            ));
+        }
+        self.exited = true;
+        Ok(())
+    }
+
+    fn alive(&mut self) -> Result<()> {
+        let mut script = self.script.lock().unwrap();
+        if matches!(script.first(), Some(Scripted::TargetExits)) {
+            script.remove(0);
+            self.exited = true;
+        }
+        drop(script);
+        self.still_there()
     }
 
     fn instrumented(&self) -> Vec<InstrumentedFunction> {
@@ -289,13 +382,16 @@ impl Backend for FakeBackend {
     }
 
     fn events(&mut self, sink: &mut dyn EventSink) -> Result<DrainReport> {
-        self.alive()?;
+        self.still_there()?;
         let script = std::mem::take(&mut *self.script.lock().unwrap());
         let mut events = 0;
         for item in &script {
             if let Scripted::TargetExits = item {
                 self.exited = true;
-                return self.alive().map(|()| DrainReport::default());
+                return self.still_there().map(|()| DrainReport::default());
+            }
+            if let Scripted::ProbePlaced { probe, address } = item {
+                self.place(ProbeId(*probe), *address);
             }
             if let Some(event) = item.raw() {
                 sink.accept(event);
@@ -321,4 +417,20 @@ impl Backend for FakeBackend {
 /// A session over a [`FakeBackend`], as [`PID`].
 pub fn session_with(script: Vec<Scripted>, dropped: u64) -> Session {
     Session::with_backend(PID, Box::new(FakeBackend::new(script, dropped))).expect("session")
+}
+
+/// A session over a [`FakeBackend::launched`], as [`PID`]: what
+/// [`Session::launch`] gives, suspended until resumed.
+///
+/// ```
+/// use flambe_acquisition::testing::{Scripted, launched_with};
+///
+/// let mut session = launched_with(vec![Scripted::TargetExits], 0);
+/// session.resume()?;
+/// assert!(session.resume().is_err(), "it runs already");
+/// assert!(session.alive().unwrap_err().ends_session(), "it has exited");
+/// # Ok::<_, flambe_acquisition::AcquisitionError>(())
+/// ```
+pub fn launched_with(script: Vec<Scripted>, dropped: u64) -> Session {
+    Session::with_backend(PID, Box::new(FakeBackend::launched(script, dropped))).expect("session")
 }

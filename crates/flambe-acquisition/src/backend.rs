@@ -443,6 +443,26 @@ pub trait Backend: Send {
         Ok(None)
     }
 
+    /// End a target this backend launched, at once.
+    ///
+    /// Only a launched target can be killed: an attached one is not Flambé's
+    /// to end, which is the default.
+    fn kill(&mut self) -> Result<()> {
+        Err(AcquisitionError::Unsupported(
+            "killing a target it did not launch".into(),
+        ))
+    }
+
+    /// Whether the target is still there, without asking it anything.
+    ///
+    /// For noticing that a target has gone while nothing is recording, when no
+    /// drain would. An error that [ends the session] says it has gone.
+    ///
+    /// [ends the session]: AcquisitionError::ends_session
+    fn alive(&mut self) -> Result<()> {
+        Ok(())
+    }
+
     /// Let a target that was started suspended run.
     ///
     /// Only a launched target starts suspended; a backend that attached has

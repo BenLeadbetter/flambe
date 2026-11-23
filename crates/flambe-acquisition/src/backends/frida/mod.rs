@@ -453,6 +453,8 @@ pub struct FridaBackend {
     assembler: stacks::StackAssembler,
     /// Stacks the host could not read whole, this attachment.
     stacks_lost: u64,
+    /// Whether the target was launched, rather than attached to.
+    launched: bool,
     /// Whether the target was launched and has not yet been let run.
     suspended: bool,
     /// Probes waiting for their module to load: see
@@ -545,6 +547,7 @@ impl FridaBackend {
             names: Vec::new(),
             assembler: stacks::StackAssembler::default(),
             stacks_lost: 0,
+            launched: suspended,
             suspended,
             waiting: Vec::new(),
             placed: Vec::new(),
@@ -995,6 +998,23 @@ impl Backend for FridaBackend {
 
     fn main_module(&self) -> Option<Module> {
         self.agent.main_module.clone()
+    }
+
+    fn kill(&mut self) -> Result<()> {
+        if !self.launched {
+            return Err(AcquisitionError::Unsupported(
+                "killing a target it did not launch".into(),
+            ));
+        }
+        // NOTE: SIGKILL rather than frida's `Device::kill`, whose error path in
+        // frida-rust 0.17.2 frees memory it does not own.
+        kill_process(self.pid);
+        info!(pid = self.pid, "killed");
+        Ok(())
+    }
+
+    fn alive(&mut self) -> Result<()> {
+        self.send(Command::Alive).map(|_| ())
     }
 
     fn resume(&mut self) -> Result<()> {

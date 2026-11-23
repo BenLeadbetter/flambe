@@ -1137,3 +1137,53 @@ fn reported_text(report: &std::path::Path, key: &str) -> String {
         .unwrap_or_else(|| panic!("no {key} in {text:?}"))
         .to_string()
 }
+
+/// A launched target can be killed mid-run, and checking it is alive, which
+/// asks it nothing, then says it has gone. What it recorded is kept.
+#[test]
+fn a_killed_launched_target_is_seen_to_be_gone() {
+    let _guard = serialised();
+    let binary = skip_if_unbuildable!(support::build());
+    // About fifty seconds of calls: it is killed long before.
+    let spec = LaunchSpec::new(
+        binary.to_str().expect("a UTF-8 path"),
+        ["--calls", "1000000"],
+    );
+
+    let mut session = Session::launch(&spec).expect("launch");
+    session
+        .instrument(&FunctionSpec::Name("flambe_probe_a".into()))
+        .expect("instrument");
+    session.start_capture().expect("start capture");
+    session.resume().expect("resume");
+    std::thread::sleep(Duration::from_millis(200));
+    session.alive().expect("still running");
+
+    session.kill().expect("kill");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let gone = loop {
+        match session.alive() {
+            Err(e) => break e,
+            Ok(()) => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "still alive after 5 s"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    };
+    assert!(gone.ends_session(), "{gone}");
+    let capture = session.freeze_drained();
+    assert!(enters(&capture) > 0, "the calls before the kill are kept");
+}
+
+/// Only a target Flambé launched is Flambé's to kill.
+#[test]
+fn an_attached_target_cannot_be_killed() {
+    let _guard = serialised();
+    let target = skip_if_unbuildable!(Target::launch());
+    let mut session = Session::attach(target.pid).expect("attach");
+    assert!(session.kill().is_err());
+    session.alive().expect("still running");
+}

@@ -530,13 +530,16 @@ pub struct FunctionEntry {
 /// assert_ne!(list, FunctionList::new("demo".into(), vec![]));
 /// assert_eq!(
 ///     serde_json::to_value(&list)?,
-///     serde_json::json!({ "module": "demo", "count": 2 })
+///     serde_json::json!({ "module": "demo", "base": 0, "count": 2 })
 /// );
 /// # Ok::<_, serde_json::Error>(())
 /// ```
 #[derive(Clone)]
 pub struct FunctionList {
     module: Arc<str>,
+    /// Where the module was when its addresses were read: what to take from
+    /// an entry's address for its offset into the module.
+    base: u64,
     entries: Arc<[FunctionEntry]>,
     /// Indices into `entries`, sorted by address: what [`position`] searches.
     ///
@@ -569,9 +572,32 @@ impl FunctionList {
         by_address.sort_unstable_by_key(|&i| entries[i as usize].address);
         FunctionList {
             module,
+            base: 0,
             entries: entries.into(),
             by_address: by_address.into(),
         }
+    }
+
+    /// The same list, its addresses read with the module at `base`.
+    ///
+    /// An entry's offset into its module is its address less the base, the
+    /// same in every run of the program wherever the module was loaded.
+    ///
+    /// ```
+    /// use flambe_acquisition::{FunctionEntry, FunctionList};
+    ///
+    /// let entry = FunctionEntry { name: "f".into(), address: 0x1_0000_3f5c };
+    /// let list = FunctionList::new("demo".into(), vec![entry]).with_base(0x1_0000_0000);
+    /// assert_eq!(list.base(), 0x1_0000_0000);
+    /// assert_eq!(list.entries()[0].address - list.base(), 0x3f5c);
+    /// ```
+    pub fn with_base(mut self, base: u64) -> FunctionList {
+        self.base = base;
+        self
+    }
+
+    pub fn base(&self) -> u64 {
+        self.base
     }
 
     /// Where the function at `address` is in [`entries`](FunctionList::entries),
@@ -623,7 +649,7 @@ impl std::fmt::Debug for FunctionList {
 
 impl PartialEq for FunctionList {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.entries, &other.entries)
+        Arc::ptr_eq(&self.entries, &other.entries) && self.base == other.base
     }
 }
 
@@ -633,8 +659,9 @@ impl serde::Serialize for FunctionList {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
 
-        let mut summary = serializer.serialize_struct("FunctionList", 2)?;
+        let mut summary = serializer.serialize_struct("FunctionList", 3)?;
         summary.serialize_field("module", &self.module)?;
+        summary.serialize_field("base", &self.base)?;
         summary.serialize_field("count", &self.entries.len())?;
         summary.end()
     }
@@ -667,7 +694,7 @@ pub fn read_functions(module: &Module) -> Result<FunctionList, SymbolError> {
         symbols.dedup_by_key(|(address, _)| *address);
         demangle_all(&symbols, slide)
     })?;
-    Ok(FunctionList::new(Arc::clone(&module.name), entries))
+    Ok(FunctionList::new(Arc::clone(&module.name), entries).with_base(module.base))
 }
 
 /// How many symbols a demangling thread takes at a time. Small enough that a
