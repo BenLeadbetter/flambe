@@ -17,6 +17,10 @@
 //! `--work <N>` sets the iterations of work in the leaf (default 20,000). Fewer
 //! means more calls a second: the way to push Flambé's event rate up.
 //!
+//! `--calls <N>` makes it a short-lived program, for launch mode: the main
+//! thread and `worker` each call `flambe_probe_a` exactly N times, then it
+//! exits. A capture of its whole run holds 2N calls of each function.
+//!
 //! An example may print; the no-stdout rule exists because the TUI owns the
 //! terminal, and this is not the TUI.
 
@@ -67,6 +71,23 @@ fn work() -> ! {
     }
 }
 
+/// Call `flambe_probe_a` exactly `n` times.
+fn calls(n: u64) {
+    for _ in 0..n {
+        flambe_probe_a();
+    }
+}
+
+/// `--calls`: both threads make their calls, then the program returns.
+fn bounded(n: u64) {
+    let worker = std::thread::Builder::new()
+        .name("worker".into())
+        .spawn(move || calls(n))
+        .expect("worker thread");
+    calls(n);
+    worker.join().expect("the worker made its calls");
+}
+
 /// Alternate 200 ms of work with 200 ms asleep.
 fn sleeper() -> ! {
     loop {
@@ -89,6 +110,13 @@ fn main() {
     }
 
     println!("pid={}", std::process::id());
+    if let Some(n) = args
+        .iter()
+        .position(|a| a == "--calls")
+        .and_then(|i| args.get(i + 1))
+    {
+        return bounded(n.parse().expect("--calls takes a number"));
+    }
     println!(
         "attach with: cargo run -p flambe -- attach {}",
         std::process::id()
