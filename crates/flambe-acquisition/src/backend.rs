@@ -63,7 +63,7 @@ impl std::fmt::Display for FunctionSpec {
 ///
 /// A value, like the instrumented set: the app keeps one in its model to
 /// relaunch from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]
 pub struct LaunchSpec {
     /// The executable's path.
     pub program: Arc<str>,
@@ -71,6 +71,8 @@ pub struct LaunchSpec {
     pub args: rpds::VectorSync<Arc<str>>,
     /// Where it runs, or Flambé's own working directory.
     pub cwd: Option<Arc<str>>,
+    /// Variables added to Flambé's own environment, as `(name, value)`.
+    pub env: rpds::VectorSync<(Arc<str>, Arc<str>)>,
 }
 
 impl LaunchSpec {
@@ -93,7 +95,42 @@ impl LaunchSpec {
             program: Arc::from(program),
             args: list,
             cwd: None,
+            env: rpds::VectorSync::new_sync(),
         }
+    }
+
+    /// The same, with `name` set to `value` in the program's environment.
+    ///
+    /// ```
+    /// use flambe_acquisition::LaunchSpec;
+    ///
+    /// let spec = LaunchSpec::new("/bin/echo", ["hello"]).with_env("LANG", "C");
+    /// assert_eq!(spec.env.iter().map(|(k, v)| (&**k, &**v)).collect::<Vec<_>>(), [("LANG", "C")]);
+    /// ```
+    pub fn with_env(mut self, name: &str, value: &str) -> LaunchSpec {
+        self.env.push_back_mut((Arc::from(name), Arc::from(value)));
+        self
+    }
+
+    /// The first of its strings that holds a NUL, which no program, argument,
+    /// directory or environment variable can.
+    ///
+    /// ```
+    /// use flambe_acquisition::LaunchSpec;
+    ///
+    /// assert_eq!(LaunchSpec::new("/bin/echo", ["hi"]).with_nul(), None);
+    /// assert_eq!(LaunchSpec::new("/bin/echo", ["h\0i"]).with_nul(), Some("h\0i"));
+    /// ```
+    pub fn with_nul(&self) -> Option<&str> {
+        let program = std::iter::once(&*self.program);
+        let args = self.args.iter().map(|a| &**a);
+        let cwd = self.cwd.as_deref();
+        let env = self.env.iter().flat_map(|(k, v)| [&**k, &**v]);
+        program
+            .chain(args)
+            .chain(cwd)
+            .chain(env)
+            .find(|text| text.contains('\0'))
     }
 }
 

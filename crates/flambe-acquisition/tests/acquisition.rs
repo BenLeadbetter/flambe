@@ -1053,3 +1053,87 @@ fn reported(report: &std::path::Path, key: &str) -> u64 {
         .and_then(|value| value.parse().ok())
         .unwrap_or_else(|| panic!("no {key} in {text:?}"))
 }
+
+/// A launched program gets the extra environment its spec names, on top of
+/// the environment it inherits.
+#[test]
+fn a_launched_target_gets_the_extra_environment() {
+    let _guard = serialised();
+    let binary = skip_if_unbuildable!(support::build());
+    let report = support::scratch_dir().expect("scratch").join("env.txt");
+    let path = |p: &std::path::Path| p.to_str().expect("a UTF-8 path").to_string();
+    let spec = LaunchSpec::new(
+        &path(&binary),
+        [
+            "--calls".to_string(),
+            "1".to_string(),
+            "--report-env".to_string(),
+            "FLAMBE_TEST_ENV".to_string(),
+            "--report".to_string(),
+            path(&report),
+        ],
+    )
+    .with_env("FLAMBE_TEST_ENV", "launched");
+
+    let mut session = Session::launch(&spec).expect("launch");
+    session.start_capture().expect("start capture");
+    session.resume().expect("resume");
+    run_to_exit(&mut session);
+
+    assert_eq!(reported_text(&report, "env="), "launched");
+}
+
+/// A string no program can be given is refused before anything is spawned.
+#[test]
+fn a_launch_with_a_nul_is_refused() {
+    let spec = LaunchSpec::new("/bin/echo", ["a\0b"]);
+    match Session::launch(&spec) {
+        Err(acquisition::AcquisitionError::Launch { message, .. }) => {
+            assert!(message.contains("NUL"), "{message}");
+        }
+        Err(other) => panic!("not a launch error: {other}"),
+        Ok(_) => panic!("launched a program with a NUL in an argument"),
+    }
+}
+
+/// A launched program's output goes to pipes Frida holds and Flambé does not
+/// read. Writing far more than a pipe holds must not block it: it runs to its
+/// exit, and every call is traced.
+#[test]
+fn a_chatty_launched_target_is_not_blocked_by_its_output() {
+    let _guard = serialised();
+    let binary = skip_if_unbuildable!(support::build());
+    let report = support::scratch_dir().expect("scratch").join("chatty.txt");
+    let path = |p: &std::path::Path| p.to_str().expect("a UTF-8 path").to_string();
+    let spec = LaunchSpec::new(
+        &path(&binary),
+        [
+            "--calls".to_string(),
+            "1000".to_string(),
+            // 1 MiB to each of stdout and stderr: sixteen times a pipe's 64 KiB.
+            "--chatter".to_string(),
+            "1048576".to_string(),
+            "--report".to_string(),
+            path(&report),
+        ],
+    );
+
+    let mut session = Session::launch(&spec).expect("launch");
+    session
+        .instrument(&FunctionSpec::Name("flambe_probe_a".into()))
+        .expect("instrument");
+    session.start_capture().expect("start capture");
+    session.resume().expect("resume");
+    let capture = run_to_exit(&mut session);
+
+    assert_eq!(enters(&capture), loops_reported(&report));
+}
+
+/// The text after `key` in the report the target wrote.
+fn reported_text(report: &std::path::Path, key: &str) -> String {
+    let text = std::fs::read_to_string(report).expect("the target's report");
+    text.split_whitespace()
+        .find_map(|word| word.strip_prefix(key))
+        .unwrap_or_else(|| panic!("no {key} in {text:?}"))
+        .to_string()
+}

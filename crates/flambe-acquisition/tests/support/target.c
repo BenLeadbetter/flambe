@@ -102,6 +102,15 @@ static long library_delay_ms;
 /* The library's own count of calls into it, constructor's included, or 0. */
 static unsigned long long library_calls;
 
+/* With `--report-env NAME`, an environment variable whose value the report
+ * carries, as `env=VALUE` (`env=` when unset). */
+static const char *report_env;
+
+/* With `--chatter BYTES`, how much a bounded run writes to stdout and to
+ * stderr before its calls: a launched program's output goes to pipes Frida
+ * holds, and a program that writes more than a pipe holds must not block. */
+static long chatter_bytes;
+
 /* With `--linger MS`, how long a bounded run waits before it ends, so a host
  * can still ask it things. */
 static long linger_ms;
@@ -225,8 +234,10 @@ static void write_report(void) {
     return;
   fprintf(f,
           "loops main=%llu worker=%llu main_at_exit=%llu library=%llu "
-          "main_ns=%llu exit_ns=%llu\n",
-          loops_main, loops_worker, main_at_exit, library_calls, main_ns,
+          "env=%s main_ns=%llu exit_ns=%llu\n",
+          loops_main, loops_worker, main_at_exit, library_calls,
+          report_env != NULL && getenv(report_env) != NULL ? getenv(report_env) : "",
+          main_ns,
           (unsigned long long) clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
   fclose(f);
 }
@@ -290,6 +301,18 @@ static void call_library(void) {
   library_calls = calls();
 }
 
+/* Write `chatter_bytes` of text to stdout and to stderr. */
+static void chatter(void) {
+  static const char line[] = "flambe test target chatter, to fill a pipe\n";
+  long written;
+  for (written = 0; written < chatter_bytes; written += (long) sizeof line - 1) {
+    fputs(line, stdout);
+    fputs(line, stderr);
+  }
+  fflush(stdout);
+  fflush(stderr);
+}
+
 /* A short-lived run: both threads make their calls, and the program ends the
  * way `--exit` says. The loop counts are exact for every mode but `thread`,
  * where main is still calling while the worker exits, so one call of main's
@@ -297,6 +320,8 @@ static void call_library(void) {
 static int run_bounded(void) {
   pthread_t t;
   atexit(write_report);
+  if (chatter_bytes > 0)
+    chatter();
   pthread_create(&t, NULL, bounded_worker, NULL);
   if (exit_mode == EXIT_THREAD) {
     /* NOTE: main never stops; the worker's exit() ends it mid-call. */
@@ -356,6 +381,10 @@ int main(int argc, char **argv) {
       library_calls_wanted = atol(argv[++i]);
     else if (strcmp(argv[i], "--library-delay") == 0 && i + 1 < argc)
       library_delay_ms = atol(argv[++i]);
+    else if (strcmp(argv[i], "--report-env") == 0 && i + 1 < argc)
+      report_env = argv[++i];
+    else if (strcmp(argv[i], "--chatter") == 0 && i + 1 < argc)
+      chatter_bytes = atol(argv[++i]);
     else if (strcmp(argv[i], "--linger") == 0 && i + 1 < argc)
       linger_ms = atol(argv[++i]);
   }

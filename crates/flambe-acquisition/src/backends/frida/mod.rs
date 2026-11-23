@@ -1433,10 +1433,20 @@ fn spawn(device: &mut frida::Device<'_>, spec: &LaunchSpec) -> Result<u32> {
         program: spec.program.to_string(),
         message,
     };
+    // NOTE: the frida crate unwraps its CStrings, so a NUL would panic the
+    // agent thread.
+    if let Some(text) = spec.with_nul() {
+        return Err(failed(format!("{text:?} holds a NUL")));
+    }
     let argv = std::iter::once(&spec.program).chain(spec.args.iter());
     let mut options = frida::SpawnOptions::new()
         .argv(argv.map(|arg| &**arg))
         .stdio(frida::SpawnStdio::Pipe);
+    if !spec.env.is_empty() {
+        // NOTE: `env` adds to the environment the program inherits; `envp`
+        // would replace it.
+        options = options.env(spec.env.iter().map(|(k, v)| (&**k, &**v)));
+    }
     if let Some(cwd) = &spec.cwd {
         let cwd = std::ffi::CString::new(&**cwd).map_err(|e| failed(e.to_string()))?;
         options = options.cwd(cwd);
