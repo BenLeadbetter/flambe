@@ -310,3 +310,49 @@ async fn quitting_kills_a_launched_program() {
     quit(flambe, client).await;
     wait_gone(pid).await;
 }
+
+/// Issue #17's done-when: a set chosen in one run is on the next from its
+/// first instruction. A function is kept by where it is in its module, so the
+/// set survives ASLR moving everything between runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_instrumented_set_carries_across_relaunches() {
+    let (flambe, mut client) = serve("again").await;
+
+    // Run 1 runs until it is killed, and the set is chosen while it runs.
+    set_demo(&mut client, &[]).await;
+    client.intent(Intent::Launch).await.unwrap();
+    let first = client
+        .wait_until(TIMEOUT, phase_is("Recording"))
+        .await
+        .unwrap();
+    let first_pid = first["target"]["pid"].as_u64().expect("a pid");
+    let keys = instrument(&mut client, &["flambe_probe_a", "flambe_probe_c"], "On").await;
+    client.intent(Intent::Kill).await.unwrap();
+    let model = client
+        .wait_until(TIMEOUT, phase_is("Exited"))
+        .await
+        .unwrap();
+    for key in &keys {
+        assert_eq!(model["instrumented"][key], "Chosen", "kept: {model}");
+    }
+
+    // Run 2, of the same program, is short and counted.
+    set_demo(&mut client, &["--calls", &CALLS.to_string()]).await;
+    let model = run_to_exit(&mut client).await;
+    assert!(phase_is("Exited")(&model), "{model}");
+    assert!(model["notice"].is_null(), "{model}");
+    let second_pid = model["phase"]["Exited"]["pid"].as_u64().expect("a pid");
+    assert_ne!(first_pid, second_pid, "a new process");
+    // Every call of a and of c, by both threads, from the first.
+    let calls = 2 * CALLS * keys.len() as u64;
+    assert_eq!(
+        model["capture"]["counts"]["function_enters"], calls,
+        "{model}"
+    );
+    assert_eq!(model["capture"]["dropped"], 0, "{model}");
+    for key in &keys {
+        assert_eq!(model["instrumented"][key], "Chosen", "{model}");
+    }
+
+    quit(flambe, client).await;
+}
