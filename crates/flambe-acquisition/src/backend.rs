@@ -59,6 +59,44 @@ impl std::fmt::Display for FunctionSpec {
     }
 }
 
+/// A program for Flambé to start, rather than attach to (launch mode).
+///
+/// A value, like the instrumented set: the app keeps one in its model to
+/// relaunch from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchSpec {
+    /// The executable's path.
+    pub program: Arc<str>,
+    /// Its arguments, not counting the program itself.
+    pub args: rpds::VectorSync<Arc<str>>,
+    /// Where it runs, or Flambé's own working directory.
+    pub cwd: Option<Arc<str>>,
+}
+
+impl LaunchSpec {
+    /// Run `program` with `args`, in Flambé's working directory.
+    ///
+    /// ```
+    /// use flambe_acquisition::LaunchSpec;
+    ///
+    /// let spec = LaunchSpec::new("/bin/echo", ["hello"]);
+    /// assert_eq!(&*spec.program, "/bin/echo");
+    /// assert_eq!(spec.args.iter().map(|a| &**a).collect::<Vec<_>>(), ["hello"]);
+    /// assert_eq!(spec.cwd, None);
+    /// ```
+    pub fn new<A: AsRef<str>>(program: &str, args: impl IntoIterator<Item = A>) -> LaunchSpec {
+        let mut list = rpds::VectorSync::new_sync();
+        for arg in args {
+            list.push_back_mut(Arc::from(arg.as_ref()));
+        }
+        LaunchSpec {
+            program: Arc::from(program),
+            args: list,
+            cwd: None,
+        }
+    }
+}
+
 /// A function currently being traced on the live target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstrumentedFunction {
@@ -193,6 +231,9 @@ pub type Result<T> = std::result::Result<T, AcquisitionError>;
 pub enum AcquisitionError {
     #[error("could not attach to pid {pid}: {message}")]
     Attach { pid: u32, message: String },
+
+    #[error("could not launch {program}: {message}")]
+    Launch { program: String, message: String },
 
     #[error("not attached to a process")]
     NotAttached,
@@ -338,6 +379,16 @@ pub trait Backend: Send {
     fn resolve_symbol(&mut self, name: &str) -> Result<Option<u64>> {
         let _ = name;
         Ok(None)
+    }
+
+    /// Let a target that was started suspended run.
+    ///
+    /// Only a launched target starts suspended; a backend that attached has
+    /// nothing to resume, which is the default.
+    fn resume(&mut self) -> Result<()> {
+        Err(AcquisitionError::Unsupported(
+            "resuming a target it did not launch".into(),
+        ))
     }
 
     /// Turn thread-state polling on or off for subsequent captures.

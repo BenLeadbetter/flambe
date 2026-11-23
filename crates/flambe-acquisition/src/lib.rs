@@ -107,7 +107,7 @@ pub mod window;
 
 pub use backend::{
     AcquisitionError, Backend, BackendInfo, Capabilities, DrainReport, EventSink, FunctionSpec,
-    InstrumentedFunction, ProbeId, RawEvent, Result, SchedulingFidelity,
+    InstrumentedFunction, LaunchSpec, ProbeId, RawEvent, Result, SchedulingFidelity,
 };
 pub use callers::{Caller, Callers, StackRef};
 pub use callindex::{CallIndex, CallRow, Slot, ThreadCalls};

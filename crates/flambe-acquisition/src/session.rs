@@ -20,7 +20,7 @@ use flat::{FlatMap, FlatSet};
 use crate::{
     backend::{
         AcquisitionError, Backend, BackendInfo, DrainReport, EventSink, FunctionSpec,
-        InstrumentedFunction, ProbeId, RawEvent, Result,
+        InstrumentedFunction, LaunchSpec, ProbeId, RawEvent, Result,
     },
     callers::{Callers, StackRef},
     callindex::CallIndex,
@@ -164,6 +164,24 @@ impl Session {
 
         let backend = FridaBackend::attach(pid)?;
         Session::with_backend(pid, Box::new(backend))
+    }
+
+    /// Start `spec`'s program suspended, with the default backend for this
+    /// platform.
+    ///
+    /// It runs only once [`Session::resume`] is called, so whatever is
+    /// instrumented, and a capture started, before then covers its whole run.
+    #[cfg(target_os = "macos")]
+    pub fn launch(spec: &LaunchSpec) -> Result<Session> {
+        use crate::backends::frida::{AttachOptions, FridaBackend};
+
+        let backend = FridaBackend::launch(spec, AttachOptions::default())?;
+        Session::with_backend(backend.pid(), Box::new(backend))
+    }
+
+    /// Let a target started by [`Session::launch`] run.
+    pub fn resume(&mut self) -> Result<()> {
+        self.backend.resume()
     }
 
     /// Attach with a backend chosen by the caller. Also how the session is

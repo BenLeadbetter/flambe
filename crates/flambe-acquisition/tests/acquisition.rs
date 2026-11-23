@@ -30,8 +30,8 @@ use flambe_acquisition as acquisition;
 
 use acquisition::frida::{AttachOptions, FridaBackend, StackWalk, Transport};
 use acquisition::{
-    Capture, EventKind, FuncId, FunctionSpec, ProbeId, Session, Window, capture::function_stats,
-    read_functions,
+    Capture, EventKind, FuncId, FunctionSpec, LaunchSpec, ProbeId, Session, Window,
+    capture::function_stats, read_functions,
 };
 
 use support::Target;
@@ -773,4 +773,107 @@ fn a_target_that_dies_leaves_its_last_events_readable() {
         "the last read should add the ~200 ms nobody drained: {drained} \
          enters drained before, {enters} after"
     );
+}
+
+/// A launched program is instrumented before its first instruction, so its
+/// capture holds every call it made, from the first statement of `main` to
+/// its exit (docs/launch-mode.md).
+#[test]
+fn a_launched_target_is_traced_from_its_first_call_to_its_exit() {
+    let _guard = serialised();
+    let binary = skip_if_unbuildable!(support::build());
+    let report = support::scratch_dir()
+        .expect("scratch")
+        .join("launched.txt");
+    let spec = LaunchSpec::new(
+        binary.to_str().expect("a UTF-8 path"),
+        [
+            "--calls",
+            "1000",
+            "--exit",
+            "return",
+            "--report",
+            report.to_str().expect("a UTF-8 path"),
+        ],
+    );
+
+    let mut session = Session::launch(&spec).expect("launch");
+    for name in ["flambe_probe_a", "flambe_probe_b", "flambe_probe_c"] {
+        session
+            .instrument(&FunctionSpec::Name(name.into()))
+            .unwrap_or_else(|e| panic!("instrument {name}: {e}"));
+    }
+    session.start_capture().expect("start capture");
+    session.resume().expect("resume");
+    let capture = run_to_exit(&mut session);
+
+    let loops = loops_reported(&report);
+    let stats = function_stats(&capture, &Window::all());
+    for name in ["flambe_probe_a", "flambe_probe_b", "flambe_probe_c"] {
+        let calls = stats
+            .iter()
+            .find(|(f, _)| capture.function_name(**f) == name)
+            .map_or(0, |(_, s)| s.calls);
+        assert_eq!(calls, loops, "{name}: the target made {loops} calls");
+    }
+}
+
+/// Poll at UI rate until the target has gone, then freeze what it left.
+fn run_to_exit(session: &mut Session) -> std::sync::Arc<Capture> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(33));
+        match session.poll() {
+            Ok(_) => {}
+            Err(e) if e.ends_session() => return session.freeze_drained(),
+            Err(e) => panic!("poll: {e}"),
+        }
+    }
+    panic!("the launched target did not exit within 10 s");
+}
+
+/// The calls the bounded target's threads made between them, from the file
+/// it writes as it exits.
+fn loops_reported(report: &std::path::Path) -> u64 {
+    let text = std::fs::read_to_string(report).expect("the target's report");
+    let field = |key: &str| -> u64 {
+        text.split_whitespace()
+            .find_map(|word| word.strip_prefix(key))
+            .and_then(|value| value.parse().ok())
+            .unwrap_or_else(|| panic!("no {key} in {text:?}"))
+    };
+    field("main=") + field("worker=")
+}
+
+/// A launched target that is never let run would stay suspended for good once
+/// Frida let go of it, so dropping its session kills it.
+#[test]
+fn a_launched_target_dropped_before_it_runs_is_not_left_suspended() {
+    let _guard = serialised();
+    let binary = skip_if_unbuildable!(support::build());
+    let spec = LaunchSpec::new(binary.to_str().expect("a UTF-8 path"), ["--calls", "1"]);
+
+    let session = Session::launch(&spec).expect("launch");
+    let pid = session.pid();
+    drop(session);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while is_live(pid) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "pid {pid} is still there"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Whether `pid` is a process that has not ended. A zombie has ended: its
+/// parent is frida-helper, which reaps it when it gets round to it.
+fn is_live(pid: u32) -> bool {
+    let output = std::process::Command::new("/bin/ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .expect("ps");
+    let stat = String::from_utf8_lossy(&output.stdout);
+    !stat.trim().is_empty() && !stat.trim().starts_with('Z')
 }

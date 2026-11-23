@@ -80,7 +80,7 @@ use flambe_walk as walk;
 use crate::{
     backend::{
         AcquisitionError, Backend, BackendInfo, Capabilities, DrainReport, EventSink, FunctionSpec,
-        InstrumentedFunction, ProbeId, RawEvent, Result, SchedulingFidelity,
+        InstrumentedFunction, LaunchSpec, ProbeId, RawEvent, Result, SchedulingFidelity,
     },
     callers::StackRef,
     clock::Nanos,
@@ -368,6 +368,8 @@ enum Command {
     RefreshDeny,
     /// Ask nothing of the target: the answer is whether it is still there.
     Alive,
+    /// Let a launched target run. Served by the device, not the agent.
+    Resume,
     Shutdown,
 }
 
@@ -385,6 +387,7 @@ impl Command {
             Command::Drain { .. } => "drain",
             Command::RefreshDeny => "refreshDeny",
             Command::Alive => "alive",
+            Command::Resume => "resume",
             Command::Shutdown => "shutdown",
         }
     }
@@ -442,13 +445,16 @@ pub struct FridaBackend {
     assembler: stacks::StackAssembler,
     /// Stacks the host could not read whole, this attachment.
     stacks_lost: u64,
+    /// Whether the target was launched and has not yet been let run.
+    suspended: bool,
 }
 
 impl FridaBackend {
     /// Attach to an already-running process.
     ///
     /// Attach, never spawn: "without relaunching the target" is the whole
-    /// premise, and a spawn-based path would quietly weaken it.
+    /// premise, and a spawn-based path would quietly weaken it. Launch mode is
+    /// a separate constructor, [`FridaBackend::launch`].
     pub fn attach(pid: u32) -> Result<FridaBackend> {
         FridaBackend::attach_with_options(pid, AttachOptions::default())
     }
@@ -469,18 +475,34 @@ impl FridaBackend {
 
     /// Attach, asking for what `options` says.
     pub fn attach_with_options(pid: u32, options: AttachOptions) -> Result<FridaBackend> {
+        FridaBackend::connect(Target::Attach(pid), options)
+    }
+
+    /// Start `spec`'s program suspended, before its first instruction, and
+    /// attach to it.
+    ///
+    /// It runs only once [`Backend::resume`] is called, so the instrumented
+    /// set and the thread-state poll can be in place first: a capture started
+    /// before the resume covers the program's whole run.
+    pub fn launch(spec: &LaunchSpec, options: AttachOptions) -> Result<FridaBackend> {
+        FridaBackend::connect(Target::Launch(spec.clone()), options)
+    }
+
+    /// Attach to `target`, asking for what `options` says.
+    fn connect(target: Target, options: AttachOptions) -> Result<FridaBackend> {
         let AttachOptions {
             transport,
             stack_walk,
         } = options;
+        let suspended = matches!(target, Target::Launch(_));
         let (layouts, size) =
             ring::stack([INSTRUMENTATION_CAPACITY, STATE_CAPACITY, STACK_CAPACITY]);
         let region = match transport {
-            Transport::SharedMemory => create_region(pid, size, layouts),
+            Transport::SharedMemory => create_region(size, layouts),
             Transport::Rpc => None,
         };
         let layout = agent_layout(region.as_ref(), size, layouts, stack_walk);
-        let (requests, worker, agent) = spawn_agent(pid, layout)?;
+        let (pid, requests, worker, agent) = spawn_agent(target, layout)?;
         let rings = region.and_then(|region| host_rings(pid, region, layouts, &agent));
 
         log_stack_walk(pid, stack_walk, &agent);
@@ -509,6 +531,7 @@ impl FridaBackend {
             names: Vec::new(),
             assembler: stacks::StackAssembler::default(),
             stacks_lost: 0,
+            suspended,
         })
     }
 
@@ -894,6 +917,18 @@ impl Backend for FridaBackend {
         self.agent.main_module.clone()
     }
 
+    fn resume(&mut self) -> Result<()> {
+        if !self.suspended {
+            return Err(AcquisitionError::Unsupported(
+                "resuming a target that is not suspended".into(),
+            ));
+        }
+        self.send(Command::Resume)?;
+        self.suspended = false;
+        info!(pid = self.pid, "resumed");
+        Ok(())
+    }
+
     fn modules(&mut self) -> Result<ModuleMap> {
         match self.send(Command::Modules)? {
             Reply::Modules(modules) => Ok(ModuleMap::new(modules)),
@@ -1035,6 +1070,11 @@ impl Drop for FridaBackend {
         // M0 found that Frida leaks a helper process per session, and that
         // `std::process::exit` hangs in frida-core teardown.
         let _ = self.send(Command::Shutdown);
+        // NOTE: a launched target that was never let run would stay suspended
+        // for good once Frida lets go of it.
+        if self.suspended {
+            kill_process(self.pid);
+        }
         let Some(worker) = self.worker.take() else {
             return;
         };
@@ -1065,6 +1105,22 @@ impl Drop for FridaBackend {
 
 unsafe extern "C" {
     fn kill(pid: std::ffi::c_int, signal: std::ffi::c_int) -> std::ffi::c_int;
+}
+
+/// Kill `pid` outright. For a target Flambé launched and cannot use.
+fn kill_process(pid: u32) {
+    const SIGKILL: std::ffi::c_int = 9;
+    let Ok(pid) = std::ffi::c_int::try_from(pid) else {
+        return;
+    };
+    // SAFETY: `kill` is libSystem's, and takes any pid and signal.
+    if unsafe { kill(pid, SIGKILL) } != 0 {
+        warn!(
+            pid,
+            "could not kill a launched target: {}",
+            std::io::Error::last_os_error()
+        );
+    }
 }
 
 /// Whether a process with this pid exists, by signal 0, which checks without
@@ -1134,20 +1190,51 @@ impl frida::ScriptHandler for NoMessages {
     fn on_message(&mut self, _message: frida::Message, _data: Option<Vec<u8>>) {}
 }
 
+/// The process the agent thread is for.
+enum Target {
+    /// One already running.
+    Attach(u32),
+    /// One the agent thread starts, suspended.
+    Launch(LaunchSpec),
+}
+
 /// The thread that owns everything frida-core.
+///
+/// Reports the target's pid with the agent's description of itself, because
+/// a launched target has no pid until this thread has spawned it.
 fn agent_thread(
-    pid: u32,
+    target: Target,
     layout: Value,
     requests: Receiver<Request>,
-    ready: Sender<Result<AgentInfo>>,
+    ready: Sender<Result<(u32, AgentInfo)>>,
 ) {
+    let mut device = match local_device() {
+        Ok(device) => device,
+        Err(e) => {
+            let _ = ready.send(Err(no_device(&target, e)));
+            return;
+        }
+    };
+    let pid = match &target {
+        Target::Attach(pid) => *pid,
+        Target::Launch(spec) => match spawn(&mut device, spec) {
+            Ok(pid) => pid,
+            Err(e) => {
+                let _ = ready.send(Err(e));
+                return;
+            }
+        },
+    };
+    let launched = matches!(target, Target::Launch(_));
     let attach_failed = |message| {
+        // NOTE: a launched target that could not be set up is still suspended
+        // and would never run, so it goes rather than lingering.
+        if launched {
+            kill_process(pid);
+        }
         let _ = ready.send(Err(AcquisitionError::Attach { pid, message }));
     };
-    let device = match local_device() {
-        Ok(device) => device,
-        Err(e) => return attach_failed(format!("no local device: {e}")),
-    };
+    let started = Instant::now();
     // Bound to a variable rather than used inline: M0 found the crate's
     // lifetimes are strict enough that a temporary here does not outlive the
     // script created from it.
@@ -1155,6 +1242,7 @@ fn agent_thread(
         Ok(session) => session,
         Err(e) => return attach_failed(e.to_string()),
     };
+    let attached = started.elapsed();
     let mut script = match load_agent(&session) {
         Ok(script) => script,
         Err(message) => {
@@ -1166,16 +1254,68 @@ fn agent_thread(
 
     match setup(&mut script, layout) {
         Ok(info) => {
+            info!(
+                pid,
+                attach_us = attached.as_micros(),
+                agent_us = (started.elapsed() - attached).as_micros(),
+                "agent ready"
+            );
             let epoch = info.epoch;
-            if ready.send(Ok(info)).is_ok() {
-                serve(&mut script, &session, pid, epoch, &requests);
+            if ready.send(Ok((pid, info))).is_ok() {
+                serve(&mut script, &session, &device, pid, epoch, &requests);
             }
         }
         Err(e) => {
+            if launched {
+                kill_process(pid);
+            }
             let _ = ready.send(Err(e));
         }
     }
     teardown(&mut script, &session);
+}
+
+/// Why there is no session with `target`, when there is no device to ask.
+fn no_device(target: &Target, reason: String) -> AcquisitionError {
+    let message = format!("no local device: {reason}");
+    match target {
+        Target::Attach(pid) => AcquisitionError::Attach { pid: *pid, message },
+        Target::Launch(spec) => AcquisitionError::Launch {
+            program: spec.program.to_string(),
+            message,
+        },
+    }
+}
+
+/// Start `spec`'s program suspended, before its first instruction, and
+/// return its pid.
+///
+/// Its standard input, output and error are pipes Frida holds, so the target
+/// can never write to the terminal Flambé's TUI owns.
+fn spawn(device: &mut frida::Device<'_>, spec: &LaunchSpec) -> Result<u32> {
+    let failed = |message: String| AcquisitionError::Launch {
+        program: spec.program.to_string(),
+        message,
+    };
+    let argv = std::iter::once(&spec.program).chain(spec.args.iter());
+    let mut options = frida::SpawnOptions::new()
+        .argv(argv.map(|arg| &**arg))
+        .stdio(frida::SpawnStdio::Pipe);
+    if let Some(cwd) = &spec.cwd {
+        let cwd = std::ffi::CString::new(&**cwd).map_err(|e| failed(e.to_string()))?;
+        options = options.cwd(cwd);
+    }
+    let started = Instant::now();
+    let pid = device
+        .spawn(&*spec.program, &options)
+        .map_err(|e| failed(e.to_string()))?;
+    info!(
+        pid,
+        program = %spec.program,
+        spawn_us = started.elapsed().as_micros(),
+        "launched, suspended"
+    );
+    Ok(pid)
 }
 
 /// This machine, as frida-core sees it, from the process-wide device manager.
@@ -1234,6 +1374,7 @@ fn setup(script: &mut frida::Script<'_>, layout: Value) -> Result<AgentInfo> {
 fn serve(
     script: &mut frida::Script<'_>,
     session: &frida::Session<'_>,
+    device: &frida::Device<'_>,
     pid: u32,
     epoch: Nanos,
     requests: &Receiver<Request>,
@@ -1248,6 +1389,8 @@ fn serve(
         // failed because the target went mid-call into the reason it failed.
         let result = if session.is_detached() {
             Err(AcquisitionError::TargetExited { pid })
+        } else if matches!(command, Command::Resume) {
+            resume(device, pid)
         } else {
             handle(script, epoch, command).map_err(|e| {
                 if session.is_detached() {
@@ -1260,6 +1403,17 @@ fn serve(
         // A dropped receiver means the caller gave up; that is not fatal.
         let _ = reply.send(result);
     }
+}
+
+/// Let the launched target `pid` run.
+fn resume(device: &frida::Device<'_>, pid: u32) -> Result<Reply> {
+    device
+        .resume(pid)
+        .map(|()| Reply::Done)
+        .map_err(|e| AcquisitionError::Agent {
+            call: "resume".into(),
+            message: e.to_string(),
+        })
 }
 
 fn teardown(script: &mut frida::Script<'_>, session: &frida::Session<'_>) {
@@ -1290,6 +1444,10 @@ fn handle(script: &mut frida::Script<'_>, epoch: Nanos, command: Command) -> Res
         Command::StopPolling => call(script, "stopPolling", None).map(Reply::Value),
         Command::RefreshDeny => call(script, "refreshDeny", None).map(Reply::Value),
         Command::Alive => Ok(Reply::Done),
+        // NOTE: `serve` answers it, with the device; it never reaches the agent.
+        Command::Resume => Err(AcquisitionError::Unsupported(
+            "resuming from the agent".into(),
+        )),
         Command::Symbolicate(addresses) => {
             let hex: Vec<String> = addresses.iter().map(|a| format!("{a:#x}")).collect();
             call(script, "symbolicate", Some(json!([hex]))).map(Reply::Value)
@@ -1563,13 +1721,10 @@ fn parse_stacks(value: &Value, into: &mut Vec<Record>) -> Result<()> {
 
 /// The region for the agent's rings, set up empty, or `None` (and why, in the
 /// log) if it cannot be had and events must come over RPC.
-fn create_region(pid: u32, size: usize, layouts: [RingLayout; 3]) -> Option<SharedRegion> {
+fn create_region(size: usize, layouts: [RingLayout; 3]) -> Option<SharedRegion> {
     shared_rings(size, layouts)
         .inspect_err(|e| {
-            warn!(
-                pid,
-                "could not create the shared rings, so events come over RPC: {e}"
-            );
+            warn!("could not create the shared rings, so events come over RPC: {e}");
         })
         .ok()
 }
@@ -1599,20 +1754,34 @@ fn agent_layout(
 }
 
 /// Start the agent thread, and wait for it to attach and set up the agent.
-/// Returns where to send it requests, the thread, and what the agent said about
-/// itself.
-fn spawn_agent(pid: u32, layout: Value) -> Result<(Sender<Request>, JoinHandle<()>, AgentInfo)> {
+/// Returns the target's pid, where to send the thread requests, the thread,
+/// and what the agent said about itself.
+fn spawn_agent(
+    target: Target,
+    layout: Value,
+) -> Result<(u32, Sender<Request>, JoinHandle<()>, AgentInfo)> {
     let (request_tx, request_rx) = channel::<Request>();
-    let (ready_tx, ready_rx) = channel::<Result<AgentInfo>>();
+    let (ready_tx, ready_rx) = channel::<Result<(u32, AgentInfo)>>();
+    let name = match &target {
+        Target::Attach(pid) => format!("flambe-frida-{pid}"),
+        Target::Launch(_) => "flambe-frida-launch".to_string(),
+    };
+    let lost = match &target {
+        Target::Attach(pid) => AcquisitionError::Attach {
+            pid: *pid,
+            message: "agent thread died before reporting".into(),
+        },
+        Target::Launch(spec) => AcquisitionError::Launch {
+            program: spec.program.to_string(),
+            message: "agent thread died before reporting".into(),
+        },
+    };
     let worker = std::thread::Builder::new()
-        .name(format!("flambe-frida-{pid}"))
-        .spawn(move || agent_thread(pid, layout, request_rx, ready_tx))
+        .name(name)
+        .spawn(move || agent_thread(target, layout, request_rx, ready_tx))
         .map_err(AcquisitionError::Io)?;
-    let agent = ready_rx.recv().map_err(|_| AcquisitionError::Attach {
-        pid,
-        message: "agent thread died before reporting".into(),
-    })??;
-    Ok((request_tx, worker, agent))
+    let (pid, agent) = ready_rx.recv().map_err(|_| lost)??;
+    Ok((pid, request_tx, worker, agent))
 }
 
 /// The host's view of the agent's rings in `region`, or `None` (and why, in the

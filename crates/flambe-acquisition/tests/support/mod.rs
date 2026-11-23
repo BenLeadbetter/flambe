@@ -35,25 +35,7 @@ impl Target {
     /// `--work N` for N iterations of work per leaf call, and `--detour` for a
     /// second caller of `flambe_probe_c`.
     pub fn launch_with(args: &[&str]) -> Result<Target, String> {
-        let dir = std::env::temp_dir().join(format!("flambe-m1-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("temp dir: {e}"))?;
-        let source = dir.join("target.c");
-        std::fs::write(&source, include_str!("target.c")).map_err(|e| format!("write: {e}"))?;
-        let binary = dir.join("flambe-m1-target");
-
-        let build = Command::new("cc")
-            .args(["-O0", "-g", "-fno-omit-frame-pointer", "-o"])
-            .arg(&binary)
-            .arg(&source)
-            .output()
-            .map_err(|e| format!("cc is not available: {e}"))?;
-        if !build.status.success() {
-            return Err(format!(
-                "cc failed: {}",
-                String::from_utf8_lossy(&build.stderr)
-            ));
-        }
-
+        let binary = build()?;
         let mut child = Command::new(&binary)
             .args(args)
             .stdout(Stdio::piped())
@@ -86,6 +68,35 @@ impl Target {
             _stdout: reader,
         })
     }
+}
+
+/// Compile the target, or explain why we could not, and return its path.
+pub fn build() -> Result<std::path::PathBuf, String> {
+    let dir = scratch_dir()?;
+    let source = dir.join("target.c");
+    std::fs::write(&source, include_str!("target.c")).map_err(|e| format!("write: {e}"))?;
+    let binary = dir.join("flambe-m1-target");
+
+    let build = Command::new("cc")
+        .args(["-O0", "-g", "-fno-omit-frame-pointer", "-o"])
+        .arg(&binary)
+        .arg(&source)
+        .output()
+        .map_err(|e| format!("cc is not available: {e}"))?;
+    if !build.status.success() {
+        return Err(format!(
+            "cc failed: {}",
+            String::from_utf8_lossy(&build.stderr)
+        ));
+    }
+    Ok(binary)
+}
+
+/// This test process's own directory for the target and what it writes.
+pub fn scratch_dir() -> Result<std::path::PathBuf, String> {
+    let dir = std::env::temp_dir().join(format!("flambe-m1-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("temp dir: {e}"))?;
+    Ok(dir)
 }
 
 impl Target {

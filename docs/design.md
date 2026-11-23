@@ -559,7 +559,7 @@ here: each unfinished milestone is a
 | **M3 — The application model and the TUI** | The store, thread lanes, the symbol browser, the flame chart, the viewport.                                                                             | [m3-app.md](m3-app.md), GitHub milestone "M3 — App and TUI"                                                                                    |
 | **Remote control**                         | `flambe-remote`, `flambe serve`, `flambe mcp`: drive and observe Flambé with no terminal.                                                               | [remote-control.md](remote-control.md)                                                                                                         |
 | **M4 — Close the loop**                    | The second way to choose: the call-stack tab, from stacks captured at probe entry. Batch toggles, statistics, managing the instrumented set.            | [m4-loop.md](m4-loop.md), [spike-call-stacks.md](spike-call-stacks.md), GitHub milestone "M4 — Close the loop"                                 |
-| **Launch mode**                            | Run a short-lived program under Flambé so the capture covers its whole lifetime. Not a milestone in the sequence; it can be done at any point after M3. | GitHub milestone "Launch mode"                                                                                                                 |
+| **Launch mode**                            | Run a short-lived program under Flambé so the capture covers its whole lifetime. Not a milestone in the sequence; it can be done at any point after M3. | [launch-mode.md](launch-mode.md), GitHub milestone "Launch mode"                                                                               |
 | **M5 — Sharpening**                        | Save and load, DWARF in the symbol browser, "Open in Firefox Profiler", the cooperative path, configuration.                                            | GitHub milestone "M5 — Sharpening"                                                                                                             |
 
 ## 7. Portability (deliberately deferred)
@@ -636,6 +636,19 @@ recorded below.
   shared-memory drain: the agent writes its rings into memory the host reads where it
   lies. Several million events/s in release with nothing dropped; the limit is now ring
   size against the drain interval. [spike-shared-memory.md](spike-shared-memory.md)
+- **Q13.** **Can Frida spawn a target unprivileged and keep the attach guarantees?** Yes.
+  Spawned suspended, it is instrumented and polled before `main`, and its capture holds
+  every call it made. No `sudo`, SIP enabled, and nothing beyond the attach's
+  permissions. [launch-mode.md](launch-mode.md)
+- **Q14.** **How long before a launched program's first instruction?** About 150 ms,
+  almost all of it injecting the agent, the same cost as an attach. None of it is in the
+  capture. [launch-mode.md](launch-mode.md)
+- **Q15.** **Can the agent hold the process at exit until the host has drained it?** Not
+  needed for the counts: the shared rings outlive the process, so `exit`, `_exit`,
+  `abort` and `SIGKILL` all lose nothing. A hold was not built. It would still buy thread
+  names, the RPC fallback, and the last calls of threads working through another
+  thread's `exit` ([#16](https://github.com/BenLeadbetter/flambe/issues/16)).
+  [launch-mode.md](launch-mode.md)
 - **Q16.** **What does a capture of a 5 ms program look like?** Its traced calls,
   complete. The worry was too few samples; no view draws samples.
 - **Q17.** **What does a stack at probe entry cost?** About 33 ns per call at depth 20
@@ -663,5 +676,4 @@ recorded below.
 | Q6. What is shown for an inlined or partly inlined function?   | [#11](https://github.com/BenLeadbetter/flambe/issues/11) |
 | Q7. Does the picture hold at scale?                            | [#12](https://github.com/BenLeadbetter/flambe/issues/12) |
 | Q11. Pointer authentication codes on arm64e                    | [#30](https://github.com/BenLeadbetter/flambe/issues/30) |
-| Q13–Q15. Can Frida spawn a target and lose nothing at exit?    | [#14](https://github.com/BenLeadbetter/flambe/issues/14) |
 | Q21. Where does configuration live, and what goes in it first? | [#23](https://github.com/BenLeadbetter/flambe/issues/23) |

@@ -23,6 +23,11 @@
  *   - the leaf spins rather than sleeps, so sampled stacks actually land in it;
  *   - a worker thread, so thread attribution is exercised rather than assumed;
  *   - call counts printed at exit, so a trace can be checked against ground truth.
+ *
+ * With `--calls N` it is instead a short-lived program, for launch mode: each
+ * of its two threads calls flambe_probe_a N times, and then it ends the way
+ * `--exit` says (see `run_bounded`). It writes its counts to the file
+ * `--report` names, since a launched target's stdout is a pipe Frida holds.
  */
 
 #include <pthread.h>
@@ -54,6 +59,37 @@ static int detour;
 
 /* Frames of flambe_descend above flambe_probe_a. */
 static int depth;
+
+/* With `--calls N`, each thread's calls before the program ends; 0 runs until
+ * a signal. */
+static long bounded_calls;
+
+/* How a bounded run ends. */
+enum exit_mode {
+  EXIT_RETURN, /* return from main */
+  EXIT_EXIT,   /* exit() from main */
+  EXIT_UNDERSCORE, /* _exit() from main, which skips atexit handlers */
+  EXIT_THREAD, /* exit() from the worker while main is still calling */
+  EXIT_ABORT,  /* abort() */
+  EXIT_KILL,   /* SIGKILL to itself */
+};
+static enum exit_mode exit_mode = EXIT_RETURN;
+
+/* Each bounded thread's finished trips through call_probes, each written by
+ * its thread alone. calls_a and the rest are bumped by both threads without
+ * a lock, so they can lose an increment; these cannot, so they are the ground
+ * truth a capture's counts are checked against. */
+static volatile unsigned long long loops_main, loops_worker;
+
+/* With `--exit thread`, main's loops when the worker called exit(). */
+static volatile unsigned long long main_at_exit;
+
+/* Where a bounded run writes its counts, or NULL. */
+static const char *report_path;
+
+/* CLOCK_UPTIME_RAW at the first statement of main, the clock every event in a
+ * capture is stamped with. */
+static unsigned long long main_ns;
 
 __attribute__((noinline)) void flambe_probe_c(void) {
   int i;
@@ -158,10 +194,98 @@ static void *worker(void *arg) {
   return NULL;
 }
 
+/* Write the call counts and main's start to the report file. An atexit
+ * handler, so that with `--exit thread` the counts are read as late as
+ * they can be. */
+static void write_report(void) {
+  FILE *f;
+  if (report_path == NULL)
+    return;
+  f = fopen(report_path, "w");
+  if (f == NULL)
+    return;
+  fprintf(f,
+          "loops main=%llu worker=%llu main_at_exit=%llu main_ns=%llu "
+          "exit_ns=%llu\n",
+          loops_main, loops_worker, main_at_exit, main_ns,
+          (unsigned long long) clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+  fclose(f);
+}
+
+static enum exit_mode parse_exit_mode(const char *mode) {
+  if (strcmp(mode, "exit") == 0)
+    return EXIT_EXIT;
+  if (strcmp(mode, "_exit") == 0)
+    return EXIT_UNDERSCORE;
+  if (strcmp(mode, "thread") == 0)
+    return EXIT_THREAD;
+  if (strcmp(mode, "abort") == 0)
+    return EXIT_ABORT;
+  if (strcmp(mode, "kill") == 0)
+    return EXIT_KILL;
+  return EXIT_RETURN;
+}
+
+static void bounded_loop(volatile unsigned long long *loops) {
+  long i;
+  for (i = 0; i < bounded_calls; i++) {
+    call_probes();
+    *loops += 1;
+  }
+}
+
+static void *bounded_worker(void *arg) {
+  (void) arg;
+  pthread_setname_np("flambe-worker");
+  bounded_loop(&loops_worker);
+  if (exit_mode == EXIT_THREAD) {
+    main_at_exit = loops_main;
+    exit(0);
+  }
+  return NULL;
+}
+
+/* A short-lived run: both threads make their calls, and the program ends the
+ * way `--exit` says. The loop counts are exact for every mode but `thread`,
+ * where main is still calling while the worker exits, so one call of main's
+ * can be under way and not counted. */
+static int run_bounded(void) {
+  pthread_t t;
+  atexit(write_report);
+  pthread_create(&t, NULL, bounded_worker, NULL);
+  if (exit_mode == EXIT_THREAD) {
+    /* NOTE: main never stops; the worker's exit() ends it mid-call. */
+    for (;;) {
+      call_probes();
+      loops_main += 1;
+    }
+  }
+  bounded_loop(&loops_main);
+  pthread_join(t, NULL);
+  switch (exit_mode) {
+  case EXIT_EXIT:
+    exit(0);
+  case EXIT_UNDERSCORE:
+    write_report();
+    _exit(0);
+  case EXIT_ABORT:
+    write_report();
+    abort();
+  case EXIT_KILL:
+    write_report();
+    kill(getpid(), SIGKILL);
+    for (;;)
+      pause();
+  default:
+    return 0;
+  }
+}
+
 int main(int argc, char **argv) {
   pthread_t t;
   int i;
 
+  main_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
   for (i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--fast") == 0)
       work_iterations = 0;
@@ -171,7 +295,15 @@ int main(int argc, char **argv) {
       detour = 1;
     else if (strcmp(argv[i], "--depth") == 0 && i + 1 < argc)
       depth = atoi(argv[++i]);
+    else if (strcmp(argv[i], "--calls") == 0 && i + 1 < argc)
+      bounded_calls = atol(argv[++i]);
+    else if (strcmp(argv[i], "--exit") == 0 && i + 1 < argc)
+      exit_mode = parse_exit_mode(argv[++i]);
+    else if (strcmp(argv[i], "--report") == 0 && i + 1 < argc)
+      report_path = argv[++i];
   }
+  if (bounded_calls > 0)
+    return run_bounded();
 
   signal(SIGINT, on_signal);
   signal(SIGTERM, on_signal);
