@@ -150,4 +150,7 @@ pub enum Action {
     /// The launched program was killed, with what it recorded if a capture
     /// was recording.
     Killed(Option<Arc<acquisition::Capture>>),
+    /// Probes that were waiting for their module went on as it loaded, at
+    /// these addresses.
+    ProbesPlaced(Arc<[(acquisition::ProbeId, u64)]>),
 }

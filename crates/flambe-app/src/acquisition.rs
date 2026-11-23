@@ -88,6 +88,15 @@ pub enum Ended {
     Unresponsive,
 }
 
+/// One drain of the capture being recorded.
+#[derive(Debug, Clone)]
+pub struct Polled {
+    pub capture: Arc<acquisition::Capture>,
+    /// Probes that were waiting for their module and went on as it loaded,
+    /// since the last poll, with their addresses.
+    pub placed: Vec<(acquisition::ProbeId, u64)>,
+}
+
 /// Where a function asked for went, or why it could not go on.
 pub type Placement = (Function, Result<Placed, Arc<str>>);
 
@@ -112,7 +121,7 @@ enum Request {
         reply: Reply<acquisition::CaptureId>,
     },
     Poll {
-        reply: Reply<Option<Arc<acquisition::Capture>>>,
+        reply: Reply<Option<Polled>>,
     },
     Freeze {
         reply: Reply<Arc<acquisition::Capture>>,
@@ -222,7 +231,7 @@ impl Acquisition {
     }
 
     /// Drain and snapshot. `Ok(None)` when nothing is recording.
-    pub async fn poll(&self) -> Result<Option<Arc<acquisition::Capture>>, Failure> {
+    pub async fn poll(&self) -> Result<Option<Polled>, Failure> {
         self.ask(|reply| Request::Poll { reply }).await
     }
 
@@ -655,17 +664,19 @@ fn attach(connector: &Connector, attached: &mut Attached, pid: u32) -> Result<Ta
 
 /// Drain the capture being recorded, timing the drain. `None` if nothing is
 /// recording.
-fn poll(
-    attached: &mut Attached,
-    polls: &mut PollTimes,
-) -> Result<Option<Arc<acquisition::Capture>>, Failure> {
+fn poll(attached: &mut Attached, polls: &mut PollTimes) -> Result<Option<Polled>, Failure> {
     let result = match attached.as_mut() {
         Some((session, span)) if session.is_recording() => {
             let _entered = span.enter();
             let began = Instant::now();
             let result = session.poll();
             polls.times.push(began.elapsed());
-            result.map(Some)
+            result.map(|capture| {
+                Some(Polled {
+                    capture,
+                    placed: session.take_placed(),
+                })
+            })
         }
         _ => Ok(None),
     };

@@ -27,7 +27,7 @@ pub mod model;
 pub mod reducer;
 pub mod viewport;
 
-pub use acquisition::{Acquisition, Connector, Ended, Failure, Launched, Launcher, Placed};
+pub use acquisition::{Acquisition, Connector, Ended, Failure, Launched, Launcher, Placed, Polled};
 pub use action::{Action, Op};
 pub use browser::Browser;
 pub use callstack::{CallStack, FrameRef};

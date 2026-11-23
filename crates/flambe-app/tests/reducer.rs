@@ -1832,3 +1832,27 @@ fn a_quit_while_launching_kills_the_program_once_it_is_up() {
     assert_eq!(commands, [Command::Kill]);
     assert_eq!(model.phase, Phase::Killing);
 }
+
+#[test]
+fn a_waiting_probe_placed_as_its_library_loads_is_on() {
+    let (model, _) = run(
+        choosing(),
+        [
+            Action::InstrumentAll([0x10, 0x20].into()),
+            Action::Launch,
+            launched(&[
+                (at(0x10), Ok(Placed::Waiting(ProbeId(1)))),
+                (at(0x20), Ok(Placed::Waiting(ProbeId(2)))),
+            ]),
+            Action::ProbesPlaced([(ProbeId(2), 0x1_0000_2000)].into()),
+        ],
+    );
+    assert_eq!(
+        model.instrumented.get(&at(0x10)),
+        Some(&Probe::Waiting(ProbeId(1)))
+    );
+    assert_eq!(
+        model.instrumented.get(&at(0x20)),
+        Some(&Probe::On(ProbeId(2)))
+    );
+}

@@ -423,6 +423,13 @@ type Script = Arc<Mutex<Vec<acquisition::testing::Scripted>>>;
 /// set to launch and `main` at 0x1000 in it, and the script of the program
 /// it launched last.
 async fn launching_store() -> (Store, Arc<Mutex<Option<Script>>>) {
+    launching_store_listing(None).await
+}
+
+/// [`launching_store`], its functions listed as `module`'s if given.
+async fn launching_store_listing(
+    module: Option<&'static str>,
+) -> (Store, Arc<Mutex<Option<Script>>>) {
     start_executor();
     let script: Arc<Mutex<Option<Script>>> = Arc::default();
     let launched = script.clone();
@@ -436,12 +443,13 @@ async fn launching_store() -> (Store, Arc<Mutex<Option<Script>>>) {
     )
     .expect("acquisition thread");
     let mut deps = Deps::new(acquisition);
-    deps.functions = Arc::new(|module| {
+    deps.functions = Arc::new(move |read| {
         let entry = acquisition::FunctionEntry {
             name: "main".into(),
             address: 0x1000,
         };
-        Ok(acquisition::FunctionList::new(module.name.clone(), vec![entry]).with_base(module.base))
+        let name = module.map_or_else(|| read.name.clone(), Arc::from);
+        Ok(acquisition::FunctionList::new(name, vec![entry]).with_base(read.base))
     });
     let store = store(deps);
 
@@ -558,4 +566,36 @@ async fn a_launch_that_fails_says_why() {
     let model = wait_until(&store, "the failure", |m| m.notice.is_some()).await;
     assert_eq!(model.phase, Phase::Detached);
     assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Error));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_function_in_a_library_not_yet_loaded_waits_then_goes_on() {
+    let (store, script) = launching_store_listing(Some("libplugin.dylib")).await;
+    store.dispatch(Action::Instrument(0x1000));
+    store.dispatch(Action::Launch);
+    let model = wait_until(&store, "the run", |m| m.phase.is_recording()).await;
+    let plugin = app::Function {
+        module: "libplugin.dylib".into(),
+        offset: 0x1000,
+    };
+    let Some(&Probe::Waiting(probe)) = model.instrumented.get(&plugin) else {
+        panic!("waiting for its library: {:?}", model.instrumented);
+    };
+
+    let script = script
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("a program was launched");
+    script
+        .lock()
+        .unwrap()
+        .push(acquisition::testing::Scripted::ProbePlaced {
+            probe: probe.0,
+            address: BASE + 0x8000,
+        });
+    wait_until(&store, "the library to load", |m| {
+        m.instrumented.get(&plugin) == Some(&Probe::On(probe))
+    })
+    .await;
 }

@@ -104,6 +104,10 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
             killed(&mut model, capture);
             None
         }
+        Action::ProbesPlaced(placed) => {
+            probes_placed(&mut model, &placed);
+            None
+        }
         Action::Focus(pane) => {
             focus(&mut model, pane);
             None
@@ -592,6 +596,23 @@ fn instrumented(model: &mut Model, function: Function, placed: Placed) {
     model.instrumented.insert_mut(function, probe);
 }
 
+/// Waiting probes went on as their module loaded.
+fn probes_placed(model: &mut Model, placed: &[(acquisition::ProbeId, u64)]) {
+    let waiting: Vec<(Function, acquisition::ProbeId)> = model
+        .instrumented
+        .iter()
+        .filter_map(|(function, probe)| match probe {
+            Probe::Waiting(probe) => Some((function.clone(), *probe)),
+            _ => None,
+        })
+        .collect();
+    for (function, probe) in waiting {
+        if placed.iter().any(|(p, _)| *p == probe) {
+            model.instrumented.insert_mut(function, Probe::On(probe));
+        }
+    }
+}
+
 /// A probe could not go in: the function leaves the instrumented set.
 fn instrument_failed(model: &mut Model, function: Function, message: Arc<str>) {
     if model.instrumented.get(&function) == Some(&Probe::Adding) {
@@ -982,7 +1003,12 @@ async fn poll(context: &uniflow::Context<Action, Deps>, acquisition: &Acquisitio
     loop {
         let began = Instant::now();
         match acquisition.poll().await {
-            Ok(Some(capture)) => context.dispatch(Action::CaptureAdvanced(capture)),
+            Ok(Some(polled)) => {
+                context.dispatch(Action::CaptureAdvanced(polled.capture));
+                if !polled.placed.is_empty() {
+                    context.dispatch(Action::ProbesPlaced(polled.placed.into()));
+                }
+            }
             // Not recording any more: the freeze has happened.
             Ok(None) => return,
             Err(failure) => {
