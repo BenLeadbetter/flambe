@@ -200,7 +200,17 @@ pub enum Intent {
         #[serde(default)]
         env: Vec<String>,
     },
-    /// Detach and exit.
+    /// Run the launch config's program (see `SetLaunch`). It starts
+    /// suspended; the instrumented set goes on, a capture starts, and only
+    /// then does it run, so the capture holds every call from its first
+    /// instruction to its exit. Then the phase is `Exited`, with the capture
+    /// kept. After it has exited this runs it again, with the same set: a
+    /// function is kept by where it is in its module, the same in every run.
+    Launch,
+    /// End the program Flambé launched, at once, keeping what it recorded.
+    /// A process Flambé attached to is not its to end.
+    Kill,
+    /// Detach and exit. A program Flambé launched is killed.
     Quit,
 }
 
@@ -257,6 +267,8 @@ impl From<Intent> for Action {
                 cwd,
                 env,
             } => Action::SetLaunch(crate::launch::spec(&program, &args, cwd.as_deref(), &env)),
+            Intent::Launch => Action::Launch,
+            Intent::Kill => Action::Kill,
             Intent::Quit => Action::Quit,
         }
     }

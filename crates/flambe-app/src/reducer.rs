@@ -17,7 +17,7 @@ use flambe_acquisition as acquisition;
 
 use crate::{
     acquisition::Placed,
-    acquisition::{Acquisition, Failure},
+    acquisition::{Acquisition, Ended, Failure, Launched},
     action::{Action, Op},
     browser::{self, Shown},
     callstack::{CallStack, FrameRef},
@@ -48,6 +48,14 @@ pub enum Command {
     /// Read the launch config's program's functions from disk, with no
     /// process.
     ReadProgram(Arc<str>),
+    /// Launch `spec`'s program with `functions` on it, recording, and watch
+    /// for it to end.
+    Launch {
+        spec: acquisition::LaunchSpec,
+        functions: Vec<Function>,
+    },
+    /// Kill the program Flambé launched, freezing what it recorded.
+    Kill,
     /// Find the functions `filter` shows, searching those `within` lists.
     /// `scan` is the answer's ticket: see [`crate::Browser::scan`].
     Filter {
@@ -81,8 +89,19 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
             None
         }
         Action::AcquisitionFailed { op, message } => acquisition_failed(&mut model, op, message),
-        Action::SessionEnded { message, capture } => {
-            session_ended(&mut model, message, capture);
+        Action::SessionEnded {
+            message,
+            capture,
+            why,
+        } => {
+            session_ended(&mut model, message, capture, why);
+            None
+        }
+        Action::Launch => launch(&mut model),
+        Action::Launched(launched) => launch_done(&mut model, launched),
+        Action::Kill => kill(&mut model),
+        Action::Killed(capture) => {
+            killed(&mut model, capture);
             None
         }
         Action::Focus(pane) => {
@@ -198,7 +217,7 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
 
 /// Attach to `pid`, unless a process is attached already.
 fn attach(model: &mut Model, pid: u32) -> Option<Command> {
-    if model.phase != Phase::Detached {
+    if !model.phase.is_unattached() {
         model.notice = Some(Notice::warning("already attached to a process"));
         return None;
     }
@@ -222,7 +241,7 @@ fn set_launch(
             return None;
         }
     };
-    if model.phase != Phase::Detached {
+    if !model.phase.is_unattached() {
         model.notice = Some(Notice::warning(
             "a process is attached: stop it before setting what to launch",
         ));
@@ -267,10 +286,118 @@ fn toggle_recording(model: &mut Model) -> Option<Command> {
             model.notice = Some(Notice::warning("not attached to a process"));
             None
         }
-        // A start, freeze, attach or detach is already in flight. Asking
-        // again would race it.
+        Phase::Exited { .. } => {
+            model.notice = Some(Notice::warning(
+                "the program has exited: launch it to run it again",
+            ));
+            None
+        }
+        // A start, freeze, attach, launch, kill or detach is already in
+        // flight. Asking again would race it.
         _ => None,
     }
+}
+
+/// Run the launch config's program, with the instrumented set on it from its
+/// first instruction.
+fn launch(model: &mut Model) -> Option<Command> {
+    if !model.phase.is_unattached() {
+        model.notice = Some(Notice::warning("a process is attached already"));
+        return None;
+    }
+    if model.launch.program.is_empty() {
+        model.notice = Some(Notice::warning("no program to launch: set one first"));
+        return None;
+    }
+    // NOTE: with nothing attached, every function in the set is only chosen.
+    let functions: Vec<Function> = model.instrumented.keys().cloned().collect();
+    for function in &functions {
+        model
+            .instrumented
+            .insert_mut(function.clone(), Probe::Adding);
+    }
+    model.phase = Phase::Launching;
+    model.notice = None;
+    Some(Command::Launch {
+        spec: model.launch.clone(),
+        functions,
+    })
+}
+
+/// The program is running, with what could be placed of the set on it, and a
+/// capture recording since before its first instruction. A quit asked for
+/// meanwhile kills it.
+fn launch_done(model: &mut Model, launched: Launched) -> Option<Command> {
+    if model.phase != Phase::Launching {
+        return None;
+    }
+    model.target = Some(launched.target);
+    let mut unplaced = None;
+    for (function, result) in launched.placed.iter() {
+        match result {
+            Ok(placed) => instrumented(model, function.clone(), *placed),
+            Err(message) => {
+                model.instrumented.remove_mut(function);
+                unplaced = Some(format!("{function} could not be instrumented: {message}"));
+            }
+        }
+    }
+    relist(model);
+    if model.quitting {
+        model.phase = Phase::Killing;
+        return Some(Command::Kill);
+    }
+    begin_recording(model, launched.capture);
+    // NOTE: after the recording begins, which clears the notice.
+    model.notice = unplaced.map(Notice::warning);
+    Some(Command::Poll)
+}
+
+/// End the program Flambé launched. A process it attached to is not its to
+/// end.
+fn kill(model: &mut Model) -> Option<Command> {
+    if !model.launched() {
+        model.notice = Some(Notice::warning(
+            "only a program Flambé launched can be killed",
+        ));
+        return None;
+    }
+    match model.phase {
+        Phase::Idle | Phase::Starting | Phase::Recording { .. } | Phase::Freezing => {
+            model.phase = Phase::Killing;
+            Some(Command::Kill)
+        }
+        _ => None,
+    }
+}
+
+/// The launched program was killed: it has exited, with what it recorded.
+fn killed(model: &mut Model, capture: Option<Arc<acquisition::Capture>>) {
+    if model.phase != Phase::Killing {
+        return;
+    }
+    let pid = program_ended(model, capture);
+    model.phase = Phase::Exited { pid };
+}
+
+/// A program Flambé launched has ended: keep its capture, and its set and
+/// functions for running it again. Returns its pid.
+fn program_ended(model: &mut Model, capture: Option<Arc<acquisition::Capture>>) -> u32 {
+    let pid = model.target.take().map_or(0, |target| target.pid);
+    let mut chosen = rpds::HashTrieMapSync::new_sync();
+    for (function, probe) in model.instrumented.iter() {
+        // NOTE: one on its way out is out.
+        if !matches!(probe, Probe::Removing(_)) {
+            chosen.insert_mut(function.clone(), Probe::Chosen);
+        }
+    }
+    model.instrumented = chosen;
+    relist(model);
+    if capture.is_some() {
+        model.capture = capture;
+        model.viewport = Viewport::Fit;
+    }
+    pid
 }
 
 /// Recording began: drop the last capture and what was selected in it, follow
@@ -279,6 +406,13 @@ fn recording_started(model: &mut Model, id: acquisition::CaptureId) -> Option<Co
     if model.phase != Phase::Starting {
         return None;
     }
+    begin_recording(model, id);
+    Some(Command::Poll)
+}
+
+/// Record capture `id`: drop the last capture and what was selected in it,
+/// and follow the new one.
+fn begin_recording(model: &mut Model, id: acquisition::CaptureId) {
     model.phase = Phase::Recording { capture: id };
     model.capture = None;
     model.selected = None;
@@ -287,7 +421,6 @@ fn recording_started(model: &mut Model, id: acquisition::CaptureId) -> Option<Co
         per_column: viewport::DEFAULT,
     };
     model.notice = None;
-    Some(Command::Poll)
 }
 
 /// Take a snapshot of the capture being recorded, if it is newer than the one
@@ -318,7 +451,13 @@ fn acquisition_failed(model: &mut Model, op: Op, message: Arc<str>) -> Option<Co
             forget_target(model);
             None
         }
-        Op::Start | Op::Freeze => {
+        Op::Launch => {
+            model.phase = Phase::Detached;
+            model.target = None;
+            program_ended(model, None);
+            None
+        }
+        Op::Start | Op::Freeze | Op::Kill => {
             model.phase = Phase::Idle;
             None
         }
@@ -336,8 +475,25 @@ fn acquisition_failed(model: &mut Model, op: Op, message: Arc<str>) -> Option<Co
 /// any.
 ///
 /// Acquisition has already let go of the target, so there is nothing to
-/// detach. A quit waiting on a detach finishes here.
-fn session_ended(model: &mut Model, message: Arc<str>, capture: Option<Arc<acquisition::Capture>>) {
+/// detach. A quit waiting on a detach finishes here. A program Flambé
+/// launched that exits has done what it was run to do: it is no error.
+fn session_ended(
+    model: &mut Model,
+    message: Arc<str>,
+    capture: Option<Arc<acquisition::Capture>>,
+    why: Ended,
+) {
+    if model.launched() {
+        let pid = program_ended(model, capture);
+        model.phase = match why {
+            Ended::Exited => Phase::Exited { pid },
+            Ended::Unresponsive => {
+                model.notice = Some(Notice::error(message));
+                Phase::Detached
+            }
+        };
+        return;
+    }
     model.notice = Some(Notice::error(message));
     model.phase = Phase::Detached;
     forget_target(model);
@@ -654,15 +810,20 @@ fn functions_at(model: &mut Model, addresses: &[u64]) -> Vec<Function> {
 /// again if only it is listed. Those already in it, or on their way in or out,
 /// are left alone.
 fn instrument(model: &mut Model, addresses: &[u64]) -> Option<Command> {
-    if model.phase == Phase::Detached && model.functions.loaded().is_some() {
+    if model.phase.is_unattached() && model.functions.loaded().is_some() {
         choose(model, addresses);
         return None;
     }
-    if matches!(
-        model.phase,
-        Phase::Detached | Phase::Attaching { .. } | Phase::Detaching
-    ) {
-        model.notice = Some(Notice::warning("not attached to a process"));
+    let busy = match model.phase {
+        Phase::Launching => Some("the program is starting"),
+        Phase::Killing => Some("the program is being killed"),
+        Phase::Detached | Phase::Exited { .. } | Phase::Attaching { .. } | Phase::Detaching => {
+            Some("not attached to a process")
+        }
+        _ => None,
+    };
+    if let Some(busy) = busy {
+        model.notice = Some(Notice::warning(busy));
         return None;
     }
     let mut adding = Vec::new();
@@ -712,14 +873,22 @@ fn uninstrument(model: &mut Model, addresses: &[u64]) -> Option<Command> {
     (!removing.is_empty()).then_some(Command::Uninstrument(removing))
 }
 
+/// Let go of the process. One Flambé launched is killed: its output is on
+/// pipes Flambé holds, and Flambé started it.
 fn detach(model: &mut Model) -> Option<Command> {
     match model.phase {
+        Phase::Idle | Phase::Starting | Phase::Recording { .. } | Phase::Freezing
+            if model.launched() =>
+        {
+            model.phase = Phase::Killing;
+            Some(Command::Kill)
+        }
         Phase::Idle | Phase::Starting | Phase::Recording { .. } | Phase::Freezing => {
             model.phase = Phase::Detaching;
             Some(Command::Detach)
         }
-        // Attaching: the reply decides (see `Attached`). Detached or
-        // Detaching: nothing to do.
+        // Attaching or Launching: the reply decides (see `Attached` and
+        // `Launched`). Otherwise there is nothing to do.
         _ => None,
     }
 }
@@ -762,6 +931,13 @@ pub fn effect(command: Command) -> uniflow::Effect<Action, Deps> {
                     load_functions(&acquisition, read).await,
                 ));
             }
+            Command::Launch { spec, functions } => {
+                run_launched(&context, &acquisition, spec, functions).await
+            }
+            Command::Kill => context.dispatch(match acquisition.kill().await {
+                Ok(capture) => Action::Killed(capture),
+                Err(failure) => failed(Op::Kill, failure),
+            }),
             Command::ReadProgram(program) => {
                 let read = context.deps().functions.clone();
                 let result = read_program(read, Arc::clone(&program)).await;
@@ -781,6 +957,23 @@ pub fn effect(command: Command) -> uniflow::Effect<Action, Deps> {
             }
         }
     })
+}
+
+/// Launch the program, then watch it: once it has gone while nothing was
+/// recording, say so.
+async fn run_launched(
+    context: &uniflow::Context<Action, Deps>,
+    acquisition: &Acquisition,
+    spec: acquisition::LaunchSpec,
+    functions: Vec<Function>,
+) {
+    match acquisition.launch(spec, functions).await {
+        Ok(launched) => context.dispatch(Action::Launched(launched)),
+        Err(failure) => return context.dispatch(failed(Op::Launch, failure)),
+    }
+    if let Err(failure) = acquisition.watch().await {
+        context.dispatch(failed(Op::Poll, failure));
+    }
 }
 
 /// Poll the capture every [`POLL_INTERVAL`] until it stops recording, and
@@ -1026,7 +1219,15 @@ fn on_threads<T: Send>(threads: usize, work: impl Fn(usize) -> T + Sync) -> Vec<
 fn failed_probe(failure: Failure, probe: impl FnOnce(Arc<str>) -> Action) -> Action {
     match failure {
         Failure::Failed(message) => probe(message),
-        Failure::Ended { message, capture } => Action::SessionEnded { message, capture },
+        Failure::Ended {
+            message,
+            capture,
+            why,
+        } => Action::SessionEnded {
+            message,
+            capture,
+            why,
+        },
     }
 }
 
@@ -1034,6 +1235,14 @@ fn failed_probe(failure: Failure, probe: impl FnOnce(Arc<str>) -> Action) -> Act
 fn failed(op: Op, failure: Failure) -> Action {
     match failure {
         Failure::Failed(message) => Action::AcquisitionFailed { op, message },
-        Failure::Ended { message, capture } => Action::SessionEnded { message, capture },
+        Failure::Ended {
+            message,
+            capture,
+            why,
+        } => Action::SessionEnded {
+            message,
+            capture,
+            why,
+        },
     }
 }

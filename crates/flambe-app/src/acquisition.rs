@@ -25,7 +25,11 @@ use flambe_acquisition as acquisition;
 
 use acquisition::AcquisitionError;
 
-use crate::model::{Function, Target};
+use crate::model::{Function, Target, TargetKind};
+
+/// How often, with nothing recording, the thread checks that a launched
+/// target is still there: no drain would notice it go.
+const WATCH_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Where a probe went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +53,14 @@ pub use acquisition::process::{Process, processes_named};
 pub type Connector =
     Arc<dyn Fn(u32) -> Result<acquisition::Session, AcquisitionError> + Send + Sync>;
 
+/// How a program is launched. [`Session::launch`](flambe_acquisition::Session::launch)
+/// in the binary; a session over `FakeBackend::launched` in tests.
+pub type Launcher = Arc<
+    dyn Fn(&acquisition::LaunchSpec) -> Result<acquisition::Session, AcquisitionError>
+        + Send
+        + Sync,
+>;
+
 /// An acquisition failure, as the model will show it. Errors are transient, but
 /// these go straight into a `Notice`, so the message is an `Arc<str>` from the
 /// start.
@@ -62,7 +74,31 @@ pub enum Failure {
     Ended {
         message: Arc<str>,
         capture: Option<Arc<acquisition::Capture>>,
+        why: Ended,
     },
+}
+
+/// Why a session ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// The target has gone: it exited, or was killed. For a program Flambé
+    /// launched, that is how a run ends.
+    Exited,
+    /// The target stopped answering, and was given up on.
+    Unresponsive,
+}
+
+/// Where a function asked for went, or why it could not go on.
+pub type Placement = (Function, Result<Placed, Arc<str>>);
+
+/// A program launched: what [`Acquisition::launch`] reports.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Launched {
+    pub target: Target,
+    /// The capture started before it ran.
+    pub capture: acquisition::CaptureId,
+    /// Where each function asked for went, or why it could not.
+    pub placed: Arc<[Placement]>,
 }
 
 type Reply<T> = oneshot::Sender<Result<T, Failure>>;
@@ -95,6 +131,20 @@ enum Request {
     Detach {
         reply: oneshot::Sender<()>,
     },
+    Launch {
+        spec: acquisition::LaunchSpec,
+        functions: Vec<Function>,
+        reply: Reply<Launched>,
+    },
+    Kill {
+        reply: Reply<Option<Arc<acquisition::Capture>>>,
+    },
+    /// Answered once the session ends: with how, if it went while nothing
+    /// was recording, which only this notices; with `Ok` if anything else let
+    /// go of it, and said so itself.
+    Watch {
+        reply: Reply<()>,
+    },
 }
 
 /// A handle to the acquisition thread. Clone it freely: every clone talks to
@@ -105,19 +155,62 @@ pub struct Acquisition {
 }
 
 impl Acquisition {
-    /// Start the acquisition thread.
+    /// Start the acquisition thread, which can attach but not launch.
     pub fn spawn(connector: Connector) -> std::io::Result<Acquisition> {
+        let cannot: Launcher = Arc::new(|spec| {
+            Err(AcquisitionError::Launch {
+                program: spec.program.to_string(),
+                message: "launching is not supported here".into(),
+            })
+        });
+        Acquisition::spawn_with(connector, cannot)
+    }
+
+    /// Start the acquisition thread, attaching through `connector` and
+    /// launching through `launcher`.
+    pub fn spawn_with(connector: Connector, launcher: Launcher) -> std::io::Result<Acquisition> {
         let (requests, inbox) = mpsc::channel();
         std::thread::Builder::new()
             .name("flambe-acquisition".into())
-            .spawn(move || run(connector, inbox))?;
+            .spawn(move || run(connector, launcher, inbox))?;
         Ok(Acquisition { requests })
     }
 
-    /// The production service: attaches with the platform's default backend.
+    /// The production service: attaches and launches with the platform's
+    /// default backend.
     #[cfg(target_os = "macos")]
     pub fn live() -> std::io::Result<Acquisition> {
-        Acquisition::spawn(Arc::new(acquisition::Session::attach))
+        Acquisition::spawn_with(
+            Arc::new(acquisition::Session::attach),
+            Arc::new(acquisition::Session::launch),
+        )
+    }
+
+    /// Launch `spec`'s program suspended, place `functions` on it, start a
+    /// capture, then let it run.
+    pub async fn launch(
+        &self,
+        spec: acquisition::LaunchSpec,
+        functions: Vec<Function>,
+    ) -> Result<Launched, Failure> {
+        self.ask(|reply| Request::Launch {
+            spec,
+            functions,
+            reply,
+        })
+        .await
+    }
+
+    /// Kill the program Flambé launched, freezing what it recorded.
+    pub async fn kill(&self) -> Result<Option<Arc<acquisition::Capture>>, Failure> {
+        self.ask(|reply| Request::Kill { reply }).await
+    }
+
+    /// Wait for the session to end: `Err` with how if it went while nothing
+    /// was recording, which no other call would notice; `Ok` if something else
+    /// let go of it and reported that.
+    pub async fn watch(&self) -> Result<(), Failure> {
+        self.ask(|reply| Request::Watch { reply }).await
     }
 
     pub async fn attach(&self, pid: u32) -> Result<Target, Failure> {
@@ -203,14 +296,28 @@ fn settle<T>(
         return Err(failure(e));
     };
     let _entered = span.enter();
-    tracing::error!(critical = true, "{what}: {e}; ending the session");
+    let why = ended(&e);
+    if why == Ended::Exited {
+        tracing::info!("{what}: {e}; ending the session");
+    } else {
+        tracing::error!(critical = true, "{what}: {e}; ending the session");
+    }
     let capture = session.is_recording().then(|| session.freeze_drained());
     drop(session);
     tracing::info!("detached");
     Err(Failure::Ended {
         message: e.to_string().into(),
         capture,
+        why,
     })
+}
+
+/// Why `e`, an error that ends the session, ended it.
+fn ended(e: &AcquisitionError) -> Ended {
+    match e {
+        AcquisitionError::Unresponsive { .. } => Ended::Unresponsive,
+        _ => Ended::Exited,
+    }
 }
 
 /// How long each poll of one capture took, reported when it freezes.
@@ -252,14 +359,41 @@ impl PollTimes {
 }
 
 /// The thread body. Owns the session for its whole life.
-fn run(connector: Connector, inbox: mpsc::Receiver<Request>) {
+fn run(connector: Connector, launcher: Launcher, inbox: mpsc::Receiver<Request>) {
     let mut attached: Attached = None;
     let mut polls = PollTimes::default();
+    let mut watcher: Option<Reply<()>> = None;
 
     // NOTE: a failed `send` on a reply means the effect waiting for it was
     // dropped. Nothing is listening, so there is nothing to tell.
-    while let Ok(request) = inbox.recv() {
+    loop {
+        let request = match next(&inbox, watcher.is_some()) {
+            Next::Request(request) => request,
+            Next::Quiet => {
+                watch(&mut attached, &mut watcher);
+                continue;
+            }
+            Next::Closed => return,
+        };
         match request {
+            Request::Launch {
+                spec,
+                functions,
+                reply,
+            } => {
+                let result = launch(&launcher, &mut attached, &mut polls, &spec, functions);
+                let _ = reply.send(result);
+            }
+            Request::Kill { reply } => {
+                let _ = reply.send(kill(&mut attached, &mut polls));
+            }
+            Request::Watch { reply } => {
+                // NOTE: one watcher at a time; one it replaces is told
+                // nothing it has to act on.
+                if let Some(old) = watcher.replace(reply) {
+                    let _ = old.send(Ok(()));
+                }
+            }
             Request::Attach { pid, reply } => {
                 let _ = reply.send(attach(&connector, &mut attached, pid));
             }
@@ -314,7 +448,165 @@ fn run(connector: Connector, inbox: mpsc::Receiver<Request>) {
                 let _ = reply.send(());
             }
         }
+        // Whatever let go of the session has said so to its caller.
+        if attached.is_none()
+            && let Some(watcher) = watcher.take()
+        {
+            let _ = watcher.send(Ok(()));
+        }
     }
+}
+
+/// What the thread has to do next.
+enum Next {
+    Request(Request),
+    /// Nothing asked for a while, and a session is being watched.
+    Quiet,
+    Closed,
+}
+
+/// The next request, or with a session being watched, [`Next::Quiet`] after
+/// [`WATCH_INTERVAL`] of none.
+fn next(inbox: &mpsc::Receiver<Request>, watching: bool) -> Next {
+    if !watching {
+        return inbox.recv().map_or(Next::Closed, Next::Request);
+    }
+    match inbox.recv_timeout(WATCH_INTERVAL) {
+        Ok(request) => Next::Request(request),
+        Err(mpsc::RecvTimeoutError::Timeout) => Next::Quiet,
+        Err(mpsc::RecvTimeoutError::Disconnected) => Next::Closed,
+    }
+}
+
+/// Check that the watched session's target is still there while nothing is
+/// recording, and if it has gone, let go of the session and say so.
+fn watch(attached: &mut Attached, watcher: &mut Option<Reply<()>>) {
+    let Some((session, span)) = attached.as_mut() else {
+        return;
+    };
+    // NOTE: while recording, the poll loop's drains notice it go.
+    if session.is_recording() {
+        return;
+    }
+    let result = span.in_scope(|| session.alive());
+    let Err(e) = result else {
+        return;
+    };
+    let result = settle(attached, Err::<(), _>(e), "the target");
+    if let (Err(failure @ Failure::Ended { .. }), Some(watcher)) = (result, watcher.take()) {
+        let _ = watcher.send(Err(failure));
+    }
+}
+
+/// Launch `spec` through `launcher`, unless a process is attached already:
+/// suspended, with `functions` placed and a capture started, then let run.
+///
+/// A failure before it runs drops the session, and with it the program,
+/// which is killed rather than left suspended.
+fn launch(
+    launcher: &Launcher,
+    attached: &mut Attached,
+    polls: &mut PollTimes,
+    spec: &acquisition::LaunchSpec,
+    functions: Vec<Function>,
+) -> Result<Launched, Failure> {
+    if attached.is_some() {
+        return Err(Failure::Failed("already attached to a process".into()));
+    }
+    let mut session = launcher(spec).map_err(|e| {
+        tracing::error!(program = %spec.program, "could not launch: {e}");
+        failure(e)
+    })?;
+    let span = tracing::info_span!("session", pid = session.pid());
+    let placed = span.in_scope(|| place_all(&mut session, spec, functions));
+    let started = span.in_scope(|| {
+        let capture = session.start_capture()?;
+        polls.start();
+        session.resume()?;
+        Ok::<_, AcquisitionError>(capture)
+    });
+    let capture = started.map_err(|e| {
+        span.in_scope(|| tracing::error!("could not start the launched program: {e}"));
+        failure(e)
+    })?;
+    let target = Target {
+        pid: session.pid(),
+        backend: session.backend_info().clone(),
+        kind: TargetKind::Launched,
+    };
+    span.in_scope(|| tracing::info!(program = %spec.program, "launched and running"));
+    *attached = Some((session, span));
+    Ok(Launched {
+        target,
+        capture,
+        placed: placed.into(),
+    })
+}
+
+/// Place each of `functions` on the launched, suspended program: on, or
+/// waiting for its module. One that cannot be placed says why, and the rest
+/// go on.
+fn place_all(
+    session: &mut acquisition::Session,
+    spec: &acquisition::LaunchSpec,
+    functions: Vec<Function>,
+) -> Vec<Placement> {
+    let main = main_module_alias(session, spec);
+    functions
+        .into_iter()
+        .map(|function| {
+            let spec = match &main {
+                Some((file, main)) if function.module == *file => Function {
+                    module: Arc::clone(main),
+                    ..function.clone()
+                }
+                .spec(),
+                _ => function.spec(),
+            };
+            let result = session
+                .instrument_when_loaded(&spec)
+                .map(placed)
+                .map_err(|e| Arc::from(e.to_string()));
+            (function, result)
+        })
+        .collect()
+}
+
+/// When the program's file and its main module go by different names, the
+/// file's and the module's: functions chosen from the file are the module's.
+fn main_module_alias(
+    session: &acquisition::Session,
+    spec: &acquisition::LaunchSpec,
+) -> Option<(Arc<str>, Arc<str>)> {
+    let path = std::fs::canonicalize(&*spec.program).ok()?;
+    let file: Arc<str> = path.file_name()?.to_string_lossy().into();
+    let main = session.main_module()?.name;
+    if main == file {
+        return None;
+    }
+    tracing::warn!(%file, module = %main, "the program's main module is not named as its file");
+    Some((file, main))
+}
+
+/// Kill the launched program, and freeze what it recorded. The session is
+/// let go of either way.
+fn kill(
+    attached: &mut Attached,
+    polls: &mut PollTimes,
+) -> Result<Option<Arc<acquisition::Capture>>, Failure> {
+    let result = in_session(attached, |session| session.kill());
+    settle(attached, result, "could not kill the launched program")?;
+    let Some((mut session, span)) = attached.take() else {
+        return Ok(None);
+    };
+    let _entered = span.enter();
+    let capture = session.is_recording().then(|| {
+        polls.report();
+        session.freeze_drained()
+    });
+    drop(session);
+    tracing::info!("killed, and let go");
+    Ok(capture)
 }
 
 /// Where the session put a probe, as the model hears it.
@@ -354,6 +646,7 @@ fn attach(connector: &Connector, attached: &mut Attached, pid: u32) -> Result<Ta
     let target = Target {
         pid,
         backend: session.backend_info().clone(),
+        kind: TargetKind::Attached,
     };
     span.in_scope(|| tracing::info!(backend = %target.backend.name, "attached"));
     *attached = Some((session, span));

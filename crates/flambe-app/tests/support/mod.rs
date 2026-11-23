@@ -28,6 +28,7 @@ pub fn target(session: &acquisition::Session) -> Target {
     Target {
         pid: session.pid(),
         backend: session.backend_info().clone(),
+        kind: app::TargetKind::Attached,
     }
 }
 

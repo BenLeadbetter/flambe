@@ -665,6 +665,7 @@ fn a_session_ending_keeps_the_capture_and_lets_a_waiting_quit_finish() {
         [Action::SessionEnded {
             message: "the target process (pid 4242) has exited".into(),
             capture: Some(frozen.clone()),
+            why: app::Ended::Exited,
         }],
     );
     assert_eq!(commands, []);
@@ -1174,6 +1175,7 @@ fn losing_the_target_forgets_its_functions_and_probes_but_not_the_filter() {
             Action::SessionEnded {
                 message: "gone".into(),
                 capture: None,
+                why: app::Ended::Exited,
             },
         ],
     );
@@ -1600,4 +1602,233 @@ fn a_new_program_empties_the_set_chosen_in_the_last() {
 fn attaching_drops_functions_chosen_for_the_program_to_launch() {
     let (model, _) = run(choosing(), [Action::Instrument(0x10), Action::Attach(4242)]);
     assert!(model.instrumented.is_empty());
+}
+
+// ── Launching a program, running it to its exit, and killing it ──────────────
+
+/// What a launch reports: a launched target, a capture recording, and where
+/// each function went.
+fn launched(placed: &[(Function, Result<Placed, &str>)]) -> Action {
+    let mut session = support::session();
+    let capture = session.start_capture().expect("start capture");
+    Action::Launched(app::Launched {
+        target: app::Target {
+            pid: 777,
+            backend: session.backend_info().clone(),
+            kind: app::TargetKind::Launched,
+        },
+        capture,
+        placed: placed
+            .iter()
+            .map(|(f, r)| (f.clone(), r.map_err(Arc::from)))
+            .collect(),
+    })
+}
+
+fn on(probe: u32) -> Result<Placed, &'static str> {
+    Ok(Placed::On {
+        probe: ProbeId(probe),
+        address: 0x1_0000_0000 + u64::from(probe),
+    })
+}
+
+/// `choosing`, with 0x10 chosen, launched and running.
+fn running() -> Model {
+    let (model, commands) = run(
+        choosing(),
+        [
+            Action::Instrument(0x10),
+            Action::Launch,
+            launched(&[(at(0x10), on(1))]),
+        ],
+    );
+    assert_eq!(commands.last(), Some(&Command::Poll));
+    assert!(model.phase.is_recording());
+    model
+}
+
+#[test]
+fn launching_places_the_chosen_set_and_records_from_the_start() {
+    let (model, commands) = run(choosing(), [Action::Instrument(0x10), Action::Launch]);
+    assert_eq!(
+        commands,
+        [Command::Launch {
+            spec: model.launch.clone(),
+            functions: vec![at(0x10)],
+        }]
+    );
+    assert_eq!(model.phase, Phase::Launching);
+    assert_eq!(model.instrumented.get(&at(0x10)), Some(&Probe::Adding));
+
+    let (model, commands) = run(model, [launched(&[(at(0x10), on(1))])]);
+    assert_eq!(commands, [Command::Poll]);
+    assert!(model.phase.is_recording());
+    assert!(model.launched());
+    assert_eq!(
+        model.instrumented.get(&at(0x10)),
+        Some(&Probe::On(ProbeId(1)))
+    );
+}
+
+#[test]
+fn a_launch_says_which_functions_could_not_be_placed_and_places_the_rest() {
+    let (model, _) = run(
+        choosing(),
+        [
+            Action::InstrumentAll([0x10, 0x20, 0x30].into()),
+            Action::Launch,
+            launched(&[
+                (at(0x10), on(1)),
+                (at(0x20), Ok(Placed::Waiting(ProbeId(2)))),
+                (at(0x30), Err("no such module")),
+            ]),
+        ],
+    );
+    assert_eq!(
+        model.instrumented.get(&at(0x10)),
+        Some(&Probe::On(ProbeId(1)))
+    );
+    assert_eq!(
+        model.instrumented.get(&at(0x20)),
+        Some(&Probe::Waiting(ProbeId(2)))
+    );
+    assert_eq!(model.instrumented.get(&at(0x30)), None);
+    let notice = model.notice.expect("says why");
+    assert_eq!(notice.severity, Severity::Warning);
+    assert!(
+        notice.message.contains("no such module"),
+        "{}",
+        notice.message
+    );
+}
+
+#[test]
+fn a_launch_needs_a_program_and_nothing_attached() {
+    let (model, commands) = run(Model::default(), [Action::Launch]);
+    assert!(commands.is_empty());
+    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Warning));
+
+    let (model, commands) = run(browsing(), [Action::Launch]);
+    assert!(commands.is_empty());
+    assert_eq!(model.phase, Phase::Idle);
+}
+
+#[test]
+fn a_launch_that_fails_says_why_and_keeps_the_set_chosen() {
+    let (model, _) = run(
+        choosing(),
+        [
+            Action::Instrument(0x10),
+            Action::Launch,
+            Action::AcquisitionFailed {
+                op: Op::Launch,
+                message: "no such file".into(),
+            },
+        ],
+    );
+    assert_eq!(model.phase, Phase::Detached);
+    assert_eq!(model.instrumented.get(&at(0x10)), Some(&Probe::Chosen));
+    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Error));
+}
+
+#[test]
+fn a_launched_program_that_exits_leaves_its_capture_and_its_set_and_no_error() {
+    let frozen = support::session().freeze_drained();
+    let (model, commands) = run(
+        running(),
+        [Action::SessionEnded {
+            message: "the target process (pid 777) has exited".into(),
+            capture: Some(frozen.clone()),
+            why: app::Ended::Exited,
+        }],
+    );
+    assert!(commands.is_empty());
+    assert_eq!(model.phase, Phase::Exited { pid: 777 });
+    assert_eq!(model.notice, None, "a run ending is no error");
+    assert_eq!(model.target, None);
+    assert_eq!(model.capture, Some(frozen));
+    assert_eq!(model.instrumented.get(&at(0x10)), Some(&Probe::Chosen));
+    assert!(
+        model.functions.loaded().is_some(),
+        "to choose for the next run"
+    );
+}
+
+#[test]
+fn a_launched_program_that_stops_answering_is_an_error() {
+    let (model, _) = run(
+        running(),
+        [Action::SessionEnded {
+            message: "stopped answering".into(),
+            capture: None,
+            why: app::Ended::Unresponsive,
+        }],
+    );
+    assert_eq!(model.phase, Phase::Detached);
+    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Error));
+    assert_eq!(model.instrumented.get(&at(0x10)), Some(&Probe::Chosen));
+}
+
+#[test]
+fn an_exited_program_runs_again_with_the_same_set() {
+    let (model, _) = run(running(), [Action::Kill, Action::Killed(None)]);
+    assert_eq!(model.phase, Phase::Exited { pid: 777 });
+
+    let (model, commands) = run(model, [Action::ToggleRecording]);
+    assert!(commands.is_empty());
+    assert_eq!(
+        model.notice.as_ref().map(|n| n.severity),
+        Some(Severity::Warning)
+    );
+
+    let (model, commands) = run(model, [Action::Launch]);
+    assert_eq!(
+        commands,
+        [Command::Launch {
+            spec: model.launch.clone(),
+            functions: vec![at(0x10)],
+        }]
+    );
+}
+
+#[test]
+fn a_launched_program_is_killed_with_what_it_recorded_kept() {
+    let (model, commands) = run(running(), [Action::Kill]);
+    assert_eq!(commands, [Command::Kill]);
+    assert_eq!(model.phase, Phase::Killing);
+
+    let frozen = support::session().freeze_drained();
+    let (model, _) = run(model, [Action::Killed(Some(frozen.clone()))]);
+    assert_eq!(model.phase, Phase::Exited { pid: 777 });
+    assert_eq!(model.capture, Some(frozen));
+}
+
+#[test]
+fn an_attached_process_is_not_flambes_to_kill() {
+    let (model, commands) = run(browsing(), [Action::Kill]);
+    assert!(commands.is_empty());
+    assert_eq!(model.phase, Phase::Idle);
+    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Warning));
+}
+
+#[test]
+fn detaching_or_quitting_kills_a_launched_program() {
+    let (model, commands) = run(running(), [Action::Detach]);
+    assert_eq!(commands, [Command::Kill]);
+    assert_eq!(model.phase, Phase::Killing);
+
+    let (model, commands) = run(running(), [Action::Quit]);
+    assert_eq!(commands, [Command::Kill]);
+    let (model, _) = run(model, [Action::Killed(None)]);
+    assert!(model.finished());
+}
+
+#[test]
+fn a_quit_while_launching_kills_the_program_once_it_is_up() {
+    let (model, _) = run(choosing(), [Action::Launch, Action::Quit]);
+    assert_eq!(model.phase, Phase::Launching);
+    assert!(!model.finished());
+    let (model, commands) = run(model, [launched(&[])]);
+    assert_eq!(commands, [Command::Kill]);
+    assert_eq!(model.phase, Phase::Killing);
 }

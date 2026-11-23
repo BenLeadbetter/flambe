@@ -19,9 +19,10 @@ use crate::{browser::Browser, callstack::CallStack, viewport::Viewport};
 
 /// Where the attachment and the recording are.
 ///
-/// The in-between phases (`Attaching`, `Starting`, `Freezing`, `Detaching`)
-/// exist because every acquisition call is asynchronous: between asking and
-/// hearing back, a second `space` must not start a second operation.
+/// The in-between phases (`Attaching`, `Launching`, `Starting`, `Freezing`,
+/// `Killing`, `Detaching`) exist because every acquisition call is
+/// asynchronous: between asking and hearing back, a second `space` must not
+/// start a second operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub enum Phase {
     #[default]
@@ -29,6 +30,9 @@ pub enum Phase {
     Attaching {
         pid: u32,
     },
+    /// Starting the launch config's program suspended, putting the
+    /// instrumented set on it and starting a capture. It has not run yet.
+    Launching,
     /// Attached, not recording.
     Idle,
     Starting,
@@ -36,7 +40,21 @@ pub enum Phase {
         capture: acquisition::CaptureId,
     },
     Freezing,
+    /// Killing a program Flambé launched, and freezing what it recorded.
+    Killing,
     Detaching,
+    /// A program Flambé launched has ended. Its capture stays, and nothing is
+    /// attached. It says nothing of how the program ended: issue #16.
+    Exited {
+        pid: u32,
+    },
+}
+
+impl Phase {
+    /// Nothing is attached, and nothing is on its way to being.
+    pub fn is_unattached(&self) -> bool {
+        matches!(self, Phase::Detached | Phase::Exited { .. })
+    }
 }
 
 impl Phase {
@@ -50,6 +68,16 @@ impl Phase {
 pub struct Target {
     pub pid: u32,
     pub backend: acquisition::BackendInfo,
+    pub kind: TargetKind,
+}
+
+/// How Flambé came to be attached to a process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum TargetKind {
+    /// It was running already. Flambé lets go of it, and never ends it.
+    Attached,
+    /// Flambé launched it, and ends it when it lets go.
+    Launched,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -280,6 +308,13 @@ impl Model {
 
     /// True once it is safe for the binary to exit.
     pub fn finished(&self) -> bool {
-        self.quitting && self.phase == Phase::Detached
+        self.quitting && self.phase.is_unattached()
+    }
+
+    /// Whether the process attached to is one Flambé launched.
+    pub fn launched(&self) -> bool {
+        self.target
+            .as_ref()
+            .is_some_and(|target| target.kind == TargetKind::Launched)
     }
 }

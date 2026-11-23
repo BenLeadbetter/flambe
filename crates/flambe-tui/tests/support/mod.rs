@@ -71,6 +71,7 @@ pub fn recorded_with(
     let target = app::Target {
         pid: session.pid(),
         backend: session.backend_info().clone(),
+        kind: app::TargetKind::Attached,
     };
     let id = session.start_capture().unwrap();
     let snapshot = session.poll().unwrap();

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use flambe_acquisition as acquisition;
 
 use crate::{
-    acquisition::Placed,
+    acquisition::{Ended, Launched, Placed},
     browser::Shown,
     callstack::FrameRef,
     model::{Function, Pane, Target},
@@ -26,9 +26,11 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Op {
     Attach,
+    Launch,
     Start,
     Poll,
     Freeze,
+    Kill,
 }
 
 /// Compares as cheaply as the model does: a capture by identity, never by its
@@ -135,5 +137,17 @@ pub enum Action {
     SessionEnded {
         message: Arc<str>,
         capture: Option<Arc<acquisition::Capture>>,
+        why: Ended,
     },
+    /// Run the launch config's program, with the instrumented set on it from
+    /// its first instruction, recording until it ends.
+    Launch,
+    /// End the program Flambé launched, keeping what it recorded.
+    Kill,
+    /// The program was launched: suspended, the set placed, a capture
+    /// started, then let run.
+    Launched(Launched),
+    /// The launched program was killed, with what it recorded if a capture
+    /// was recording.
+    Killed(Option<Arc<acquisition::Capture>>),
 }

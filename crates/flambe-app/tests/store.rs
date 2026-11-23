@@ -414,3 +414,148 @@ async fn a_program_to_launch_has_its_functions_read_from_its_file_at_0() {
     };
     assert_eq!(model.instrumented.get(&chosen), Some(&Probe::Chosen));
 }
+
+// ── Launching ────────────────────────────────────────────────────────────────
+
+type Script = Arc<Mutex<Vec<acquisition::testing::Scripted>>>;
+
+/// A store that launches a scripted program, with this test's own executable
+/// set to launch and `main` at 0x1000 in it, and the script of the program
+/// it launched last.
+async fn launching_store() -> (Store, Arc<Mutex<Option<Script>>>) {
+    start_executor();
+    let script: Arc<Mutex<Option<Script>>> = Arc::default();
+    let launched = script.clone();
+    let acquisition = Acquisition::spawn_with(
+        Arc::new(|_pid| Ok(session_with(support::three_states(), 0))),
+        Arc::new(move |_spec| {
+            let backend = acquisition::testing::FakeBackend::launched(support::three_states(), 0);
+            *launched.lock().unwrap() = Some(backend.script());
+            acquisition::Session::with_backend(acquisition::testing::PID, Box::new(backend))
+        }),
+    )
+    .expect("acquisition thread");
+    let mut deps = Deps::new(acquisition);
+    deps.functions = Arc::new(|module| {
+        let entry = acquisition::FunctionEntry {
+            name: "main".into(),
+            address: 0x1000,
+        };
+        Ok(acquisition::FunctionList::new(module.name.clone(), vec![entry]).with_base(module.base))
+    });
+    let store = store(deps);
+
+    let program = std::env::current_exe().expect("this test's own path");
+    store.dispatch(Action::from(app::Intent::SetLaunch {
+        program: program.to_str().expect("a UTF-8 path").into(),
+        args: vec![],
+        cwd: None,
+        env: vec![],
+    }));
+    wait_until(&store, "the program's functions", |m| {
+        matches!(m.functions, Functions::Loaded(_))
+    })
+    .await;
+    (store, script)
+}
+
+/// Make the program launched last exit.
+fn exit(script: &Mutex<Option<Script>>) {
+    let script = script
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("a program was launched");
+    script
+        .lock()
+        .unwrap()
+        .push(acquisition::testing::Scripted::TargetExits);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launched_program_is_recorded_until_it_exits() {
+    let (store, script) = launching_store().await;
+    store.dispatch(Action::Instrument(0x1000));
+    store.dispatch(Action::Launch);
+    let model = wait_until(&store, "the run", |m| m.phase.is_recording()).await;
+    assert!(model.launched());
+    // The program's file and the scripted module go by different names: the
+    // chosen function goes on in the module all the same.
+    assert!(
+        model
+            .instrumented
+            .values()
+            .all(|p| matches!(p, Probe::On(_))),
+        "{:?}",
+        model.instrumented
+    );
+
+    exit(&script);
+    let model = wait_until(&store, "the exit", |m| {
+        matches!(m.phase, Phase::Exited { .. })
+    })
+    .await;
+    assert_eq!(model.notice, None);
+    let capture = model.capture.expect("the run's capture");
+    assert!(capture.is_frozen());
+    assert_eq!(capture.counts().thread_switches, 3);
+    assert!(model.instrumented.values().all(|p| *p == Probe::Chosen));
+
+    store.dispatch(Action::Quit);
+    wait_until(&store, "the quit", Model::finished).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launched_program_that_exits_after_an_early_freeze_is_seen_to_exit() {
+    let (store, script) = launching_store().await;
+    store.dispatch(Action::Launch);
+    wait_until(&store, "the run", |m| m.phase.is_recording()).await;
+    store.dispatch(Action::ToggleRecording);
+    let model = wait_until(&store, "the freeze", |m| m.phase == Phase::Idle).await;
+    assert!(model.launched(), "it is still running");
+
+    exit(&script);
+    let model = wait_until(&store, "the exit", |m| {
+        matches!(m.phase, Phase::Exited { .. })
+    })
+    .await;
+    assert_eq!(model.notice, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launched_program_is_killed_with_its_capture_kept() {
+    let (store, _) = launching_store().await;
+    store.dispatch(Action::Launch);
+    wait_until(&store, "the run", |m| m.phase.is_recording()).await;
+    store.dispatch(Action::Kill);
+    let model = wait_until(&store, "the kill", |m| {
+        matches!(m.phase, Phase::Exited { .. })
+    })
+    .await;
+    assert_eq!(model.notice, None);
+    assert!(model.capture.expect("its capture").is_frozen());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launch_that_fails_says_why() {
+    start_executor();
+    let acquisition = Acquisition::spawn(Arc::new(|_pid| {
+        Ok(session_with(support::three_states(), 0))
+    }))
+    .expect("acquisition thread");
+    let mut deps = Deps::new(acquisition);
+    deps.functions =
+        Arc::new(|module| Ok(acquisition::FunctionList::new(module.name.clone(), vec![])));
+    let store = store(deps);
+    let program = std::env::current_exe().expect("this test's own path");
+    store.dispatch(Action::from(app::Intent::SetLaunch {
+        program: program.to_str().expect("a UTF-8 path").into(),
+        args: vec![],
+        cwd: None,
+        env: vec![],
+    }));
+    store.dispatch(Action::Launch);
+    let model = wait_until(&store, "the failure", |m| m.notice.is_some()).await;
+    assert_eq!(model.phase, Phase::Detached);
+    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Error));
+}
