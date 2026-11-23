@@ -139,6 +139,16 @@ pub enum Action {
         capture: Option<Arc<acquisition::Capture>>,
         why: Ended,
     },
+    /// Select a field of the launch panel.
+    SelectLaunchField(crate::launch::LaunchField),
+    /// Start typing into a field of the launch panel.
+    EditLaunch(crate::launch::LaunchField),
+    /// The text typed into the launch panel so far.
+    SetLaunchDraft(Arc<str>),
+    /// Stop typing into the launch panel, keeping the text or not.
+    FinishLaunchEdit {
+        keep: bool,
+    },
     /// Run the launch config's program, with the instrumented set on it from
     /// its first instruction, recording until it ends.
     Launch,

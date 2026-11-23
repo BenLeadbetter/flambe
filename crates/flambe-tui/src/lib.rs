@@ -18,6 +18,7 @@ pub mod callstack;
 pub mod component;
 pub mod inspector;
 pub mod keybar;
+pub mod launch;
 pub mod notice;
 pub mod shell;
 pub mod status;

@@ -550,6 +550,11 @@ fn title(props: &Props, resolved: Option<Resolved>) -> String {
 fn empty_lanes(props: &Props) -> String {
     match (&props.capture, props.phase) {
         (_, Phase::Detached) => "Not attached.".to_string(),
+        (_, Phase::Launching) => "Launching…".to_string(),
+        (None, Phase::Exited { .. }) => "The program exited.".to_string(),
+        (Some(c), Phase::Exited { .. }) => {
+            format!("Capture {} is empty. Press R to run it again.", c.id())
+        }
         (None, Phase::Idle) => "Press space to record.".to_string(),
         (Some(c), Phase::Recording { .. }) => format!("Recording capture {}…", c.id()),
         (Some(c), _) => format!(

@@ -85,7 +85,7 @@ fn the_bar_lists_what_the_keys_do_now() {
     };
     let detached = bar(Props::default());
     assert!(
-        detached.starts_with("[space] record  [T] timeline  [C] call stack  [q] quit"),
+        detached.starts_with("[space] record  [T] timeline  [C] call stack  [P] launch  [q] quit"),
         "{detached}"
     );
 
@@ -95,7 +95,7 @@ fn the_bar_lists_what_the_keys_do_now() {
     });
     assert!(
         attached.starts_with(
-            "[space] record  [/] filter  [I] instrumented  [jk] function  [JK] range  [i] instrument  [T] timeline  [C] call stack  [q] quit"
+            "[space] record  [/] filter  [I] instrumented  [jk] function  [JK] range  [i] instrument  [T] timeline  [C] call stack  [P] launch  [q] quit"
         ),
         "{attached}"
     );
@@ -196,4 +196,66 @@ fn mounted_it_lists_the_keys_of_whichever_pane_has_the_focus() {
         [Action::Focus(Pane::Browser), Action::ToggleRecording]
     );
     assert_eq!(ui.props().focus, Pane::Browser, "the dispatched focus took");
+}
+
+#[test]
+fn capital_p_shows_the_launch_panel_r_runs_and_x_kills() {
+    assert_eq!(
+        on(KeyCode::Char('P'), KeyModifiers::SHIFT),
+        Some(KeyBarAction::Focus(Pane::Launch))
+    );
+    assert_eq!(
+        on(KeyCode::Char('R'), KeyModifiers::SHIFT),
+        Some(KeyBarAction::Launch)
+    );
+    assert_eq!(
+        on(KeyCode::Char('X'), KeyModifiers::SHIFT),
+        Some(KeyBarAction::Kill)
+    );
+    assert_eq!(app::Intent::from(KeyBarAction::Launch), app::Intent::Launch);
+    assert_eq!(app::Intent::from(KeyBarAction::Kill), app::Intent::Kill);
+}
+
+#[test]
+fn the_bar_says_r_runs_or_runs_again_and_x_kills() {
+    let bar = |props| {
+        row(
+            &buffer(160, 1, |f, area| KeyBar::render(&props, &mut (), f, area)),
+            0,
+        )
+    };
+    let ready = bar(Props {
+        can_launch: true,
+        ..Props::default()
+    });
+    assert!(ready.starts_with("[R] run  "), "{ready}");
+    let exited = bar(Props {
+        can_launch: true,
+        exited: true,
+        ..Props::default()
+    });
+    assert!(exited.starts_with("[R] run again  "), "{exited}");
+    let running = bar(Props {
+        attached: true,
+        can_kill: true,
+        ..Props::default()
+    });
+    assert!(
+        running.starts_with("[space] record  [X] kill  "),
+        "{running}"
+    );
+    let panel = bar(Props {
+        can_launch: true,
+        focus: Pane::Launch,
+        ..Props::default()
+    });
+    assert!(panel.contains("[jk] field  [enter] edit"), "{panel}");
+    let typing = bar(Props {
+        editing_launch: true,
+        ..Props::default()
+    });
+    assert!(
+        typing.starts_with("typing  [enter] done  [esc] cancel"),
+        "{typing}"
+    );
 }

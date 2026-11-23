@@ -1,0 +1,216 @@
+//! The launch panel: the program Flambé runs, with its arguments, working
+//! directory and extra environment (launch mode, issue #15).
+//!
+//! It shares the side column's tab area with the symbol browser and the
+//! call-stack tab. Its fields are the model's launch config; what is being
+//! typed into one is the model's too, so remote control sees it and can type.
+
+use std::sync::Arc;
+
+use crossterm::event::{KeyCode, KeyModifiers};
+use ratatui::text::{Line, Span};
+
+use flambe_acquisition as acquisition;
+use flambe_app as app;
+
+use app::launch::{LaunchField, field_text};
+
+use crate::{component::Component, timeline::FOCUS};
+
+pub struct LaunchPanel;
+
+/// Where the program the panel describes is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Run {
+    /// No program is set.
+    #[default]
+    NoProgram,
+    /// It is set, and can be launched.
+    Ready,
+    /// It is starting.
+    Launching,
+    /// It is running, launched by Flambé.
+    Running,
+    /// It ran, and has exited.
+    Exited,
+    /// A process Flambé attached to is in the way.
+    Attached,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Props {
+    pub launch: acquisition::LaunchSpec,
+    pub field: LaunchField,
+    /// The selected field's text while it is being typed into.
+    pub draft: Option<Arc<str>>,
+    /// The keys come here.
+    pub focused: bool,
+    pub run: Run,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchAction {
+    Select(LaunchField),
+    Edit(LaunchField),
+    Draft(Arc<str>),
+    Finish { keep: bool },
+}
+
+impl From<LaunchAction> for app::Intent {
+    fn from(action: LaunchAction) -> app::Intent {
+        match action {
+            LaunchAction::Select(field) => app::Intent::SelectLaunchField { field },
+            LaunchAction::Edit(field) => app::Intent::EditLaunch { field },
+            LaunchAction::Draft(text) => app::Intent::SetLaunchDraft {
+                text: text.to_string(),
+            },
+            LaunchAction::Finish { keep } => app::Intent::FinishLaunchEdit { keep },
+        }
+    }
+}
+
+impl Component for LaunchPanel {
+    type Props = Props;
+    type Action = LaunchAction;
+    type View = ();
+    type Key = ();
+
+    fn props(model: &app::Model) -> Props {
+        Props {
+            launch: model.launch.clone(),
+            field: model.launch_panel.field,
+            draft: model.launch_panel.draft.clone(),
+            focused: model.focus == app::Pane::Launch,
+            run: run(model),
+        }
+    }
+
+    fn key(_: &Self::Props) {}
+
+    /// While a field is being typed into, every plain key is text. Otherwise
+    /// `jk` (or the arrows) select a field and `enter` (or `e`) edits it.
+    fn on_key(props: &Props, _: &(), key: crossterm::event::KeyEvent) -> Option<LaunchAction> {
+        if let Some(draft) = &props.draft {
+            return edit(draft, key);
+        }
+        if !props.focused {
+            return None;
+        }
+        match key.code {
+            KeyCode::Char('j') | KeyCode::Down => Some(LaunchAction::Select(next(props.field, 1))),
+            KeyCode::Char('k') | KeyCode::Up => Some(LaunchAction::Select(next(props.field, -1))),
+            KeyCode::Enter | KeyCode::Char('e') => Some(LaunchAction::Edit(props.field)),
+            _ => None,
+        }
+    }
+
+    fn render(props: &Props, _: &mut (), frame: &mut ratatui::Frame, area: ratatui::layout::Rect) {
+        let mut block = ratatui::widgets::Block::default()
+            .borders(ratatui::widgets::Borders::ALL)
+            .title(" Launch ");
+        if props.focused {
+            block = block.border_style(ratatui::style::Style::default().fg(FOCUS));
+        }
+        let mut lines: Vec<Line<'static>> = LaunchField::ALL
+            .iter()
+            .map(|&field| field_line(props, field))
+            .collect();
+        lines.push(Line::default());
+        lines.push(hint(props.run));
+        let text = ratatui::widgets::Paragraph::new(lines)
+            .block(block)
+            .wrap(ratatui::widgets::Wrap { trim: false });
+        frame.render_widget(text, area);
+    }
+}
+
+/// Where the launch config's program is, from the model.
+fn run(model: &app::Model) -> Run {
+    match model.phase {
+        app::Phase::Launching => Run::Launching,
+        app::Phase::Exited { .. } => Run::Exited,
+        app::Phase::Detached if model.launch.program.is_empty() => Run::NoProgram,
+        app::Phase::Detached => Run::Ready,
+        _ if model.launched() => Run::Running,
+        _ => Run::Attached,
+    }
+}
+
+/// The field `step` places from `field`, going round.
+fn next(field: LaunchField, step: isize) -> LaunchField {
+    let all = LaunchField::ALL;
+    let at = all.iter().position(|&f| f == field).unwrap_or(0) as isize;
+    all[(at + step).rem_euclid(all.len() as isize) as usize]
+}
+
+/// A key typed into `draft`.
+fn edit(draft: &str, key: crossterm::event::KeyEvent) -> Option<LaunchAction> {
+    let plain = !key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER);
+    match key.code {
+        KeyCode::Char(c) if plain => {
+            let mut text = draft.to_string();
+            text.push(c);
+            Some(LaunchAction::Draft(text.into()))
+        }
+        KeyCode::Backspace => {
+            let mut text = draft.to_string();
+            text.pop()?;
+            Some(LaunchAction::Draft(text.into()))
+        }
+        KeyCode::Enter => Some(LaunchAction::Finish { keep: true }),
+        KeyCode::Esc => Some(LaunchAction::Finish { keep: false }),
+        _ => None,
+    }
+}
+
+/// A field's name and text: the selected one reversed while the panel has
+/// the keys, and the one being typed into with its draft and a cursor.
+fn field_line(props: &Props, field: LaunchField) -> Line<'static> {
+    use ratatui::style::Stylize;
+
+    let name = Span::raw(format!(" {:<8}", label(field))).dim();
+    let selected = field == props.field;
+    if let (true, Some(draft)) = (selected, &props.draft) {
+        return Line::from(vec![
+            name,
+            Span::raw(draft.to_string()),
+            Span::raw(" ").reversed(),
+        ]);
+    }
+    let text = match field_text(&props.launch, field) {
+        text if text.is_empty() && field == LaunchField::Cwd => Span::raw("Flambé's own").dim(),
+        text => Span::raw(text),
+    };
+    let line = Line::from(vec![name, text]);
+    if selected && props.focused {
+        line.reversed()
+    } else {
+        line
+    }
+}
+
+fn label(field: LaunchField) -> &'static str {
+    match field {
+        LaunchField::Program => "program",
+        LaunchField::Args => "args",
+        LaunchField::Cwd => "cwd",
+        LaunchField::Env => "env",
+    }
+}
+
+/// What can be done from here.
+fn hint(run: Run) -> Line<'static> {
+    use ratatui::style::Stylize;
+
+    let text = match run {
+        Run::NoProgram => " Choose a program: enter on program, type its path.",
+        Run::Ready => " R runs it, with the functions marked x instrumented.",
+        Run::Launching => " Launching…",
+        Run::Running => " Running. X kills it; space freezes the capture.",
+        Run::Exited => " It exited. R runs it again, with the same functions.",
+        Run::Attached => " Attached to a process: detach to launch one.",
+    };
+    Line::from(text).dim()
+}

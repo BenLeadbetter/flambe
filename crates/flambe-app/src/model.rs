@@ -143,6 +143,9 @@ pub enum Pane {
     Browser,
     /// The call-stack tab: how the selected call was reached.
     CallStack,
+    /// The launch panel: the program to run, its arguments, directory and
+    /// environment.
+    Launch,
 }
 
 /// Which of the tabs beside the inspector is shown: the last of them to have
@@ -152,6 +155,16 @@ pub enum Tab {
     #[default]
     Symbols,
     CallStack,
+    Launch,
+}
+
+/// The launch panel's state: the field selected, and the text being typed
+/// into it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+pub struct LaunchPanel {
+    pub field: crate::launch::LaunchField,
+    /// The field's text while it is being edited, `None` when it is not.
+    pub draft: Option<Arc<str>>,
 }
 
 /// A function, by where it is in its module: the same in every run of a
@@ -280,6 +293,7 @@ pub struct Model {
     pub browser: Browser,
     /// The program to launch, and how. Kept to run it again.
     pub launch: acquisition::LaunchSpec,
+    pub launch_panel: LaunchPanel,
     /// The instrumented set. It serialises as a map from `module+0xoffset`.
     #[serde(serialize_with = "by_function")]
     pub instrumented: rpds::HashTrieMapSync<Function, Probe>,

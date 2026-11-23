@@ -52,3 +52,110 @@ fn env_pair(pair: &str) -> Result<(&str, &str), Arc<str>> {
         _ => Err(format!("{pair:?} is not NAME=VALUE").into()),
     }
 }
+
+/// A field of the launch panel: one part of the launch config.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
+pub enum LaunchField {
+    /// The program's path.
+    #[default]
+    Program,
+    /// Its arguments, as a shell would split them.
+    Args,
+    /// Its working directory; empty is Flambé's own.
+    Cwd,
+    /// Extra environment, `NAME=VALUE` pairs as a shell would split them.
+    Env,
+}
+
+impl LaunchField {
+    /// Every field, in the panel's order.
+    pub const ALL: [LaunchField; 4] = [
+        LaunchField::Program,
+        LaunchField::Args,
+        LaunchField::Cwd,
+        LaunchField::Env,
+    ];
+}
+
+/// The text a field shows, and is edited from: lists quoted so that
+/// [`with_field`] reads them back as they were.
+///
+/// ```
+/// use flambe_app::launch::{LaunchField, field_text, spec};
+///
+/// let launch = spec("/bin/demo", &["two words", "-v"], None, &["LANG=C"]).unwrap();
+/// assert_eq!(field_text(&launch, LaunchField::Args), "'two words' -v");
+/// assert_eq!(field_text(&launch, LaunchField::Env), "LANG=C");
+/// assert_eq!(field_text(&launch, LaunchField::Cwd), "");
+/// ```
+pub fn field_text(spec: &acquisition::LaunchSpec, field: LaunchField) -> String {
+    match field {
+        LaunchField::Program => spec.program.to_string(),
+        LaunchField::Args => quoted(spec.args.iter().map(|arg| &**arg)),
+        LaunchField::Cwd => spec.cwd.as_deref().unwrap_or_default().to_string(),
+        LaunchField::Env => {
+            let pairs: Vec<String> = spec.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            quoted(pairs.iter().map(String::as_str))
+        }
+    }
+}
+
+/// `spec` with `field` set from `text`, as typed into the panel.
+///
+/// ```
+/// use flambe_app::launch::{LaunchField, spec, with_field};
+///
+/// let launch = spec("/bin/demo", &[] as &[&str], None, &[] as &[&str]).unwrap();
+/// let launch = with_field(&launch, LaunchField::Args, "'two words' -v").unwrap();
+/// assert_eq!(launch.args.iter().map(|a| &**a).collect::<Vec<_>>(), ["two words", "-v"]);
+/// assert!(with_field(&launch, LaunchField::Args, "'unbalanced").is_err());
+/// assert!(with_field(&launch, LaunchField::Env, "NOEQUALS").is_err());
+/// ```
+pub fn with_field(
+    spec: &acquisition::LaunchSpec,
+    field: LaunchField,
+    text: &str,
+) -> Result<acquisition::LaunchSpec, Arc<str>> {
+    let mut program = spec.program.to_string();
+    let mut args: Vec<String> = spec.args.iter().map(|arg| arg.to_string()).collect();
+    let mut cwd = spec.cwd.as_deref().map(str::to_string);
+    let mut env: Vec<String> = spec.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    match field {
+        LaunchField::Program => program = text.trim().to_string(),
+        LaunchField::Args => args = split(text, "arguments")?,
+        LaunchField::Cwd => cwd = Some(text.trim().to_string()),
+        LaunchField::Env => env = split(text, "environment")?,
+    }
+    self::spec(&program, &args, cwd.as_deref(), &env)
+}
+
+/// `text` split as a shell would split it, or why it cannot be.
+fn split(text: &str, what: &str) -> Result<Vec<String>, Arc<str>> {
+    shlex::split(text).ok_or_else(|| format!("the {what} have an unclosed quote").into())
+}
+
+/// Words quoted where a shell would need them, joined by spaces.
+fn quoted<'a>(words: impl Iterator<Item = &'a str>) -> String {
+    words.map(quote).collect::<Vec<_>>().join(" ")
+}
+
+/// A word as a shell would need it typed: as it is, unless it is empty or
+/// holds a character a shell gives a meaning.
+fn quote(word: &str) -> std::borrow::Cow<'_, str> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_=+.,/:@%^".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        return word.into();
+    }
+    // NOTE: only a NUL makes quoting fail, and a launch config never holds one.
+    shlex::try_quote(word).unwrap_or_default()
+}

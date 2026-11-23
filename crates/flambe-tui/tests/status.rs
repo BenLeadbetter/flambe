@@ -66,3 +66,22 @@ fn a_status_drawn_from_a_model_is_the_status_of_its_props() {
     }));
     assert_eq!(from_model, screen(&StatusLine::props(&model)));
 }
+
+#[test]
+fn the_status_says_a_program_was_launched_and_has_exited() {
+    let says = |phase| {
+        screen(&Props {
+            phase,
+            ..Props::default()
+        })
+    };
+    assert!(says(app::Phase::Launching).contains("Process: launching"));
+    assert!(says(app::Phase::Exited { pid: 7 }).contains("Process: 7 exited"));
+    assert!(says(app::Phase::Killing).contains("Killing"));
+
+    let mut launched = StatusLine::props(&recording());
+    if let Some(target) = &mut launched.target {
+        target.kind = app::TargetKind::Launched;
+    }
+    assert!(screen(&launched).contains("Process: 4242 (fake, launched)"));
+}

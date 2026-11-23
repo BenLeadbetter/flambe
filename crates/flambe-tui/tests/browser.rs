@@ -700,7 +700,7 @@ fn an_edited_filter_shows_a_cursor() {
 #[test]
 fn each_status_says_what_is_going_on() {
     let says = |props: Props| text(&draw(&props, 60, 6).0);
-    assert!(says(Props::default()).contains("Not attached."));
+    assert!(says(Props::default()).contains("choose one in the launch panel"));
     assert!(
         says(Props {
             status: Status::Loading,

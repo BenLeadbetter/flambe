@@ -15,6 +15,7 @@ use crate::{
     component::{Mounted, render_model},
     inspector::Inspector,
     keybar::KeyBar,
+    launch::LaunchPanel,
     notice::NoticeLine,
     status::StatusLine,
     timeline::Timeline,
@@ -24,8 +25,8 @@ use crate::{
 /// down the right, then a footer: the notice line, the status line and the
 /// key bar.
 ///
-/// The browser and the call stack share their place, and which of them is
-/// drawn is the model's [`Tab`](flambe_app::Tab).
+/// The browser, the call stack and the launch panel share their place, and
+/// which of them is drawn is the model's [`Tab`](flambe_app::Tab).
 ///
 /// Its whole contract is a reader of the model and a context to dispatch into;
 /// each component zooms the one and maps the other.
@@ -34,6 +35,7 @@ pub struct Shell<D: uniflow::Deps = ()> {
     inspector: Mounted<Inspector, D>,
     browser: Mounted<SymbolBrowser, D>,
     call_stack: Mounted<CallStackTab, D>,
+    launch: Mounted<LaunchPanel, D>,
     tab: uniflow::Reader<app::Tab>,
     notice: Mounted<NoticeLine, D>,
     status: Mounted<StatusLine, D>,
@@ -50,6 +52,7 @@ impl<D: uniflow::Deps> Shell<D> {
             inspector: Mounted::new(&model, &context),
             browser: Mounted::new(&model, &context),
             call_stack: Mounted::new(&model, &context),
+            launch: Mounted::new(&model, &context),
             tab: model.map(|m| m.tab),
             notice: Mounted::new(&model, &context),
             status: Mounted::new(&model, &context),
@@ -59,15 +62,16 @@ impl<D: uniflow::Deps> Shell<D> {
 
     /// Offer a key to each component in turn. Returns whether any took it.
     ///
-    /// The browser goes first: while its filter is being edited it takes every
-    /// plain character, `q` and `space` included. A release never counts: with
-    /// the kitty keyboard protocol a terminal reports them, and none of
-    /// Flambé's keys act on letting go.
+    /// The launch panel and the browser go first: while a field or the filter
+    /// is being edited, it takes every plain character, `q` and `space`
+    /// included. A release never counts: with the kitty keyboard protocol a
+    /// terminal reports them, and none of Flambé's keys act on letting go.
     pub fn handle_key(&self, key: crossterm::event::KeyEvent) -> bool {
         if key.kind == crossterm::event::KeyEventKind::Release {
             return false;
         }
-        self.browser.handle_key(key)
+        self.launch.handle_key(key)
+            || self.browser.handle_key(key)
             || self.call_stack.handle_key(key)
             || self.timeline.handle_key(key)
             || self.keys.handle_key(key)
@@ -82,6 +86,7 @@ impl<D: uniflow::Deps> Shell<D> {
         match self.tab.get() {
             app::Tab::Symbols => self.browser.draw(frame, areas.tab),
             app::Tab::CallStack => self.call_stack.draw(frame, areas.tab),
+            app::Tab::Launch => self.launch.draw(frame, areas.tab),
         }
         self.notice.draw(frame, areas.notice);
         self.status.draw(frame, areas.status);
@@ -150,6 +155,7 @@ pub fn draw(frame: &mut ratatui::Frame, model: &app::Model) {
     match model.tab {
         app::Tab::Symbols => _ = render_model::<SymbolBrowser>(model, frame, areas.tab),
         app::Tab::CallStack => _ = render_model::<CallStackTab>(model, frame, areas.tab),
+        app::Tab::Launch => render_model::<LaunchPanel>(model, frame, areas.tab),
     }
     render_model::<NoticeLine>(model, frame, areas.notice);
     render_model::<StatusLine>(model, frame, areas.status);

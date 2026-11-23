@@ -1856,3 +1856,90 @@ fn a_waiting_probe_placed_as_its_library_loads_is_on() {
         Some(&Probe::On(ProbeId(2)))
     );
 }
+
+// ── The launch panel ─────────────────────────────────────────────────────────
+
+use app::launch::LaunchField;
+
+#[test]
+fn editing_a_field_starts_from_its_text_and_brings_the_panel_forward() {
+    let (model, _) = run(choosing(), [Action::EditLaunch(LaunchField::Args)]);
+    assert_eq!(model.launch_panel.field, LaunchField::Args);
+    assert_eq!(model.launch_panel.draft.as_deref(), Some("--calls 10"));
+    assert_eq!((model.focus, model.tab), (Pane::Launch, Tab::Launch));
+}
+
+#[test]
+fn a_kept_edit_sets_the_field_and_a_dropped_one_does_not() {
+    let (model, commands) = run(
+        choosing(),
+        [
+            Action::EditLaunch(LaunchField::Args),
+            Action::SetLaunchDraft("'two words' -v".into()),
+            Action::FinishLaunchEdit { keep: true },
+        ],
+    );
+    assert!(commands.is_empty(), "the same program is not read again");
+    let args: Vec<&str> = model.launch.args.iter().map(|a| &**a).collect();
+    assert_eq!(args, ["two words", "-v"]);
+    assert_eq!(model.launch_panel.draft, None);
+
+    let (model, _) = run(
+        model,
+        [
+            Action::EditLaunch(LaunchField::Cwd),
+            Action::SetLaunchDraft("/tmp".into()),
+            Action::FinishLaunchEdit { keep: false },
+        ],
+    );
+    assert_eq!(model.launch.cwd, None);
+    assert_eq!(model.launch_panel.draft, None);
+}
+
+#[test]
+fn a_new_program_typed_in_is_read_from_disk() {
+    let (model, commands) = run(
+        choosing(),
+        [
+            Action::EditLaunch(LaunchField::Program),
+            Action::SetLaunchDraft("/bin/other".into()),
+            Action::FinishLaunchEdit { keep: true },
+        ],
+    );
+    assert_eq!(commands, [Command::ReadProgram("/bin/other".into())]);
+    assert_eq!(&*model.launch.program, "/bin/other");
+}
+
+#[test]
+fn text_no_field_can_take_stays_to_be_put_right() {
+    let (model, _) = run(
+        choosing(),
+        [
+            Action::EditLaunch(LaunchField::Env),
+            Action::SetLaunchDraft("NOEQUALS".into()),
+            Action::FinishLaunchEdit { keep: true },
+        ],
+    );
+    assert_eq!(model.launch_panel.draft.as_deref(), Some("NOEQUALS"));
+    assert!(model.launch.env.is_empty());
+    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Warning));
+}
+
+#[test]
+fn leaving_the_panel_drops_what_was_being_typed() {
+    let (model, _) = run(
+        choosing(),
+        [
+            Action::EditLaunch(LaunchField::Args),
+            Action::Focus(Pane::Browser),
+        ],
+    );
+    assert_eq!(model.launch_panel.draft, None);
+}
+
+#[test]
+fn the_launch_config_is_not_edited_under_an_attached_process() {
+    let (model, _) = run(browsing(), [Action::EditLaunch(LaunchField::Args)]);
+    assert_eq!(model.launch_panel.draft, None);
+    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Warning));
+}

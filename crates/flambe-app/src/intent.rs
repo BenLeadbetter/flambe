@@ -200,6 +200,18 @@ pub enum Intent {
         #[serde(default)]
         env: Vec<String>,
     },
+    /// Select a field of the launch panel: `"Program"`, `"Args"`, `"Cwd"` or
+    /// `"Env"`. The model's `launch_panel.field` is the field selected.
+    SelectLaunchField { field: crate::launch::LaunchField },
+    /// Start typing into a field of the launch panel, from its text. The
+    /// model's `launch_panel.draft` is the text while it is being typed.
+    EditLaunch { field: crate::launch::LaunchField },
+    /// The text typed into the launch panel's field so far, whole.
+    SetLaunchDraft { text: String },
+    /// Stop typing into the launch panel: with `keep`, the field takes the
+    /// text (arguments and environment split as a shell would); without it,
+    /// the text is dropped. Text that is no field's stays, with a notice.
+    FinishLaunchEdit { keep: bool },
     /// Run the launch config's program (see `SetLaunch`). It starts
     /// suspended; the instrumented set goes on, a capture starts, and only
     /// then does it run, so the capture holds every call from its first
@@ -267,6 +279,10 @@ impl From<Intent> for Action {
                 cwd,
                 env,
             } => Action::SetLaunch(crate::launch::spec(&program, &args, cwd.as_deref(), &env)),
+            Intent::SelectLaunchField { field } => Action::SelectLaunchField(field),
+            Intent::EditLaunch { field } => Action::EditLaunch(field),
+            Intent::SetLaunchDraft { text } => Action::SetLaunchDraft(text.into()),
+            Intent::FinishLaunchEdit { keep } => Action::FinishLaunchEdit { keep },
             Intent::Launch => Action::Launch,
             Intent::Kill => Action::Kill,
             Intent::Quit => Action::Quit,

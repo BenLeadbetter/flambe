@@ -22,6 +22,7 @@ use crate::{
     browser::{self, Shown},
     callstack::{CallStack, FrameRef},
     deps::{Deps, FilterScans, FunctionSource},
+    launch::{self, LaunchField},
     model::{Function, Functions, Model, Notice, Pane, Phase, Probe, Tab, Target},
     viewport::{self, Viewport},
 };
@@ -97,6 +98,21 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
             session_ended(&mut model, message, capture, why);
             None
         }
+        Action::SelectLaunchField(field) => {
+            model.launch_panel.field = field;
+            None
+        }
+        Action::EditLaunch(field) => {
+            edit_launch(&mut model, field);
+            None
+        }
+        Action::SetLaunchDraft(text) => {
+            if model.launch_panel.draft.is_some() {
+                model.launch_panel.draft = Some(text);
+            }
+            None
+        }
+        Action::FinishLaunchEdit { keep } => finish_launch_edit(&mut model, keep),
         Action::Launch => launch(&mut model),
         Action::Launched(launched) => launch_done(&mut model, launched),
         Action::Kill => kill(&mut model),
@@ -513,12 +529,46 @@ fn focus(model: &mut Model, pane: Pane) {
     match pane {
         Pane::Browser => model.tab = Tab::Symbols,
         Pane::CallStack => model.tab = Tab::CallStack,
+        Pane::Launch => model.tab = Tab::Launch,
         Pane::Timeline => {}
     }
-    // A filter being typed into keeps every key, so it stops when the browser
-    // loses them.
+    // Text being typed keeps every key, so it stops when its pane loses
+    // them.
     if pane != Pane::Browser {
         model.browser.editing = false;
+    }
+    if pane != Pane::Launch {
+        model.launch_panel.draft = None;
+    }
+}
+
+/// Start typing into a field of the launch panel, which comes forward.
+fn edit_launch(model: &mut Model, field: LaunchField) {
+    if !model.phase.is_unattached() {
+        model.notice = Some(Notice::warning(
+            "a process is attached: stop it before changing what to launch",
+        ));
+        return;
+    }
+    focus(model, Pane::Launch);
+    model.launch_panel.field = field;
+    model.launch_panel.draft = Some(launch::field_text(&model.launch, field).into());
+}
+
+/// Stop typing into the launch panel. Text that the field cannot take stays,
+/// to be put right, and says why.
+fn finish_launch_edit(model: &mut Model, keep: bool) -> Option<Command> {
+    let draft = model.launch_panel.draft.take()?;
+    if !keep {
+        return None;
+    }
+    match launch::with_field(&model.launch, model.launch_panel.field, &draft) {
+        Ok(spec) => set_launch(model, Ok(spec)),
+        Err(message) => {
+            model.launch_panel.draft = Some(draft);
+            model.notice = Some(Notice::warning(message));
+            None
+        }
     }
 }
 

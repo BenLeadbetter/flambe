@@ -264,3 +264,35 @@ fn the_call_stack_tab_takes_its_keys_before_the_timeline() {
         }]
     );
 }
+
+#[test]
+fn the_launch_panel_takes_the_tabs_place_and_its_typing_comes_first() {
+    use uniflow::Write;
+
+    let model = support::apply(
+        app::Model {
+            launch: app::launch::spec("/bin/demo", &[] as &[&str], None, &[] as &[&str]).unwrap(),
+            ..app::Model::default()
+        },
+        [Action::Focus(Pane::Launch)],
+    );
+    let text = tui::screen_text(&model, 100, 20);
+    assert!(text.contains("Launch"), "{text}");
+    assert!(text.contains("/bin/demo"), "{text}");
+
+    let (state, sent, shell) = mounted();
+    state.set(support::apply(
+        model,
+        [Action::EditLaunch(app::launch::LaunchField::Args)],
+    ));
+    // While a field is typed into, `q` and space are text.
+    assert!(shell.handle_key(press(KeyCode::Char('q'), KeyModifiers::NONE)));
+    assert!(shell.handle_key(press(KeyCode::Char(' '), KeyModifiers::NONE)));
+    assert_eq!(
+        sent.take(),
+        [
+            Action::SetLaunchDraft("q".into()),
+            Action::SetLaunchDraft(" ".into())
+        ]
+    );
+}

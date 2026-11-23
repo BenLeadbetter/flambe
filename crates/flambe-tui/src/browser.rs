@@ -353,7 +353,9 @@ impl Component for SymbolBrowser {
 
         view.height = list.height.saturating_sub(1);
         let message = match &props.status {
-            Status::NotAttached => Some("Not attached.".to_string()),
+            Status::NotAttached => {
+                Some("No program: choose one in the launch panel (P), or attach.".to_string())
+            }
             Status::Failed(why) => Some(format!("Could not read the symbols: {why}")),
             Status::Loaded if props.total == 0 => {
                 Some("No function symbols. Is the binary stripped?".to_string())

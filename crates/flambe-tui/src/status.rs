@@ -47,8 +47,13 @@ impl Component for StatusLine {
 /// The status, then the dropped-events warning if there is one.
 pub fn line(props: &Props) -> ratatui::text::Line<'static> {
     let process = match (&props.target, props.phase) {
+        (Some(t), _) if t.kind == app::TargetKind::Launched => {
+            format!("Process: {} ({}, launched)", t.pid, t.backend.name)
+        }
         (Some(t), _) => format!("Process: {} ({})", t.pid, t.backend.name),
         (None, app::Phase::Attaching { pid }) => format!("Process: attaching to {pid}…"),
+        (None, app::Phase::Launching) => "Process: launching…".to_string(),
+        (None, app::Phase::Exited { pid }) => format!("Process: {pid} exited"),
         (None, _) => "Process: none".to_string(),
     };
     let recording = match props.phase {
@@ -61,6 +66,7 @@ pub fn line(props: &Props) -> ratatui::text::Line<'static> {
         app::Phase::Starting => Span::raw("Recording: starting…"),
         app::Phase::Freezing => Span::raw("Recording: freezing…"),
         app::Phase::Detaching => Span::raw("Detaching…"),
+        app::Phase::Killing => Span::raw("Killing…"),
         _ => Span::raw("Recording: OFF"),
     };
 
