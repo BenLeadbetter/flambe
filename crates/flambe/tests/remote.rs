@@ -5,7 +5,7 @@
 //! process, so it needs whatever those need (see the `flambe-acquisition` skill).
 
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
@@ -27,6 +27,15 @@ impl Drop for Reap {
     }
 }
 
+/// Removes the file however the test leaves.
+struct Remove(PathBuf);
+
+impl Drop for Remove {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// `cargo test` builds the examples too, beside the binary.
 fn demo_target() -> PathBuf {
     let flambe = PathBuf::from(env!("CARGO_BIN_EXE_flambe"));
@@ -39,7 +48,13 @@ fn demo_target() -> PathBuf {
 
 /// Start the demo target with `args` and read the pid it announces.
 fn start_demo_target(args: &[&str]) -> (Reap, u32) {
-    let mut child = Command::new(demo_target())
+    start_target(&demo_target(), args)
+}
+
+/// Start `program`, a copy of the demo target, with `args` and read the pid it
+/// announces.
+fn start_target(program: &Path, args: &[&str]) -> (Reap, u32) {
+    let mut child = Command::new(program)
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -162,6 +177,36 @@ async fn serve_records_and_freezes_a_live_process_by_remote_control() {
 
 /// M3 slice 2's live run, kept: the lanes show a thread that sleeps half the
 /// time.
+#[tokio::test(flavor = "multi_thread")]
+async fn serve_attaches_to_a_process_by_name() {
+    // NOTE: other tests run demo targets at the same time, so this one runs a
+    // copy under a name of its own, which only it can match.
+    let name = format!("fl-e2e-named-{}", std::process::id());
+    let copy = Remove(std::env::temp_dir().join(&name));
+    std::fs::copy(demo_target(), &copy.0).expect("copy demo-target");
+    let (_target, pid) = start_target(&copy.0, &[]);
+    let socket = std::env::temp_dir().join(format!("fl-e2e-named-{}.sock", std::process::id()));
+    let _flambe = Reap(
+        Command::new(env!("CARGO_BIN_EXE_flambe"))
+            .args(["serve", "--attach", &name, "--socket"])
+            .arg(&socket)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("flambe serve"),
+    );
+
+    let mut client = Client::connect(&socket, TIMEOUT).await.expect("connect");
+    let model = client
+        .wait_until(TIMEOUT, |m| phase_is("Idle")(m) || m["notice"].is_object())
+        .await
+        .unwrap();
+    assert!(phase_is("Idle")(&model), "the attach failed: {model}");
+    assert_eq!(model["target"]["pid"], pid);
+
+    client.intent(Intent::Quit).await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_lanes_show_a_sleeping_thread() {
     let (_target, pid) = start_demo_target(&["--sleeper"]);

@@ -16,11 +16,15 @@ cargo test -p flambe --test mcp               # the same, as an MCP client sees 
 
 ## Three ways in
 
-| Command                                           | What it is                                                                                    |
-| ------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `FLAMBE_REMOTE=<path> flambe attach <pid>`        | the TUI, also listening on a socket (or `--socket <path>`)                                    |
-| `flambe serve [--attach <pid>] [--socket <path>]` | headless: no terminal, exits on `Quit`, SIGINT or SIGTERM after detaching                     |
-| `flambe mcp [--socket <path>]`                    | an MCP server on stdio, over a socket; without `--socket` it starts and stops its own `serve` |
+| Command                                               | What it is                                                                                    |
+| ----------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `FLAMBE_REMOTE=<path> flambe attach <process>`        | the TUI, also listening on a socket (or `--socket <path>`)                                    |
+| `flambe serve [--attach <process>] [--socket <path>]` | headless: no terminal, exits on `Quit`, SIGINT or SIGTERM after detaching                     |
+| `flambe mcp [--socket <path>]`                        | an MCP server on stdio, over a socket; without `--socket` it starts and stops its own `serve` |
+
+A `<process>` is a pid, or a name if exactly one running process has it: the file name
+of its executable, matched exactly. A name that matches no process, or several, is an
+error that lists them. The `Attach` intent takes only a pid.
 
 ## The wire
 

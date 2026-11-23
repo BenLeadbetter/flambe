@@ -32,6 +32,8 @@ struct Cli {
 enum Command {
     /// Attach to a running process. `space` records and freezes; `q` quits.
     Attach {
+        /// The process: its pid, or its name if exactly one process has it.
+        #[arg(value_name = "PROCESS", value_parser = process)]
         pid: u32,
         /// Also accept remote control on this Unix socket.
         #[arg(long, env = "FLAMBE_REMOTE")]
@@ -43,7 +45,8 @@ enum Command {
     /// any process it is attached to.
     Serve {
         /// Attach to this process at once, rather than waiting to be told to.
-        #[arg(long)]
+        /// A pid, or a name if exactly one process has it.
+        #[arg(long, value_name = "PROCESS", value_parser = process)]
         attach: Option<u32>,
         /// The Unix socket to listen on. Defaults to `$TMPDIR/flambe-<pid>.sock`.
         #[arg(long, env = "FLAMBE_REMOTE")]
@@ -107,6 +110,41 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The pid of the process `arg` names: `arg` itself if it is a number,
+/// otherwise the one other process with that name. This runs while the
+/// arguments are parsed, so a name that fails to match is reported as a usage
+/// error, before the terminal is taken over.
+fn process(arg: &str) -> Result<u32, String> {
+    if let Ok(pid) = arg.parse() {
+        return Ok(pid);
+    }
+    let mut found = app::acquisition::processes_named(arg);
+    found.retain(|process| process.pid != std::process::id());
+    only_process(arg, &found)
+}
+
+/// The pid of the one process in `found`, or why there is not exactly one.
+fn only_process(name: &str, found: &[app::acquisition::Process]) -> Result<u32, String> {
+    match found {
+        [] => Err(format!("no running process is named {name:?}")),
+        [process] => Ok(process.pid),
+        several => Err(format!(
+            "{} processes are named {name:?}, so give the pid of one:{}",
+            several.len(),
+            several.iter().map(listing).collect::<String>()
+        )),
+    }
+}
+
+/// One line of a list of processes to choose from.
+fn listing(process: &app::acquisition::Process) -> String {
+    let path = process
+        .path
+        .as_deref()
+        .map_or("(path unknown)".into(), Path::to_string_lossy);
+    format!("\n  {:>7}  {path}", process.pid)
 }
 
 /// Restores the terminal however we leave, including by `?`.
@@ -231,5 +269,58 @@ async fn attach(pid: u32, socket: Option<PathBuf>) -> std::io::Result<()> {
             // is not, so it is redrawn every frame until they arrive.
             _ = frames.tick(), if shell.animating() => dirty = true,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use app::acquisition::Process;
+
+    fn named_at(pid: u32, path: &str) -> Process {
+        Process {
+            pid,
+            path: Some(path.into()),
+        }
+    }
+
+    #[test]
+    fn a_number_is_a_pid() {
+        assert_eq!(process("48172"), Ok(48172));
+    }
+
+    #[test]
+    fn a_name_no_process_has_is_an_error() {
+        assert_eq!(
+            process("no-process-is-called-this"),
+            Err(r#"no running process is named "no-process-is-called-this""#.into())
+        );
+    }
+
+    #[test]
+    fn a_name_one_process_has_is_its_pid() {
+        let found = [named_at(7, "/usr/bin/mixxx")];
+        assert_eq!(only_process("mixxx", &found), Ok(7));
+    }
+
+    #[test]
+    fn a_name_several_processes_have_lists_them() {
+        let found = [
+            named_at(7, "/usr/bin/mixxx"),
+            Process {
+                pid: 12345,
+                path: None,
+            },
+        ];
+        assert_eq!(
+            only_process("mixxx", &found),
+            Err(concat!(
+                r#"2 processes are named "mixxx", so give the pid of one:"#,
+                "\n        7  /usr/bin/mixxx",
+                "\n    12345  (path unknown)",
+            )
+            .into())
+        );
     }
 }

@@ -27,6 +27,10 @@ use aquisition::AcquisitionError;
 
 use crate::model::Target;
 
+/// Looking a process up by name, which the binary does before it attaches.
+#[cfg(target_os = "macos")]
+pub use aquisition::process::{Process, processes_named};
+
 /// How a session gets made. [`Session::attach`](flambe_aquisition::Session::attach)
 /// in the binary; a session over `flambe_aquisition::testing::FakeBackend` in
 /// tests.

@@ -94,6 +94,8 @@ pub mod gecko;
 pub mod intern;
 pub mod lanes;
 pub mod navigate;
+#[cfg(target_os = "macos")]
+pub mod process;
 pub mod session;
 mod shared;
 pub mod states;
