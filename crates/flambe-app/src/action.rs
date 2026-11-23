@@ -97,6 +97,14 @@ pub enum Action {
     },
     /// The main executable's functions were read, or could not be.
     FunctionsLoaded(Result<acquisition::FunctionList, Arc<str>>),
+    /// A new launch config, or why what was given is not one.
+    SetLaunch(Result<acquisition::LaunchSpec, Arc<str>>),
+    /// The functions of `program`, the launch config's, were read from disk
+    /// with no process, or could not be.
+    ProgramRead {
+        program: Arc<str>,
+        result: Result<acquisition::FunctionList, Arc<str>>,
+    },
     /// Scan `scan` found the functions `filter` shows: all of them, or with
     /// `complete` false the first of them, with the rest to follow.
     Filtered {

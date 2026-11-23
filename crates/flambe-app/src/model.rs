@@ -189,6 +189,9 @@ impl Serialize for Function {
 /// A function in the instrumented set, or on its way in or out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Probe {
+    /// Chosen with no process to put it on: it goes on as the next launch
+    /// starts.
+    Chosen,
     /// Asked for; the target has not answered yet.
     Adding,
     /// On the live target.
@@ -204,7 +207,7 @@ impl Probe {
     pub fn standing(&self) -> Option<acquisition::ProbeId> {
         match self {
             Probe::On(probe) | Probe::Waiting(probe) => Some(*probe),
-            Probe::Adding | Probe::Removing(_) => None,
+            Probe::Chosen | Probe::Adding | Probe::Removing(_) => None,
         }
     }
 }
@@ -247,6 +250,8 @@ pub struct Model {
     /// The target's functions, for the symbol browser.
     pub functions: Functions,
     pub browser: Browser,
+    /// The program to launch, and how. Kept to run it again.
+    pub launch: acquisition::LaunchSpec,
     /// The instrumented set. It serialises as a map from `module+0xoffset`.
     #[serde(serialize_with = "by_function")]
     pub instrumented: rpds::HashTrieMapSync<Function, Probe>,

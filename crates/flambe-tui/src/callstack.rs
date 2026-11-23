@@ -226,7 +226,9 @@ fn toggle(props: &Props) -> Option<CallStackAction> {
     }
     match props.selected_mark()? {
         (address, Mark::Off) => Some(CallStackAction::Instrument(address)),
-        (address, Mark::On | Mark::Waiting) => Some(CallStackAction::Uninstrument(address)),
+        (address, Mark::On | Mark::Waiting | Mark::Chosen) => {
+            Some(CallStackAction::Uninstrument(address))
+        }
         (_, Mark::Adding | Mark::Removing) => None,
     }
 }

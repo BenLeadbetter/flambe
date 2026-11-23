@@ -62,17 +62,19 @@ impl std::fmt::Display for FunctionSpec {
 /// A program for Flambé to start, rather than attach to (launch mode).
 ///
 /// A value, like the instrumented set: the app keeps one in its model to
-/// relaunch from.
+/// relaunch from. Its lists are `Arc` slices rather than `rpds` vectors: they
+/// are replaced whole, never edited, and comparing two (which the model does
+/// on every change) allocates nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]
 pub struct LaunchSpec {
     /// The executable's path.
     pub program: Arc<str>,
     /// Its arguments, not counting the program itself.
-    pub args: rpds::VectorSync<Arc<str>>,
+    pub args: Arc<[Arc<str>]>,
     /// Where it runs, or Flambé's own working directory.
     pub cwd: Option<Arc<str>>,
     /// Variables added to Flambé's own environment, as `(name, value)`.
-    pub env: rpds::VectorSync<(Arc<str>, Arc<str>)>,
+    pub env: Arc<[(Arc<str>, Arc<str>)]>,
 }
 
 impl LaunchSpec {
@@ -87,15 +89,14 @@ impl LaunchSpec {
     /// assert_eq!(spec.cwd, None);
     /// ```
     pub fn new<A: AsRef<str>>(program: &str, args: impl IntoIterator<Item = A>) -> LaunchSpec {
-        let mut list = rpds::VectorSync::new_sync();
-        for arg in args {
-            list.push_back_mut(Arc::from(arg.as_ref()));
-        }
         LaunchSpec {
             program: Arc::from(program),
-            args: list,
+            args: args
+                .into_iter()
+                .map(|arg| Arc::from(arg.as_ref()))
+                .collect(),
             cwd: None,
-            env: rpds::VectorSync::new_sync(),
+            env: Arc::new([]),
         }
     }
 
@@ -108,7 +109,8 @@ impl LaunchSpec {
     /// assert_eq!(spec.env.iter().map(|(k, v)| (&**k, &**v)).collect::<Vec<_>>(), [("LANG", "C")]);
     /// ```
     pub fn with_env(mut self, name: &str, value: &str) -> LaunchSpec {
-        self.env.push_back_mut((Arc::from(name), Arc::from(value)));
+        let added = (Arc::from(name), Arc::from(value));
+        self.env = self.env.iter().cloned().chain([added]).collect();
         self
     }
 

@@ -22,6 +22,7 @@ pub mod browser;
 pub mod callstack;
 pub mod deps;
 pub mod intent;
+pub mod launch;
 pub mod model;
 pub mod reducer;
 pub mod viewport;

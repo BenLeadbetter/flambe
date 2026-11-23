@@ -45,6 +45,9 @@ pub enum Command {
     Detach,
     /// Read the main executable's functions, for the symbol browser.
     LoadFunctions,
+    /// Read the launch config's program's functions from disk, with no
+    /// process.
+    ReadProgram(Arc<str>),
     /// Find the functions `filter` shows, searching those `within` lists.
     /// `scan` is the answer's ticket: see [`crate::Browser::scan`].
     Filter {
@@ -108,7 +111,23 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
             forget_target(&mut model);
             None
         }
-        Action::FunctionsLoaded(result) => functions_loaded(&mut model, result),
+        Action::FunctionsLoaded(result) => {
+            // NOTE: with no target and a program to launch, what is loading is
+            // the program's functions (`ProgramRead`), not an old target's.
+            if model.target.is_none() && !model.launch.program.is_empty() {
+                return (model, None);
+            }
+            functions_loaded(&mut model, result)
+        }
+        Action::SetLaunch(spec) => set_launch(&mut model, spec),
+        Action::ProgramRead { program, result } => {
+            // A read overtaken by a new program, or by an attach, is not about
+            // what is listed now.
+            if model.target.is_some() || program != model.launch.program {
+                return (model, None);
+            }
+            functions_loaded(&mut model, result)
+        }
         Action::SetFilter(text) => {
             model.browser.filter = text;
             // A range is taken from the rows listed, and these are about
@@ -184,7 +203,39 @@ fn attach(model: &mut Model, pid: u32) -> Option<Command> {
         return None;
     }
     model.phase = Phase::Attaching { pid };
+    // NOTE: functions chosen for the launch config's program are not this
+    // process's.
+    model.instrumented = Default::default();
     Some(Command::Attach(pid))
+}
+
+/// Take a new launch config. With nothing attached, a new program's functions
+/// are read from disk, and the set, chosen in the last program, is emptied.
+fn set_launch(
+    model: &mut Model,
+    spec: Result<acquisition::LaunchSpec, Arc<str>>,
+) -> Option<Command> {
+    let spec = match spec {
+        Ok(spec) => spec,
+        Err(message) => {
+            model.notice = Some(Notice::warning(message));
+            return None;
+        }
+    };
+    if model.phase != Phase::Detached {
+        model.notice = Some(Notice::warning(
+            "a process is attached: stop it before setting what to launch",
+        ));
+        return None;
+    }
+    let new_program = spec.program != model.launch.program;
+    model.launch = spec;
+    if !new_program {
+        return None;
+    }
+    model.instrumented = Default::default();
+    model.functions = Functions::Loading;
+    Some(Command::ReadProgram(Arc::clone(&model.launch.program)))
 }
 
 /// The attach went through: read the target's functions, or let go at once if
@@ -331,7 +382,8 @@ fn select_frame(model: &mut Model, frame: Option<FrameRef>, extend: bool) {
     stack.selected = frame;
 }
 
-/// The target's functions arrived: list what the filter shows of them.
+/// Functions arrived, a target's or a program's: list what the filter shows
+/// of them.
 fn functions_loaded(
     model: &mut Model,
     result: Result<acquisition::FunctionList, Arc<str>>,
@@ -602,6 +654,10 @@ fn functions_at(model: &mut Model, addresses: &[u64]) -> Vec<Function> {
 /// again if only it is listed. Those already in it, or on their way in or out,
 /// are left alone.
 fn instrument(model: &mut Model, addresses: &[u64]) -> Option<Command> {
+    if model.phase == Phase::Detached && model.functions.loaded().is_some() {
+        choose(model, addresses);
+        return None;
+    }
     if matches!(
         model.phase,
         Phase::Detached | Phase::Attaching { .. } | Phase::Detaching
@@ -623,11 +679,27 @@ fn instrument(model: &mut Model, addresses: &[u64]) -> Option<Command> {
     (!adding.is_empty()).then_some(Command::Instrument(adding))
 }
 
+/// With no process, add these functions to the set as chosen: they go on as
+/// the next launch starts.
+fn choose(model: &mut Model, addresses: &[u64]) {
+    for function in functions_at(model, addresses) {
+        if !model.instrumented.contains_key(&function) {
+            model.instrumented.insert_mut(function, Probe::Chosen);
+        }
+    }
+    relist(model);
+}
+
 /// Take these functions out of the instrumented set, as one command. Those not
-/// in it, or on their way in or out, are left alone.
+/// in it, or on their way in or out, are left alone; those only chosen, with no
+/// probe yet, come out at once.
 fn uninstrument(model: &mut Model, addresses: &[u64]) -> Option<Command> {
     let mut removing = Vec::new();
     for function in functions_at(model, addresses) {
+        if model.instrumented.get(&function) == Some(&Probe::Chosen) {
+            model.instrumented.remove_mut(&function);
+            continue;
+        }
         let standing = model.instrumented.get(&function).and_then(Probe::standing);
         if let Some(probe) = standing {
             model
@@ -636,6 +708,7 @@ fn uninstrument(model: &mut Model, addresses: &[u64]) -> Option<Command> {
             removing.push((function, probe));
         }
     }
+    relist(model);
     (!removing.is_empty()).then_some(Command::Uninstrument(removing))
 }
 
@@ -688,6 +761,11 @@ pub fn effect(command: Command) -> uniflow::Effect<Action, Deps> {
                 context.dispatch(Action::FunctionsLoaded(
                     load_functions(&acquisition, read).await,
                 ));
+            }
+            Command::ReadProgram(program) => {
+                let read = context.deps().functions.clone();
+                let result = read_program(read, Arc::clone(&program)).await;
+                context.dispatch(Action::ProgramRead { program, result });
             }
             Command::Filter {
                 scan: ticket,
@@ -786,6 +864,50 @@ async fn load_functions(
         Err(e) => tracing::warn!(module = %name, "could not read functions: {e}"),
     }
     result.map_err(Arc::from)
+}
+
+/// Read `program`'s functions from its file, with no process, on a blocking
+/// thread.
+///
+/// They are read as if the program were loaded at 0, so an entry's address is
+/// its offset into the module, and the name is the file's own, through any
+/// symlink, which is the name the module has once it runs.
+async fn read_program(
+    read: FunctionSource,
+    program: Arc<str>,
+) -> Result<acquisition::FunctionList, Arc<str>> {
+    let began = Instant::now();
+    let result = tokio::task::spawn_blocking(move || {
+        let module = program_module(&program)?;
+        read(&module)
+    })
+    .await
+    .unwrap_or_else(|e| Err(format!("reading the symbol table panicked: {e}")));
+    match &result {
+        Ok(list) => tracing::info!(
+            module = %list.module(),
+            functions = list.len(),
+            ms = began.elapsed().as_millis() as u64,
+            "functions read from disk"
+        ),
+        Err(e) => tracing::warn!("could not read a program's functions: {e}"),
+    }
+    result.map_err(Arc::from)
+}
+
+/// `program` as a module loaded at 0, named as it will be when it runs.
+fn program_module(program: &str) -> Result<acquisition::Module, String> {
+    let path = std::fs::canonicalize(program).map_err(|e| format!("{program}: {e}"))?;
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .ok_or_else(|| format!("{program} names no file"))?;
+    Ok(acquisition::Module {
+        name: name.into(),
+        path: Some(path.into()),
+        base: 0,
+        size: 0,
+    })
 }
 
 /// How many matches a scan reports ahead of the rest: more than a screenful,

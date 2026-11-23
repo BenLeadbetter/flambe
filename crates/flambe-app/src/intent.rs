@@ -182,6 +182,24 @@ pub enum Intent {
     /// Remove every function in `addresses` from the instrumented set, as one
     /// batch. Those not in it, or on their way in or out, are left as they are.
     UninstrumentAll { addresses: Vec<u64> },
+    /// Set the launch config: the `program` to run (a path), its `args`, the
+    /// working directory `cwd` (Flambé's own when left out) and `env`,
+    /// `NAME=VALUE` variables added to the environment it inherits. Over remote
+    /// control this lets a client run any program as the user Flambé runs as,
+    /// the same trust as `Attach`. With nothing attached, the program's
+    /// functions are read from disk for the symbol browser, so functions can
+    /// be chosen before it runs. A new program empties the instrumented set,
+    /// whose functions were the last program's. The model's `launch` is the
+    /// config set.
+    SetLaunch {
+        program: String,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        cwd: Option<String>,
+        #[serde(default)]
+        env: Vec<String>,
+    },
     /// Detach and exit.
     Quit,
 }
@@ -233,6 +251,12 @@ impl From<Intent> for Action {
             Intent::Uninstrument { address } => Action::Uninstrument(address),
             Intent::InstrumentAll { addresses } => Action::InstrumentAll(addresses.into()),
             Intent::UninstrumentAll { addresses } => Action::UninstrumentAll(addresses.into()),
+            Intent::SetLaunch {
+                program,
+                args,
+                cwd,
+                env,
+            } => Action::SetLaunch(crate::launch::spec(&program, &args, cwd.as_deref(), &env)),
             Intent::Quit => Action::Quit,
         }
     }

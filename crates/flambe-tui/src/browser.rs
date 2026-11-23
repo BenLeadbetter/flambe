@@ -44,6 +44,8 @@ pub enum Mark {
     On,
     /// Waiting for its module to load: instrumented, as far as a toggle goes.
     Waiting,
+    /// Chosen with no process: it goes on as the next launch starts.
+    Chosen,
     /// Asked to come off, not yet off.
     Removing,
 }
@@ -56,6 +58,7 @@ impl Mark {
     ) -> Mark {
         match instrumented.get(function) {
             None => Mark::Off,
+            Some(app::Probe::Chosen) => Mark::Chosen,
             Some(app::Probe::Adding) => Mark::Adding,
             Some(app::Probe::On(_)) => Mark::On,
             Some(app::Probe::Waiting(_)) => Mark::Waiting,
@@ -65,17 +68,18 @@ impl Mark {
 
     /// Whether it is in the set and staying: `i` takes it out.
     pub fn is_on(self) -> bool {
-        matches!(self, Mark::On | Mark::Waiting)
+        matches!(self, Mark::On | Mark::Waiting | Mark::Chosen)
     }
 
-    /// The column that shows it: `X` for on, `~` waiting for its module, `+`
-    /// and `-` on the way in and out.
+    /// The column that shows it: `X` for on, `x` chosen to go on at the next
+    /// launch, `~` waiting for its module, `+` and `-` on the way in and out.
     pub fn symbol(self) -> &'static str {
         match self {
             Mark::Off => " ",
             Mark::Adding => "+",
             Mark::On => "X",
             Mark::Waiting => "~",
+            Mark::Chosen => "x",
             Mark::Removing => "-",
         }
     }
@@ -493,7 +497,7 @@ fn toggle(props: &Props) -> Option<BrowserAction> {
     let row = props.rows.get(props.selected_index()?)?;
     match row.mark {
         Mark::Off => Some(BrowserAction::Instrument(row.address)),
-        Mark::On | Mark::Waiting => Some(BrowserAction::Uninstrument(row.address)),
+        Mark::On | Mark::Waiting | Mark::Chosen => Some(BrowserAction::Uninstrument(row.address)),
         Mark::Adding | Mark::Removing => None,
     }
 }

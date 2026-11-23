@@ -169,6 +169,18 @@ fn a_function_waiting_for_its_module_is_marked_and_i_takes_it_out() {
 }
 
 #[test]
+fn a_function_chosen_with_no_process_is_marked_and_i_takes_it_out() {
+    let props = marked(&["a", "b"], Some(2), &[(2, Probe::Chosen)]);
+    assert_eq!(props.rows.get(1).map(|r| r.mark), Some(Mark::Chosen));
+    let (drawn, _) = draw(&props, 40, 6);
+    assert!(text(&drawn).contains(" x  b"), "{}", text(&drawn));
+    assert_eq!(
+        key(&props, KeyCode::Char('i')),
+        Some(BrowserAction::Uninstrument(2))
+    );
+}
+
+#[test]
 fn rows_are_built_only_as_asked_for() {
     let props = SymbolBrowser::props(&model("", None, &[]));
     assert_eq!(props.rows.len(), 3);

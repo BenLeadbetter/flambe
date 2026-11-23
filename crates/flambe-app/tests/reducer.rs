@@ -1492,3 +1492,112 @@ fn listing_only_the_instrumented_set_outlives_the_target() {
     assert!(!model.browser.pending());
     assert_eq!(listed(&model), [] as [&str; 0], "the probes went with it");
 }
+
+// ── The launch config, and choosing functions with no process ────────────────
+
+fn launch(program: &str) -> Action {
+    Action::SetLaunch(app::launch::spec(
+        program,
+        &["--calls", "10"],
+        None,
+        &[] as &[&str],
+    ))
+}
+
+/// Detached, with `/bin/demo` set to launch and its functions read.
+fn choosing() -> Model {
+    let (model, _) = run(
+        Model::default(),
+        [
+            launch("/bin/demo"),
+            Action::ProgramRead {
+                program: "/bin/demo".into(),
+                result: Ok(functions()),
+            },
+        ],
+    );
+    assert!(model.functions.loaded().is_some());
+    model
+}
+
+#[test]
+fn a_new_program_to_launch_is_read_from_disk() {
+    let (model, commands) = run(Model::default(), [launch("/bin/demo")]);
+    assert_eq!(commands, [Command::ReadProgram("/bin/demo".into())]);
+    assert_eq!(model.functions, Functions::Loading);
+    assert_eq!(&*model.launch.program, "/bin/demo");
+    assert_eq!(model.launch.args.len(), 2);
+
+    // The same program again, with other arguments, reads nothing.
+    let (model, commands) = run(choosing(), [launch("/bin/demo")]);
+    assert!(commands.is_empty());
+    assert!(model.functions.loaded().is_some());
+}
+
+#[test]
+fn a_read_of_a_program_no_longer_set_is_dropped() {
+    let (model, _) = run(
+        Model::default(),
+        [
+            launch("/bin/old"),
+            launch("/bin/new"),
+            Action::ProgramRead {
+                program: "/bin/old".into(),
+                result: Ok(functions()),
+            },
+        ],
+    );
+    assert_eq!(
+        model.functions,
+        Functions::Loading,
+        "still reading /bin/new"
+    );
+}
+
+#[test]
+fn a_bad_launch_config_says_why_and_changes_nothing() {
+    let bad = Action::SetLaunch(app::launch::spec(
+        "/bin/demo",
+        &[] as &[&str],
+        None,
+        &["NOEQUALS"],
+    ));
+    let (model, commands) = run(Model::default(), [bad]);
+    assert!(commands.is_empty());
+    assert_eq!(model.launch, acquisition::LaunchSpec::default());
+    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Warning));
+}
+
+#[test]
+fn the_launch_config_is_not_changed_under_an_attached_process() {
+    let (model, commands) = run(browsing(), [launch("/bin/demo")]);
+    assert!(commands.is_empty());
+    assert!(model.launch.program.is_empty());
+    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Warning));
+}
+
+#[test]
+fn with_no_process_a_function_is_chosen_and_comes_out_at_once() {
+    let (model, commands) = run(choosing(), [Action::InstrumentAll([0x10, 0x20].into())]);
+    assert!(commands.is_empty(), "there is no process to put a probe on");
+    assert_eq!(model.instrumented.get(&at(0x10)), Some(&Probe::Chosen));
+    assert_eq!(model.instrumented.get(&at(0x20)), Some(&Probe::Chosen));
+    assert!(model.notice.is_none());
+
+    let (model, commands) = run(model, [Action::Uninstrument(0x10)]);
+    assert!(commands.is_empty());
+    assert_eq!(model.instrumented.get(&at(0x10)), None);
+    assert_eq!(model.instrumented.size(), 1);
+}
+
+#[test]
+fn a_new_program_empties_the_set_chosen_in_the_last() {
+    let (model, _) = run(choosing(), [Action::Instrument(0x10), launch("/bin/other")]);
+    assert!(model.instrumented.is_empty());
+}
+
+#[test]
+fn attaching_drops_functions_chosen_for_the_program_to_launch() {
+    let (model, _) = run(choosing(), [Action::Instrument(0x10), Action::Attach(4242)]);
+    assert!(model.instrumented.is_empty());
+}

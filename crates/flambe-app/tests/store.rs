@@ -366,3 +366,51 @@ fn fake(offset: u64) -> app::Function {
         offset,
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_to_launch_has_its_functions_read_from_its_file_at_0() {
+    start_executor();
+    let acquisition = Acquisition::spawn(Arc::new(|_pid| {
+        Ok(session_with(support::three_states(), 0))
+    }))
+    .expect("acquisition thread");
+    let mut deps = Deps::new(acquisition);
+    let asked = Arc::new(Mutex::new(None));
+    let seen = asked.clone();
+    deps.functions = Arc::new(move |module| {
+        *seen.lock().unwrap() = Some(module.clone());
+        let entry = acquisition::FunctionEntry {
+            name: "main".into(),
+            address: 0x3f00,
+        };
+        Ok(acquisition::FunctionList::new(module.name.clone(), vec![entry]).with_base(module.base))
+    });
+    let store = store(deps);
+
+    // Any file will do: the reader above stands in for reading it.
+    let program = std::env::current_exe().expect("this test's own path");
+    let program = program.to_str().expect("a UTF-8 path");
+    store.dispatch(Action::from(app::Intent::SetLaunch {
+        program: program.into(),
+        args: vec![],
+        cwd: None,
+        env: vec![],
+    }));
+    let model = wait_until(&store, "the functions", |m| {
+        matches!(m.functions, Functions::Loaded(_))
+    })
+    .await;
+    let module = asked.lock().unwrap().clone().expect("a module was read");
+    let file = std::path::Path::new(program).file_name().unwrap();
+    assert_eq!(*module.name, *file.to_string_lossy());
+    assert_eq!(module.base, 0, "read as if loaded at 0");
+    assert_eq!(model.browser.selected, Some(0x3f00));
+
+    store.dispatch(Action::Instrument(0x3f00));
+    let model = wait_until(&store, "the choice", |m| !m.instrumented.is_empty()).await;
+    let chosen = app::Function {
+        module: module.name.clone(),
+        offset: 0x3f00,
+    };
+    assert_eq!(model.instrumented.get(&chosen), Some(&Probe::Chosen));
+}
