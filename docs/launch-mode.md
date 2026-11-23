@@ -148,20 +148,18 @@ A truncated capture has to say so, so #16 needs that reason, from frida-core's
 
 ## What it means for the rest of launch mode
 
-- **#15, launch from the app.** `FridaBackend::launch`, `Backend::resume` and
-  `LaunchSpec` (program, arguments, working directory; a value type for the model) are
-  in place. The target's output is on Frida's pipes. Showing it needs frida-core's
-  `output` signal, which the crate does not wrap. `Phase` and the intents are still to
-  do.
+- **#15, launch from the app.** Done: see [In the app](#in-the-app-15-17). The
+  target's output is on Frida's pipes, and unread output does not block it (a test
+  writes 2 MiB). Showing it needs frida-core's `output` signal, which the crate does not
+  wrap: a follow-up issue.
 - **#16, the final drain at exit.** Most of its premise is gone: with shared memory a
   normal exit already loses nothing. What remains: thread names before exit (written
   into the shared region, or sent when the agent is disposed), the RPC fallback, and
   telling exit from crash from kill.
-- **#17, relaunch.** Nothing here changes it. Probes are placed by name, resolved
-  afresh in each process, as the issue says.
-- **#18, pending probes in dlopened libraries.** Done in the acquisition layer: see
-  below. Choosing such a function before a launch, and showing it as waiting, is app
-  and UI work that needs #15 and #17 first.
+- **#17, relaunch.** Done: the instrumented set is kept by module and offset, which
+  is the same in every run. See [In the app](#in-the-app-15-17).
+- **#18, pending probes in dlopened libraries.** Done in the acquisition layer (see
+  below), and the app shows a probe waiting for its library as `~` until it goes on.
 
 ## Probes that wait for their library (#18)
 
@@ -197,14 +195,48 @@ on at once. If not, it waits in `Session::waiting()` and goes on as the module l
   module's path would let the host read the library from disk instead.
 - **A probe in a library that is then `dlclose`d** is not handled, here or for a probe
   placed by address in a library that was already loaded. Taking the probe off code that
-  is no longer mapped would write to memory that isn't there.
-- **The app does not use it yet.** Choosing the function before a launch and showing it
-  as waiting needs the launch panel (#15) and a set carried from one run to the next
-  (#17).
+  is no longer mapped would write to memory that isn't there:
+  [#36](https://github.com/BenLeadbetter/flambe/issues/36).
 
 The tests are `a_probe_waits_for_its_library_and_traces_it_from_its_load`,
 `a_probe_placed_while_idle_traces_the_next_capture` and
 `a_waiting_probe_that_is_removed_never_goes_on`, against `tests/support/library.c`.
+
+## In the app (#15, #17)
+
+`flambe launch ./bin --env NAME=VALUE -- args` opens the TUI with the program ready to
+run, and `flambe` alone opens it with no process. The **launch panel** (`P`) holds the
+launch config: program, arguments, working directory and extra environment, a
+`LaunchSpec` in the model. Arguments and environment are typed as a shell would split
+them.
+
+**Functions are chosen before the first run.** With nothing attached, the program's
+functions are read from its file as if it were loaded at 0, so a listed address is the
+function's offset into its module. `i` then chooses a function (marked `x`) rather than
+instrumenting it.
+
+**A run.** `R` launches the program suspended. The chosen functions go on, each placed
+or waiting for its module, a capture starts, and only then does the program run. The
+phase goes `Launching`, `Recording`, then `Exited { pid }` when the program ends. The
+capture stays up, there is no error, and the set stays chosen. `space` freezes early and
+leaves the program running. `X` kills it, and so do detaching and quitting: Flambé
+started it, and holds its output's pipes. While nothing records, the acquisition thread
+checks every 100 ms that the program is still there, since no drain would notice it
+exit.
+
+**The set by module and offset.** The instrumented set is keyed by
+`Function { module, offset }`, serialised `module+0xoffset`, rather than by runtime
+address, which ASLR makes wrong in the next run. Addresses stay the handle in the keys
+and intents: an address is turned into a function from the symbol browser's list
+(`FunctionList` keeps the base it was read at) or the selected call's stack. Every probe
+goes on through `Session::instrument_when_loaded`, so attaching and launching share one
+path. `R` after an exit runs the program again with the same set, and the end-to-end
+test shows a set chosen in one run on the next from its first instruction.
+
+Tested end to end over remote control (`crates/flambe/tests/launch.rs`). A run of
+`demo-target --calls 500` with `flambe_probe_a`, `b` and `c` chosen holds exactly 3,000
+entries and exits, with nothing dropped. A relaunch with `a` and `c`, chosen in a
+previous run, holds exactly 2,000.
 
 ## Changes
 

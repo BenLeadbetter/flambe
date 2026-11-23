@@ -11,6 +11,7 @@ draws.
 ```sh
 cargo test -p flambe-remote                   # protocol and the doc examples, over a scripted session
 cargo test -p flambe --test remote            # the real binary on demo-target, over the socket
+cargo test -p flambe --test launch            # the same, launching demo-target rather than attaching
 cargo test -p flambe --test mcp               # the same, as an MCP client sees it
 ```
 
@@ -19,6 +20,7 @@ cargo test -p flambe --test mcp               # the same, as an MCP client sees 
 | Command                                               | What it is                                                                                    |
 | ----------------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | `FLAMBE_REMOTE=<path> flambe attach <process>`        | the TUI, also listening on a socket (or `--socket <path>`)                                    |
+| `FLAMBE_REMOTE=<path> flambe [launch <program>]`      | the TUI with no process, or with a program ready to launch, also listening on a socket        |
 | `flambe serve [--attach <process>] [--socket <path>]` | headless: no terminal, exits on `Quit`, SIGINT or SIGTERM after detaching                     |
 | `flambe mcp [--socket <path>]`                        | an MCP server on stdio, over a socket; without `--socket` it starts and stops its own `serve` |
 
@@ -97,6 +99,29 @@ no subscription.
 the moment between bind and chmod is not exposed. Whoever can connect can attach to
 processes as you. If a socket file is left over and nothing listens on it, it is
 replaced. If something does listen on it, `bind` refuses with `AddrInUse`.
+
+## Launching
+
+A client can run a program under Flambé as a user at the terminal would (issue #15):
+
+1. `{"SetLaunch":{"program":"/path/to/bin","args":["--flag"],"env":["NAME=VALUE"]}}`
+   sets the launch config, the model's `launch`. With nothing attached, the program's
+   functions are read from disk, so they can be listed and chosen before it runs.
+2. `Instrument` with an address the browser lists chooses a function: it is in the
+   `instrumented` set as `"Chosen"`.
+3. `"Launch"` runs it suspended, puts the set on it, starts a capture and only then lets
+   it run. The phase goes `Launching`, then `Recording`, then `{"Exited":{"pid":N}}` when
+   the program ends, with the capture kept and no notice. `"Kill"` ends it early, and
+   `Quit` kills it too.
+4. `"Launch"` again runs it again, with the same set.
+
+The `instrumented` set is keyed `module+0xoffset`, a function's offset into its module.
+That is the same in every run, wherever ASLR puts the module, and it is why the set
+carries from one run to the next (issue #17). A probe's state is `"Chosen"`, `"Adding"`,
+`{"On":n}`, `{"Waiting":n}` (its library is not loaded yet) or `{"Removing":n}`.
+
+**`SetLaunch` and `Launch` run any program, as the user Flambé runs as.** That is the same
+trust as `Attach`, and the socket is the same `0600`.
 
 ## MCP
 

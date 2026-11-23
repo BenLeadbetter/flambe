@@ -43,8 +43,9 @@ pub struct ScreenArgs {
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct WaitArgs {
-    /// The phase to wait for: Detached, Attaching, Idle, Starting, Recording,
-    /// Freezing or Detaching.
+    /// The phase to wait for: Detached, Attaching, Launching, Idle, Starting,
+    /// Recording, Freezing, Killing, Detaching or Exited (a launched program
+    /// has ended).
     pub phase: String,
     /// Give up after this long. Defaults to 10000.
     pub timeout_ms: Option<u64>,
@@ -72,7 +73,7 @@ impl Tools {
     }
 
     #[rmcp::tool(
-        description = "The whole application model as JSON: phase, target process, the capture's summary (event counts, threads, duration, dropped events), the pane with the key `focus`, the `selected` call in the flame chart (`thread`, `depth`, `index`), the symbol browser (`functions` count, `browser.filter`, `browser.only_instrumented` (only the instrumented set is listed), `browser.selected` address, and `browser.shown`, how many functions are listed or `\"all\"`; a filter is applied in the background, and has settled when `browser.shown_for` equals `browser.filter` and `browser.partial` is false), the instrumented set, keyed `module+0xoffset` (the function's offset into its module, the same in every run) with each probe's state (`Adding`, `{\"On\":n}`, `{\"Waiting\":n}` for a module not loaded yet, `{\"Removing\":n}`), and any notice."
+        description = "The whole application model as JSON: phase, target process, the capture's summary (event counts, threads, duration, dropped events), the pane with the key `focus`, the `selected` call in the flame chart (`thread`, `depth`, `index`), the symbol browser (`functions` count, `browser.filter`, `browser.only_instrumented` (only the instrumented set is listed), `browser.selected` address, and `browser.shown`, how many functions are listed or `\"all\"`; a filter is applied in the background, and has settled when `browser.shown_for` equals `browser.filter` and `browser.partial` is false), the instrumented set, keyed `module+0xoffset` (the function's offset into its module, the same in every run) with each probe's state (`Chosen` with no process yet, `Adding`, `{\"On\":n}`, `{\"Waiting\":n}` for a module not loaded yet, `{\"Removing\":n}`), the `launch` config (program, args, cwd, env) and the `target`'s `kind` (Attached or Launched), and any notice."
     )]
     async fn state(&self) -> Result<String, String> {
         let mut client = self.client.lock().await;
@@ -198,6 +199,6 @@ async fn serve(tools: Tools) -> std::io::Result<()> {
 // The instructions are what an agent is shown when it connects.
 #[rmcp::tool_handler(
     name = "flambe",
-    instructions = "Flambé is an interactive profiler for macOS. These tools drive a running Flambé exactly as a user at its terminal would. Typical use: `intent` with {\"Attach\":{\"pid\":N}}, `wait_for` phase Idle, `intent` \"ToggleRecording\" to record, wait a moment, `intent` \"ToggleRecording\" again to freeze, `wait_for` Idle, then `state` for the numbers or `screen` for what a user would see. Intents are asynchronous: they return at once, and `wait_for` or `state` shows their effect. A failure shows up as the model's `notice`."
+    instructions = "Flambé is an interactive profiler for macOS. These tools drive a running Flambé exactly as a user at its terminal would. Typical use: `intent` with {\"Attach\":{\"pid\":N}}, `wait_for` phase Idle, `intent` \"ToggleRecording\" to record, wait a moment, `intent` \"ToggleRecording\" again to freeze, `wait_for` Idle, then `state` for the numbers or `screen` for what a user would see. Or run a program under Flambé: `intent` with {\"SetLaunch\":{\"program\":\"/path\",\"args\":[...]}}, choose functions with \"SetFilter\" and \"Instrument\" (marked Chosen), `intent` \"Launch\", then `wait_for` Exited: the capture holds the whole run. \"Launch\" again runs it again with the same functions. Intents are asynchronous: they return at once, and `wait_for` or `state` shows their effect. A failure shows up as the model's `notice`."
 )]
 impl rmcp::ServerHandler for Tools {}

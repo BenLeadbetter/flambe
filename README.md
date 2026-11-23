@@ -88,9 +88,10 @@ can, it stands on their engines rather than writing new ones.
 Intended CLI:
 
 ```console
+$ flambe                     # open with no process: launch one (P) or attach
 $ flambe attach 48172        # attach to a running process
 $ flambe attach mixxx        # ... or to the one process with that name
-$ flambe record ./my-app     # launch and capture
+$ flambe launch ./my-app -- --flag   # run it under Flambé (R), traced from its first instruction
 $ flambe inspect capture.fl  # open a saved capture in the TUI
 $ flambe export --gecko      # hand off to the Firefox Profiler
 ```
