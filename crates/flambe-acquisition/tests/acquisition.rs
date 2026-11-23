@@ -26,10 +26,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
-use flambe_aquisition as aquisition;
+use flambe_acquisition as acquisition;
 
-use aquisition::frida::{AttachOptions, FridaBackend, StackWalk, Transport};
-use aquisition::{
+use acquisition::frida::{AttachOptions, FridaBackend, StackWalk, Transport};
+use acquisition::{
     Capture, EventKind, FuncId, FunctionSpec, ProbeId, Session, Window, capture::function_stats,
     read_functions,
 };
@@ -628,7 +628,7 @@ fn dropping_a_recording_session_leaves_the_target_running() {
 }
 
 /// Instrument b and c, let them report briefly, then remove both probes.
-fn churn_once(session: &mut Session) -> aquisition::Result<()> {
+fn churn_once(session: &mut Session) -> acquisition::Result<()> {
     let mut probes = Vec::new();
     for name in ["flambe_probe_b", "flambe_probe_c"] {
         probes.push(session.instrument(&FunctionSpec::Name(name.into()))?.probe);

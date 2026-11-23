@@ -8,24 +8,24 @@ use std::sync::Arc;
 use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::style::Modifier;
 
+use flambe_acquisition as acquisition;
 use flambe_app as app;
-use flambe_aquisition as aquisition;
 use flambe_tui as tui;
 
+use acquisition::ProbeId;
 use app::{Action, Intent, Probe};
-use aquisition::ProbeId;
 use tui::Component;
 use tui::browser::{BrowserAction, Mark, Props, Row, Rows, Status, SymbolBrowser, View};
 
 use support::harness::Harness;
 use support::{buffer, press, row, text};
 
-fn functions() -> aquisition::FunctionList {
-    let entry = |name: &str, address| aquisition::FunctionEntry {
+fn functions() -> acquisition::FunctionList {
+    let entry = |name: &str, address| acquisition::FunctionEntry {
         name: name.into(),
         address,
     };
-    aquisition::FunctionList::new(
+    acquisition::FunctionList::new(
         "demo".into(),
         vec![
             entry("render_frame", 0x10),
@@ -70,7 +70,7 @@ fn marked(names: &[&str], selected: Option<u64>, probes: &[(u64, Probe)]) -> Pro
     let entries = names
         .iter()
         .enumerate()
-        .map(|(i, name)| aquisition::FunctionEntry {
+        .map(|(i, name)| acquisition::FunctionEntry {
             name: (*name).into(),
             address: i as u64 + 1,
         });
@@ -83,7 +83,7 @@ fn marked(names: &[&str], selected: Option<u64>, probes: &[(u64, Probe)]) -> Pro
         module: Some("demo".into()),
         total: names.len(),
         rows: Rows::new(
-            aquisition::FunctionList::new("demo".into(), entries.collect()),
+            acquisition::FunctionList::new("demo".into(), entries.collect()),
             app::browser::Shown::All,
             instrumented,
         ),

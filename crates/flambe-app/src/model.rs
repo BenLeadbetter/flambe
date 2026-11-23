@@ -3,7 +3,7 @@
 //! Every field is plain data, an `Arc`, or a persistent structure, so cloning a
 //! [`Model`] is reference-count bumps and comparing one is cheap. The capture in
 //! particular compares by `(id, generation)`, never by its events — see
-//! [`Capture`](flambe_aquisition::Capture)'s `PartialEq`. `tests/value.rs` asserts both properties.
+//! [`Capture`](flambe_acquisition::Capture)'s `PartialEq`. `tests/value.rs` asserts both properties.
 //!
 //! The model is also what remote control reports: it derives `Serialize`, so a
 //! new field reaches remote clients with no further work. A capture serialises
@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use flambe_aquisition as aquisition;
+use flambe_acquisition as acquisition;
 
 use crate::{browser::Browser, callstack::CallStack, viewport::Viewport};
 
@@ -33,7 +33,7 @@ pub enum Phase {
     Idle,
     Starting,
     Recording {
-        capture: aquisition::CaptureId,
+        capture: acquisition::CaptureId,
     },
     Freezing,
     Detaching,
@@ -49,7 +49,7 @@ impl Phase {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Target {
     pub pid: u32,
-    pub backend: aquisition::BackendInfo,
+    pub backend: acquisition::BackendInfo,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -89,13 +89,13 @@ pub enum Functions {
     NotLoaded,
     /// Being read from the executable on disk.
     Loading,
-    /// Serialises as a summary: see [`FunctionList`](flambe_aquisition::FunctionList).
-    Loaded(aquisition::FunctionList),
+    /// Serialises as a summary: see [`FunctionList`](flambe_acquisition::FunctionList).
+    Loaded(acquisition::FunctionList),
     Failed(Arc<str>),
 }
 
 impl Functions {
-    pub fn loaded(&self) -> Option<&aquisition::FunctionList> {
+    pub fn loaded(&self) -> Option<&acquisition::FunctionList> {
         match self {
             Functions::Loaded(list) => Some(list),
             _ => None,
@@ -132,13 +132,13 @@ pub enum Probe {
     /// Asked for; the target has not answered yet.
     Adding,
     /// On the live target.
-    On(#[serde(serialize_with = "probe_index")] aquisition::ProbeId),
+    On(#[serde(serialize_with = "probe_index")] acquisition::ProbeId),
     /// Asked to come off; the target has not answered yet.
-    Removing(#[serde(serialize_with = "probe_index")] aquisition::ProbeId),
+    Removing(#[serde(serialize_with = "probe_index")] acquisition::ProbeId),
 }
 
 fn probe_index<S: serde::Serializer>(
-    probe: &aquisition::ProbeId,
+    probe: &acquisition::ProbeId,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     serializer.serialize_u32(probe.0)
@@ -149,10 +149,10 @@ pub struct Model {
     pub phase: Phase,
     pub target: Option<Target>,
     /// The latest snapshot while recording, or the last frozen capture.
-    pub capture: Option<Arc<aquisition::Capture>>,
+    pub capture: Option<Arc<acquisition::Capture>>,
     /// The call selected in the flame chart, in the capture on screen. Only
     /// ever one, and only in a frozen capture.
-    pub selected: Option<aquisition::CallRef>,
+    pub selected: Option<acquisition::CallRef>,
     /// How the selected call was reached, for the call-stack tab. Built
     /// when a call is selected, and `None` when none is.
     pub call_stack: Option<CallStack>,

@@ -16,8 +16,8 @@ use ratatui::layout::Constraint;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
+use flambe_acquisition as acquisition;
 use flambe_app as app;
-use flambe_aquisition as aquisition;
 
 use app::Intent;
 
@@ -121,14 +121,14 @@ impl Props {
 /// draw does only for the rows on screen.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Rows {
-    functions: Option<aquisition::FunctionList>,
+    functions: Option<acquisition::FunctionList>,
     shown: app::browser::Shown,
     instrumented: rpds::HashTrieMapSync<u64, app::Probe>,
 }
 
 impl Rows {
     pub fn new(
-        functions: aquisition::FunctionList,
+        functions: acquisition::FunctionList,
         shown: app::browser::Shown,
         instrumented: rpds::HashTrieMapSync<u64, app::Probe>,
     ) -> Rows {

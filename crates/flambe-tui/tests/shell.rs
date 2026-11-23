@@ -7,12 +7,12 @@ mod support;
 
 use crossterm::event::{KeyCode, KeyModifiers};
 
+use flambe_acquisition as acquisition;
 use flambe_app as app;
-use flambe_aquisition as aquisition;
 use flambe_tui as tui;
 
+use acquisition::testing::Scripted;
 use app::{Action, Pane};
-use aquisition::testing::Scripted;
 use tui::Shell;
 
 use support::harness::Sent;
@@ -23,7 +23,7 @@ fn recording() -> app::Model {
         .map(|i| Scripted::ThreadState {
             thread: 259,
             timestamp: 1_000_000_000 + i * 500_000_000,
-            state: aquisition::RunState::Running,
+            state: acquisition::RunState::Running,
         })
         .collect();
     recorded(script, 5, false)
@@ -166,8 +166,8 @@ fn keys_go_to_the_pane_with_the_focus() {
     // Now the browser takes `/`, and the timeline does not take `l`.
     assert!(shell.handle_key(press(KeyCode::Char('/'), KeyModifiers::NONE)));
     assert!(!shell.handle_key(press(KeyCode::Char('l'), KeyModifiers::NONE)));
-    let first = aquisition::CallRef {
-        thread: aquisition::ThreadId(259),
+    let first = acquisition::CallRef {
+        thread: acquisition::ThreadId(259),
         depth: 0,
         index: 0,
     };
@@ -223,7 +223,7 @@ fn the_call_stack_tab_takes_its_keys_before_the_timeline() {
                 id: 1,
                 parent: 0,
                 thread: 259,
-                frames: vec![aquisition::testing::BASE + 0x210],
+                frames: vec![acquisition::testing::BASE + 0x210],
             },
             Scripted::EnterFrom {
                 probe: 0,
@@ -236,8 +236,8 @@ fn the_call_stack_tab_takes_its_keys_before_the_timeline() {
         0,
         true,
     );
-    let first = aquisition::CallRef {
-        thread: aquisition::ThreadId(259),
+    let first = acquisition::CallRef {
+        thread: acquisition::ThreadId(259),
         depth: 0,
         index: 0,
     };

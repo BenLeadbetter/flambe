@@ -91,10 +91,10 @@ the keys pick a call there.
 
 ## What exists (5b-3)
 
-| Piece                         | What it does                                                                                                    | Tested by                    |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------- | ---------------------------- |
-| `flambe_aquisition::navigate` | `Grid` (columns from an origin); `CallIndex::step` takes one; `CallIndex::near`                                 | their doctests               |
-| `flambe-tui::timeline`        | with no selection or one out of view, a key selects `near` the middle of the view; else steps on the drawn grid | `tests/timeline.rs`, mounted |
+| Piece                          | What it does                                                                                                    | Tested by                    |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| `flambe_acquisition::navigate` | `Grid` (columns from an origin); `CallIndex::step` takes one; `CallIndex::near`                                 | their doctests               |
+| `flambe-tui::timeline`         | with no selection or one out of view, a key selects `near` the middle of the view; else steps on the drawn grid | `tests/timeline.rs`, mounted |
 
 - **The first key selects in view.** With nothing selected, or the selected call out of
   view, any of `hjkl` selects the call nearest the middle of the view and does not
@@ -124,14 +124,14 @@ Status: **done** (2026-11-14). This finishes M3's time axis.
 
 ## What exists (5b-2)
 
-| Piece                       | What it does                                                                                                                               | Tested by                             |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------- |
-| `flambe_app::viewport`      | `Viewport` (`Fit`, `Follow`, `At`) in `Duration`s, the zoom `STEPS`, and `Resolved`: `resolve`, `zoom`, `fit`, `scroll`, `reveal`, `scale` | its doctests                          |
-| `flambe-app`                | `Model::viewport`; `SetViewport`, and `SelectCall`'s optional `viewport`; Follow on record, Fit on freeze                                  | `tests/reducer.rs`                    |
-| `flambe-tui::timeline`      | resolves the viewport at draw time; `+`/`-`, `z`, `0`, `H`/`L`, `G`; the scrollbar and the title's range                                   | `tests/timeline.rs`, pure and mounted |
-| `flambe_aquisition::flame`  | `Span::Call::clipped`: an end the view cut, apart from one the capture cut                                                                 | `tests/projections.rs`                |
-| `flambe_aquisition::states` | `StateIndex`: each thread's run states, filed as recorded; `Lanes::build` reads it                                                         | its doctest, `tests/projections.rs`   |
-| `tests/support/harness.rs`  | `Harness<C>`: a component mounted on a `State<Model>` and a recording context                                                              | used by `timeline`, `keybar`, `shell` |
+| Piece                        | What it does                                                                                                                               | Tested by                             |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------- |
+| `flambe_app::viewport`       | `Viewport` (`Fit`, `Follow`, `At`) in `Duration`s, the zoom `STEPS`, and `Resolved`: `resolve`, `zoom`, `fit`, `scroll`, `reveal`, `scale` | its doctests                          |
+| `flambe-app`                 | `Model::viewport`; `SetViewport`, and `SelectCall`'s optional `viewport`; Follow on record, Fit on freeze                                  | `tests/reducer.rs`                    |
+| `flambe-tui::timeline`       | resolves the viewport at draw time; `+`/`-`, `z`, `0`, `H`/`L`, `G`; the scrollbar and the title's range                                   | `tests/timeline.rs`, pure and mounted |
+| `flambe_acquisition::flame`  | `Span::Call::clipped`: an end the view cut, apart from one the capture cut                                                                 | `tests/projections.rs`                |
+| `flambe_acquisition::states` | `StateIndex`: each thread's run states, filed as recorded; `Lanes::build` reads it                                                         | its doctest, `tests/projections.rs`   |
+| `tests/support/harness.rs`   | `Harness<C>`: a component mounted on a `State<Model>` and a recording context                                                              | used by `timeline`, `keybar`, `shell` |
 
 - **The model never holds layout.** `Fit` and `Follow` need the terminal's width to be
   placed, so they stay modes and are resolved when drawn. A key turns the last draw's
@@ -234,7 +234,7 @@ should be anchored on. So a selection is now exactly one call, and there is no r
 
 | Piece                           | What it does                                                                                   | Tested by                                         |
 | ------------------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------- |
-| `flambe_aquisition::navigate`   | `CallRef` (thread, depth, index in the row) and `CallIndex::step`: along a row, caller, callee | its doctest                                       |
+| `flambe_acquisition::navigate`  | `CallRef` (thread, depth, index in the row) and `CallIndex::step`: along a row, caller, callee | its doctest                                       |
 | `flambe-app`                    | `Model::focus` (`Pane`), `Model::selected`; `Focus`, `SelectCall`, `ClearCall` intents         | `tests/reducer.rs`                                |
 | `flambe-tui::timeline`          | `hjkl`/arrows resolved against the props into `Select(CallRef)`; the selected call's overlay   | `tests/timeline.rs`, `tests/component.rs`         |
 | `flambe-tui::browser`, `keybar` | keys only with the focus; `T`/`B` move it; the bar lists the focused pane's keys               | `tests/browser.rs`, `tests/keybar.rs`, `shell.rs` |
@@ -297,13 +297,13 @@ moment, and only matching every earlier entry and return says what that is. So t
 is split in two. An **index** is kept as events arrive, each event matched once. A
 **query** per frame reads only what the view can show.
 
-| Where                          | What                                                                       | Tested by                                                       |
-| ------------------------------ | -------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| `flambe_aquisition::callindex` | `CallIndex`: per thread, per depth, the calls in order, kept by `Recorder` | its doctest, `tests/projections.rs`, `tests/value_semantics.rs` |
-| `Capture::calls`               | the index as of the snapshot, open calls included                          | `CallIndex`'s doctest                                           |
-| `FlameChart::build`            | the chart from the index, a few binary searches per column                 | its doctest; against `from_intervals` in `tests/projections.rs` |
-| `FlameChart::from_intervals`   | 4b's layout from every interval, kept as the definition                    | `tests/projections.rs`                                          |
-| `flambe-tui::timeline`         | props are a plain select again; the chart is built at draw time            | `tests/timeline.rs`, unchanged                                  |
+| Where                           | What                                                                       | Tested by                                                       |
+| ------------------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `flambe_acquisition::callindex` | `CallIndex`: per thread, per depth, the calls in order, kept by `Recorder` | its doctest, `tests/projections.rs`, `tests/value_semantics.rs` |
+| `Capture::calls`                | the index as of the snapshot, open calls included                          | `CallIndex`'s doctest                                           |
+| `FlameChart::build`             | the chart from the index, a few binary searches per column                 | its doctest; against `from_intervals` in `tests/projections.rs` |
+| `FlameChart::from_intervals`    | 4b's layout from every interval, kept as the definition                    | `tests/projections.rs`                                          |
+| `flambe-tui::timeline`          | props are a plain select again; the chart is built at draw time            | `tests/timeline.rs`, unchanged                                  |
 
 **Design decisions worth carrying forward:**
 
@@ -429,12 +429,12 @@ It is a flame **chart**: x is time, so a function called twice is drawn twice. A
 **graph** merges identical stacks and sizes them by share of the total, and could not
 share the lanes' axis.
 
-| Where                           | What                                                                    | Tested by                                                      |
-| ------------------------------- | ----------------------------------------------------------------------- | -------------------------------------------------------------- |
-| `flambe_aquisition::intervals`  | calls as spans of time, half-seen ones included, at their true depth    | its doctest, `calls.rs` unit tests, `tests/value_semantics.rs` |
-| `flambe_aquisition::FlameChart` | intervals laid across a `TimeScale`: a band per thread, a row per depth | `FlameChart::build`'s doctest, `tests/projections.rs`          |
-| `flambe-tui::timeline`          | the calls as props, zoomed in two stages (until 5a); `label` shared     | `tests/timeline.rs`                                            |
-| `flambe-tui::timeline::flame`   | the bands, calls, dense runs, open ends and the overflow lines          | `tests/timeline.rs`                                            |
+| Where                            | What                                                                    | Tested by                                                      |
+| -------------------------------- | ----------------------------------------------------------------------- | -------------------------------------------------------------- |
+| `flambe_acquisition::intervals`  | calls as spans of time, half-seen ones included, at their true depth    | its doctest, `calls.rs` unit tests, `tests/value_semantics.rs` |
+| `flambe_acquisition::FlameChart` | intervals laid across a `TimeScale`: a band per thread, a row per depth | `FlameChart::build`'s doctest, `tests/projections.rs`          |
+| `flambe-tui::timeline`           | the calls as props, zoomed in two stages (until 5a); `label` shared     | `tests/timeline.rs`                                            |
+| `flambe-tui::timeline::flame`    | the bands, calls, dense runs, open ends and the overflow lines          | `tests/timeline.rs`                                            |
 
 **What the chart shows.**
 
@@ -635,14 +635,14 @@ The first way to choose what to instrument (design.md §5). A filterable list of
 function in the target's executable, with `X` beside the instrumented ones. `i` adds
 or removes the selected function on the live target.
 
-| Where                               | What                                                                                  | Tested by                                                          |
-| ----------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `flambe_aquisition::read_functions` | a module's functions from its Mach-O on disk, demangled, deduplicated, sorted         | `FunctionList`'s doctest, `tests/acquisition.rs` (live)            |
-| `Session::main_module`              | the executable, as the backend reports it                                             | `tests/acquisition.rs` (live)                                      |
-| `flambe-app`                        | `Functions`, `Browser`, the instrumented set; their intents, reducer arms and effects | `tests/reducer.rs`, `tests/store.rs`, `browser::visible`'s doctest |
-| `flambe-tui::browser`               | the browser component; its rows are an index, built only for the screen               | `tests/browser.rs`                                                 |
-| `flambe-tui::timeline::flame`       | the flame graph's slot until slice 4: counts of the instrumented set and its calls    | `tests/timeline.rs`                                                |
-| `remote.rs`                         | filter, instrument, record, uninstrument, record, against the demo target             | `a_function_chosen_in_the_browser_is_traced_until_it_is_taken_out` |
+| Where                                | What                                                                                  | Tested by                                                          |
+| ------------------------------------ | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `flambe_acquisition::read_functions` | a module's functions from its Mach-O on disk, demangled, deduplicated, sorted         | `FunctionList`'s doctest, `tests/acquisition.rs` (live)            |
+| `Session::main_module`               | the executable, as the backend reports it                                             | `tests/acquisition.rs` (live)                                      |
+| `flambe-app`                         | `Functions`, `Browser`, the instrumented set; their intents, reducer arms and effects | `tests/reducer.rs`, `tests/store.rs`, `browser::visible`'s doctest |
+| `flambe-tui::browser`                | the browser component; its rows are an index, built only for the screen               | `tests/browser.rs`                                                 |
+| `flambe-tui::timeline::flame`        | the flame graph's slot until slice 4: counts of the instrumented set and its calls    | `tests/timeline.rs`                                                |
+| `remote.rs`                          | filter, instrument, record, uninstrument, record, against the demo target             | `a_function_chosen_in_the_browser_is_traced_until_it_is_taken_out` |
 
 **Design decisions worth carrying forward:**
 
@@ -728,7 +728,7 @@ application: 741,381 functions, whose demangled names come to 130 MB.
 - **Demangling was the cost, and it now runs on every core.** `nm` is quick on the same
   binary because it does not demangle. `read_functions` also picks one name per address
   before demangling, and no longer builds the name map only `SymbolIndex` needs.
-  `cargo run -p flambe-aquisition --example read-functions -- <binary>` times it.
+  `cargo run -p flambe-acquisition --example read-functions -- <binary>` times it.
 - **A debug build optimises its dependencies and the acquisition crate** (the
   workspace `Cargo.toml`'s `profile.dev.package`). Unoptimised `cpp_demangle` was most
   of the 46.7 s.
@@ -764,13 +764,13 @@ intents work there (see [remote-control.md](remote-control.md)).
 
 ## What exists
 
-| Where                      | What                                                                           | Tested by                                       |
-| -------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------- |
-| `flambe_aquisition::lanes` | `TimeScale` (time ↔ columns) and `Lanes::build`, the per-thread run-state grid | `tests/projections.rs`, the module's unit tests |
-| `flambe-app`               | `Model::cursor`/`anchor`, `Action::MoveCursor`/`ClearSelection`                | `tests/reducer.rs`                              |
-| `flambe-tui::timeline`     | the lanes, the ruler and the info line, now one `Timeline` component           | `tests/timeline.rs`                             |
-| `flambe-tui::keys`         | `←`/`→` (or `h`/`l`) move, with shift (or `H`/`L`) select, `esc` clears        | `tests/shell.rs`                                |
-| `demo-target --sleeper`    | a third thread, 200 ms working then 200 ms asleep                              | the live run                                    |
+| Where                       | What                                                                           | Tested by                                       |
+| --------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------- |
+| `flambe_acquisition::lanes` | `TimeScale` (time ↔ columns) and `Lanes::build`, the per-thread run-state grid | `tests/projections.rs`, the module's unit tests |
+| `flambe-app`                | `Model::cursor`/`anchor`, `Action::MoveCursor`/`ClearSelection`                | `tests/reducer.rs`                              |
+| `flambe-tui::timeline`      | the lanes, the ruler and the info line, now one `Timeline` component           | `tests/timeline.rs`                             |
+| `flambe-tui::keys`          | `←`/`→` (or `h`/`l`) move, with shift (or `H`/`L`) select, `esc` clears        | `tests/shell.rs`                                |
+| `demo-target --sleeper`     | a third thread, 200 ms working then 200 ms asleep                              | the live run                                    |
 
 `testing::Scripted` gained `SampleIn`, a sample taken in a chosen `RunState`. `Sample`
 is always `Running`, so nothing above the backend could be tested against waiting threads.
@@ -927,7 +927,7 @@ log stream --level debug --predicate 'subsystem == "dev.flambe"'   # in another 
 | `flambe-tui` | `Shell` (header, notice line, key bar) and `action_for`             | `tests/shell.rs`: drawn into `TestBackend` from a plain `uniflow::State`             |
 | `flambe`     | `flambe attach <pid>`, logging to both sinks                        | the live run below                                                                   |
 
-`flambe-aquisition` gained a `testing` feature, which exposes `testing::FakeBackend`.
+`flambe-acquisition` gained a `testing` feature, which exposes `testing::FakeBackend`.
 It used to live in that crate's `tests/support/` and could not be reached from above. It
 is test support, not a backend the application can choose, which is why it can be
 public when the real backends are not.

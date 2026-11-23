@@ -9,7 +9,7 @@
 /// The scripted backend lives in the crate, behind the `testing` feature, so
 /// that the crates above this one can test against it too.
 #[allow(unused_imports)]
-pub use flambe_aquisition::testing as fake_backend;
+pub use flambe_acquisition::testing as fake_backend;
 
 // Building and running the live integration target.
 

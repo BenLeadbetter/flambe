@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use flambe_aquisition as aquisition;
+use flambe_acquisition as acquisition;
 
 use crate::acquisition::Acquisition;
 
@@ -15,7 +15,7 @@ use crate::acquisition::Acquisition;
 /// thread, so it stalls neither the acquisition thread's polls nor a tokio
 /// worker.
 pub type FunctionSource =
-    Arc<dyn Fn(&aquisition::Module) -> Result<aquisition::FunctionList, String> + Send + Sync>;
+    Arc<dyn Fn(&acquisition::Module) -> Result<acquisition::FunctionList, String> + Send + Sync>;
 
 /// Which scan of the function list is the latest, so that one overtaken by a
 /// newer filter can stop: its answer would only be dropped.
@@ -68,7 +68,7 @@ impl Deps {
         Deps {
             acquisition,
             functions: Arc::new(|module| {
-                aquisition::read_functions(module).map_err(|e| e.to_string())
+                acquisition::read_functions(module).map_err(|e| e.to_string())
             }),
             scans: FilterScans::default(),
         }

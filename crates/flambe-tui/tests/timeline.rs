@@ -14,14 +14,14 @@ use std::time::Duration;
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
 
+use flambe_acquisition as acquisition;
 use flambe_app as app;
-use flambe_aquisition as aquisition;
 use flambe_tui as tui;
 
+use acquisition::testing::Scripted;
+use acquisition::{CallRef, RunState};
 use app::viewport::Viewport;
 use app::{Action, Model, Pane};
-use aquisition::testing::Scripted;
-use aquisition::{CallRef, RunState};
 use tui::timeline::flame::{DENSE, TITLE, color_of};
 use tui::timeline::{FOCUS, GUTTER_MAX, GUTTER_MIN, Props, RAMP, Timeline, TimelineAction, View};
 use tui::{Component, draw_props};
@@ -246,7 +246,7 @@ fn props_count_only_probes_on_the_target_as_instrumented() {
             Action::Instrument(1),
             Action::Instrumented {
                 address: 1,
-                probe: aquisition::ProbeId(0),
+                probe: acquisition::ProbeId(0),
             },
             Action::Instrument(2),
         ],
@@ -260,7 +260,7 @@ fn props_count_only_probes_on_the_target_as_instrumented() {
 #[test]
 fn its_actions_are_the_call_selection_intents() {
     let call = CallRef {
-        thread: aquisition::ThreadId(7),
+        thread: acquisition::ThreadId(7),
         depth: 2,
         index: 3,
     };
@@ -340,7 +340,7 @@ fn from(buffer: &Buffer, x: u16, y: u16) -> String {
         .collect()
 }
 
-fn func_named(capture: &aquisition::Capture, name: &str) -> aquisition::FuncId {
+fn func_named(capture: &acquisition::Capture, name: &str) -> acquisition::FuncId {
     capture
         .tables()
         .functions
@@ -516,7 +516,7 @@ fn bands_and_depths_that_do_not_fit_are_counted_not_dropped() {
 
 fn call(thread: u32, depth: usize, index: usize) -> CallRef {
     CallRef {
-        thread: aquisition::ThreadId(thread),
+        thread: acquisition::ThreadId(thread),
         depth,
         index,
     }

@@ -8,12 +8,12 @@ use std::cell::Cell;
 use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
 
+use flambe_acquisition as acquisition;
 use flambe_app as app;
-use flambe_aquisition as aquisition;
 use flambe_tui as tui;
 
+use acquisition::testing::Scripted;
 use app::Model;
-use aquisition::testing::Scripted;
 use tui::component::{NoAction, render_model};
 use tui::timeline::Timeline;
 use tui::{Component, Mounted};
@@ -164,9 +164,9 @@ fn an_uncached_base_is_drawn_every_time() {
 }
 
 /// A call that need not exist: `Counted` shows only its index.
-fn fifth() -> aquisition::CallRef {
-    aquisition::CallRef {
-        thread: aquisition::ThreadId(259),
+fn fifth() -> acquisition::CallRef {
+    acquisition::CallRef {
+        thread: acquisition::ThreadId(259),
         depth: 0,
         index: 5,
     }
@@ -177,7 +177,7 @@ fn called() -> Model {
     let mut script = vec![Scripted::ThreadState {
         thread: 259,
         timestamp: 1_000_000_000,
-        state: aquisition::RunState::Running,
+        state: acquisition::RunState::Running,
     }];
     for i in 0..3 {
         let at = 1_100_000_000 + i * 500_000_000;
@@ -187,14 +187,14 @@ fn called() -> Model {
     script.push(Scripted::ThreadState {
         thread: 259,
         timestamp: 2_999_000_000,
-        state: aquisition::RunState::Running,
+        state: acquisition::RunState::Running,
     });
     recorded_with(&[0x20], script, 0, true)
 }
 
 fn select(model: &Model, index: usize) -> Model {
-    let call = aquisition::CallRef {
-        thread: aquisition::ThreadId(259),
+    let call = acquisition::CallRef {
+        thread: acquisition::ThreadId(259),
         depth: 0,
         index,
     };

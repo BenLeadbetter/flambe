@@ -10,16 +10,16 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::Duration;
 
+use flambe_acquisition as acquisition;
 use flambe_app as app;
-use flambe_aquisition as aquisition;
 
+use acquisition::ProbeId;
+use acquisition::testing::{BASE, Scripted};
 use app::browser::{Shown, scan};
 use app::viewport::{self, Viewport};
 use app::{
     Action, Command, FrameRef, Functions, Model, Op, Pane, Phase, Probe, Severity, Tab, reduce,
 };
-use aquisition::ProbeId;
-use aquisition::testing::{BASE, Scripted};
 
 /// Apply actions in turn, collecting the commands they asked for.
 fn run(model: Model, actions: impl IntoIterator<Item = Action>) -> (Model, Vec<Command>) {
@@ -207,7 +207,7 @@ fn quitting_while_detached_is_immediate() {
 /// Idle over a frozen capture in which thread 259 called a function twice,
 /// the first time calling it again inside.
 fn frozen() -> Model {
-    let mut session = aquisition::testing::session_with(
+    let mut session = acquisition::testing::session_with(
         vec![
             Scripted::Enter(0, 259, 1_100),
             Scripted::Enter(0, 259, 1_200),
@@ -219,7 +219,7 @@ fn frozen() -> Model {
         0,
     );
     session
-        .instrument(&aquisition::FunctionSpec::Address(BASE + 0x20))
+        .instrument(&acquisition::FunctionSpec::Address(BASE + 0x20))
         .expect("instrument");
     let id = session.start_capture().expect("start");
     let snapshot = session.poll().expect("poll");
@@ -237,15 +237,15 @@ fn frozen() -> Model {
     model
 }
 
-fn call(depth: usize, index: usize) -> aquisition::CallRef {
-    aquisition::CallRef {
-        thread: aquisition::ThreadId(259),
+fn call(depth: usize, index: usize) -> acquisition::CallRef {
+    acquisition::CallRef {
+        thread: acquisition::ThreadId(259),
         depth,
         index,
     }
 }
 
-fn select(call: aquisition::CallRef) -> Action {
+fn select(call: acquisition::CallRef) -> Action {
     Action::SelectCall {
         call: Some(call),
         viewport: None,
@@ -274,8 +274,8 @@ fn a_call_the_capture_does_not_hold_is_not_selected() {
     for missing in [
         call(0, 2),
         call(2, 0),
-        aquisition::CallRef {
-            thread: aquisition::ThreadId(1),
+        acquisition::CallRef {
+            thread: acquisition::ThreadId(1),
             ..call(0, 0)
         },
     ] {
@@ -311,7 +311,7 @@ fn a_new_recording_forgets_the_selected_call() {
         selected,
         [
             Action::ToggleRecording,
-            Action::RecordingStarted(aquisition::CaptureId(999)),
+            Action::RecordingStarted(acquisition::CaptureId(999)),
         ],
     );
     assert_eq!(model.selected, None);
@@ -330,7 +330,7 @@ fn stacked() -> Model {
         timestamp,
         stack,
     };
-    let mut session = aquisition::testing::session_with(
+    let mut session = acquisition::testing::session_with(
         vec![
             Scripted::Stack {
                 id: 1,
@@ -348,7 +348,7 @@ fn stacked() -> Model {
         0,
     );
     session
-        .instrument(&aquisition::FunctionSpec::Address(BASE + 0x20))
+        .instrument(&acquisition::FunctionSpec::Address(BASE + 0x20))
         .expect("instrument");
     let id = session.start_capture().expect("start");
     let (model, _) = run(
@@ -678,12 +678,12 @@ fn a_session_ending_keeps_the_capture_and_lets_a_waiting_quit_finish() {
 
 // ── The symbol browser and the instrumented set ──────────────────────────────
 
-fn functions() -> aquisition::FunctionList {
-    let entry = |name: &str, address| aquisition::FunctionEntry {
+fn functions() -> acquisition::FunctionList {
+    let entry = |name: &str, address| acquisition::FunctionEntry {
         name: name.into(),
         address,
     };
-    aquisition::FunctionList::new(
+    acquisition::FunctionList::new(
         "demo".into(),
         vec![
             entry("render_frame", 0x10),

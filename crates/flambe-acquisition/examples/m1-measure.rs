@@ -23,9 +23,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use flambe_aquisition as aquisition;
+use flambe_acquisition as acquisition;
 
-use aquisition::{Capture, FunctionSpec, IngestStats, Session, frida};
+use acquisition::{Capture, FunctionSpec, IngestStats, Session, frida};
 
 const SECONDS: u64 = 2;
 
@@ -509,7 +509,7 @@ fn round(binary: &std::path::Path, configuration: usize, kept: &mut Kept) -> f64
 fn print_sampling_cadence(capture: &Capture) {
     let mut per_thread: std::collections::BTreeMap<_, Vec<u64>> = Default::default();
     for event in capture.events() {
-        if matches!(event.kind, aquisition::EventKind::Sample(_)) {
+        if matches!(event.kind, acquisition::EventKind::Sample(_)) {
             per_thread
                 .entry(event.thread)
                 .or_default()
@@ -677,7 +677,7 @@ fn print_probe_cost(binary: &std::path::Path, instrumented: &Capture) {
     println!("M0 published                   84 ns   (compiled-C Frida probe)");
     println!(
         "budget at 1% overhead {:>11.0} calls/s per instrumented function",
-        aquisition::ProbeCost::measured(per_boundary)
+        acquisition::ProbeCost::measured(per_boundary)
             .sustainable_calls_per_second(0.01)
             .unwrap_or(0.0)
     );

@@ -12,7 +12,7 @@ workspace = true
 
 [dependencies]
 rpds = { workspace = true }
-flambe-aquisition = { workspace = true }
+flambe-acquisition = { workspace = true }
 uniflow = { workspace = true }
 tokio = { workspace = true }
 futures = { workspace = true }
@@ -22,5 +22,5 @@ schemars = { workspace = true }
 memchr = { workspace = true }
 
 [dev-dependencies]
-flambe-aquisition = { workspace = true, features = ["testing"] }
+flambe-acquisition = { workspace = true, features = ["testing"] }
 serde_json = { workspace = true }

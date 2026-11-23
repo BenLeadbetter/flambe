@@ -1,6 +1,6 @@
 /*
  * The probe's stack walk in C. The host puts this file ahead of the rest of
- * the probe (flambe-aquisition's probe.c), and Frida's tcc compiles both in
+ * the probe (flambe-acquisition's probe.c), and Frida's tcc compiles both in
  * the target. arm64.s is the same walk in assembly, and must do exactly what
  * this does; the crate's tests hold it to this file, compiled natively.
  *

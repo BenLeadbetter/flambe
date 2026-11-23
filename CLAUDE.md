@@ -24,7 +24,7 @@ the architecture and the settled design questions. What is planned and what is o
 the `flambe-issues` skill. [README.md](README.md) is the user-facing pitch.
 
 **Where the code is.** `spikes/m0/` holds the (finished) viability spike. The repo root
-is the cargo workspace, with crates under `crates/`. `flambe-aquisition` is implemented
+is the cargo workspace, with crates under `crates/`. `flambe-acquisition` is implemented
 (M0–M2 — see [docs/m1-acquisition.md](docs/m1-acquisition.md)). `flambe-app`, `flambe-tui`
 and the `flambe` binary exist as M3: the store, logging, a shell that records and
 freezes, the thread lanes, the symbol browser, and a flame chart of instrumented calls
@@ -38,7 +38,7 @@ run it headless or as an MCP server (see [docs/remote-control.md](docs/remote-co
 `flambe-flat` holds `FlatMap` and `FlatSet`, sorted contiguous storage built on litemap:
 prefer them to `std`'s hash and B-tree maps (its crate docs say when a hash map has
 earned its place), and keep `rpds` where a value must clone cheaply. `just bench` runs
-the host-side benchmarks in `crates/flambe-aquisition/benches/`.
+the host-side benchmarks in `crates/flambe-acquisition/benches/`.
 
 ## The one thing to keep straight
 

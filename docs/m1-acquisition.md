@@ -1,6 +1,6 @@
 # M1 — the acquisition layer
 
-**Status: done.** `flambe-aquisition` implements the `Backend` trait, a Frida
+**Status: done.** `flambe-acquisition` implements the `Backend` trait, a Frida
 instrumentation backend, a sampling backend that rides in the same agent, the
 capture model, and symbolication. Everything below was measured on this machine,
 unprivileged, with SIP enabled.
@@ -16,7 +16,7 @@ unprivileged, with SIP enabled.
 > and instrumentation actually be put on one timeline, and what does it cost?**
 
 Reproduce the numbers with `cargo run --release --example m1-measure`; the claims
-are asserted in `crates/flambe-aquisition/tests/acquisition.rs`. Which code runs
+are asserted in `crates/flambe-acquisition/tests/acquisition.rs`. Which code runs
 on which thread, and what that permits, is in
 [acquisition-threading.md](acquisition-threading.md).
 
@@ -361,7 +361,7 @@ manager is never closed, and closing it is what tells this process's helper to e
 It is now closed from `atexit`, which takes about 3 ms, including with a session
 still attached. With that, a full `cargo test` leaves **no** orphans. A Flambé killed
 with `SIGKILL` still orphans its helper, and Flambé does not reap other processes'
-orphans. `flambe_aquisition::frida::helper_process_count()` exists so a session can
+orphans. `flambe_acquisition::frida::helper_process_count()` exists so a session can
 look and say so. No permissions beyond the attach itself are involved.
 
 The close is skipped once any call into a target has timed out (next section),

@@ -1,5 +1,5 @@
 [package]
-name = "flambe-aquisition"
+name = "flambe-acquisition"
 description = "Flambé's acquisition layer: the Backend trait, the capture model, symbolication."
 version.workspace = true
 edition.workspace = true
@@ -36,7 +36,7 @@ testing = []
 
 [dev-dependencies]
 # NOTE: the crate depends on itself so its own integration tests get `testing`.
-flambe-aquisition = { path = ".", features = ["testing"] }
+flambe-acquisition = { path = ".", features = ["testing"] }
 tracing-subscriber = "0.3"
 criterion = { workspace = true }
 

@@ -11,7 +11,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-flambe-aquisition = { workspace = true }
+flambe-acquisition = { workspace = true }
 flambe-app = { workspace = true }
 uniflow = { workspace = true }
 ratatui = { workspace = true }
@@ -20,4 +20,4 @@ rpds = { workspace = true }
 crossterm = { workspace = true }
 
 [dev-dependencies]
-flambe-aquisition = { workspace = true, features = ["testing"] }
+flambe-acquisition = { workspace = true, features = ["testing"] }

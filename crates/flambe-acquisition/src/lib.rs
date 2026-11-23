@@ -66,7 +66,7 @@
 //! # Getting started
 //!
 //! ```no_run
-//! use flambe_aquisition::{FunctionSpec, Session};
+//! use flambe_acquisition::{FunctionSpec, Session};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let mut session = Session::attach(48172)?;

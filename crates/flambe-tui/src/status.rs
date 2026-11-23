@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use ratatui::text::Span;
 
+use flambe_acquisition as acquisition;
 use flambe_app as app;
-use flambe_aquisition as aquisition;
 
 use crate::component::{Component, NoAction};
 
@@ -16,7 +16,7 @@ pub struct StatusLine;
 pub struct Props {
     pub phase: app::Phase,
     pub target: Option<app::Target>,
-    pub capture: Option<Arc<aquisition::Capture>>,
+    pub capture: Option<Arc<acquisition::Capture>>,
 }
 
 impl Component for StatusLine {

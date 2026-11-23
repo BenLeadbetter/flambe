@@ -25,7 +25,7 @@ pub struct Process {
 /// The match is exact and case-sensitive.
 ///
 /// ```
-/// use flambe_aquisition::process::processes_named;
+/// use flambe_acquisition::process::processes_named;
 ///
 /// let exe = std::env::current_exe()?;
 /// let name = exe.file_name().unwrap().to_str().unwrap();

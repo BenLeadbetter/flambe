@@ -1,6 +1,6 @@
 //! The `Backend` trait: the only thing above this crate knows about acquisition.
 //!
-//! Nothing above `flambe-aquisition` may know whether an event came from Frida,
+//! Nothing above `flambe-acquisition` may know whether an event came from Frida,
 //! DTrace or the sampler. That is not speculative generality — it is what keeps
 //! a Linux or Windows backend possible later, and it is what stops the "one
 //! timeline" rule from breaking the first time two backends run together.
@@ -250,7 +250,7 @@ impl AcquisitionError {
     ///
     /// ```
     /// use std::time::Duration;
-    /// use flambe_aquisition::AcquisitionError;
+    /// use flambe_acquisition::AcquisitionError;
     ///
     /// assert!(AcquisitionError::TargetExited { pid: 1 }.ends_session());
     /// let after = Duration::from_secs(2);

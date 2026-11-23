@@ -176,7 +176,7 @@ evidence.
                               │   Reader<T> down, Action up
                           flambe-app                  uniflow store · tokio · rpds
                               │   acquisition driven as an Effect
-                      flambe-aquisition               capture model · formats
+                      flambe-acquisition               capture model · formats
              ┌───────────────┼───────────────┐
       thread-state poll    Frida             DTrace   behind the Backend trait
 ```
@@ -213,7 +213,7 @@ the target's symbol tables.
 ### Crate layout
 
 ```
-flambe-aquisition   Backend trait + Frida / DTrace implementations.
+flambe-acquisition   Backend trait + Frida / DTrace implementations.
                     The capture and event model, symbolication, the projections over
                     it (window, call matching, call tree), and the formats that carry
                     a capture (Gecko import/export, on-disk).
@@ -230,12 +230,12 @@ flambe              The binary: CLI parsing, logging setup, wiring; `serve`
 
 The split that _matters_ is `app` from `tui`. It is what lets the application model be
 tested without a terminal, and what a future GUI would reuse. The capture model and the
-formats that carry it are one concern, so both live in `flambe-aquisition`.
+formats that carry it are one concern, so both live in `flambe-acquisition`.
 
-Note the crate name is spelt `flambe-aquisition` on disk today, missing the second `c`
+Note the crate name is spelt `flambe-acquisition` on disk today, missing the second `c`
 ([#25](https://github.com/BenLeadbetter/flambe/issues/25)).
 
-Keeping the model there does **not** relax the rule that nothing above `flambe-aquisition`
+Keeping the model there does **not** relax the rule that nothing above `flambe-acquisition`
 knows which backend produced an event. The backends stay private to the crate; only the
 `Backend` trait and the capture model are public.
 
@@ -271,7 +271,7 @@ Thread states arrive at ~1 kHz per thread and instrumentation events far faster 
 Frida probe at ~85 ns, so a busy function can produce millions of events per second. A
 pure reducer over persistent structures cannot see those, and must not try.
 
-- Events are accumulated **inside `flambe-aquisition`**, on its own threads, in interned
+- Events are accumulated **inside `flambe-acquisition`**, on its own threads, in interned
   non-allocating structures. That crate is the only place that touches per-event data.
 - A capture crosses into the app model as **one immutable value** — an `Arc<Capture>` —
   at UI rate, tens of times a second. The acquisition `Effect` drains the backend and
@@ -293,7 +293,7 @@ uses `rpds`" — it is:
 > `Arc`-wrapped shared data. Anything with behaviour or identity is a service, and lives
 > in `Deps`.**
 
-That applies to every crate, `flambe-aquisition` included. A lower crate that reaches for
+That applies to every crate, `flambe-acquisition` included. A lower crate that reaches for
 `String` and `Vec` in its stored types does not stay contained: the day it is wired into
 the store, either the model allocates on every clone or someone writes a parallel set of
 model types to wrap it. Both are worse than getting it right at the definition.
@@ -322,7 +322,7 @@ mutated again, so the persistent vector of chunks shares it freely. The rule it 
 "state is persistent"; the rule it keeps — and the one that actually matters — is "a
 published value is immutable".
 
-**How it is enforced.** `flambe-aquisition/tests/value_semantics.rs` counts real
+**How it is enforced.** `flambe-acquisition/tests/value_semantics.rs` counts real
 allocations through a wrapping global allocator and asserts that cloning a `Capture`
 performs **zero**. Adding a `String` or a `Vec` anywhere inside a capture fails it. The
 same file asserts the trait bounds the store needs (`Clone + Send + Sync`), that the

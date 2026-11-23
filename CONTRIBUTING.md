@@ -117,10 +117,10 @@ prefix, and name its items through the alias. The prefix says nothing inside thi
 workspace, so it is noise on every path.
 
 ```rust
-use flambe_aquisition as aquisition;
+use flambe_acquisition as acquisition;
 use flambe_flat as flat;
 
-fn threads(capture: &aquisition::Capture) -> flat::FlatSet<aquisition::ThreadId> {
+fn threads(capture: &acquisition::Capture) -> flat::FlatSet<acquisition::ThreadId> {
     // ...
 }
 ```
@@ -128,7 +128,7 @@ fn threads(capture: &aquisition::Capture) -> flat::FlatSet<aquisition::ThreadId>
 not
 
 ```rust
-fn threads(capture: &flambe_aquisition::Capture) -> flambe_flat::FlatSet<flambe_aquisition::ThreadId> {
+fn threads(capture: &flambe_acquisition::Capture) -> flambe_flat::FlatSet<flambe_acquisition::ThreadId> {
     // ...
 }
 ```

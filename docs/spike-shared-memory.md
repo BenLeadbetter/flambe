@@ -27,7 +27,7 @@ get ahead of a reader that drains every ~33 ms, which is ring size, which is mem
 | 2^18-slot instrumentation ring (6 MiB)                                          | 2^20 slots (24 MiB)                                                                     |
 | a target that died took its undrained events with it                            | the host's mapping outlives the target; `Session::freeze_drained` reads it once more    |
 
-The layout and protocol are written down once, in `crates/flambe-aquisition/src/shared/ring.rs`,
+The layout and protocol are written down once, in `crates/flambe-acquisition/src/shared/ring.rs`,
 and the agent's C writer in `agent.js` must match it. The agent checks the header the host
 wrote, magic and version included, and refuses a ring it does not recognise.
 
@@ -105,7 +105,7 @@ slower than the ring.
 ¹ After the change in "Overload". Before it, the same run kept 0.29M/s.
 
 Optimising just this crate in dev builds closes the gap: with
-`--config 'profile.dev.package.flambe-aquisition.opt-level=2'`, `--work 2000` carried
+`--config 'profile.dev.package.flambe-acquisition.opt-level=2'`, `--work 2000` carried
 2.73M/s with nothing dropped, as in release. That is a workspace decision, so it is left
 as a recommendation.
 
@@ -247,11 +247,11 @@ way to share memory.
 ## Reproducing
 
 ```sh
-cargo test -p flambe-aquisition --lib shared                       # the ring protocol
-cargo test -p flambe-aquisition --all-features --test acquisition  # live, debug
-cargo test --release -p flambe-aquisition --all-features --test acquisition \
+cargo test -p flambe-acquisition --lib shared                       # the ring protocol
+cargo test -p flambe-acquisition --all-features --test acquisition  # live, debug
+cargo test --release -p flambe-acquisition --all-features --test acquisition \
   -- shared_rings --nocapture                                      # live, release, prints the rate
-cargo run --release -p flambe-aquisition --example m1-measure      # drain and probe cost
+cargo run --release -p flambe-acquisition --example m1-measure      # drain and probe cost
 ```
 
 Change `--work` in the live test, or `INSTRUMENTATION_CAPACITY` in

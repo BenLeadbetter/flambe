@@ -13,7 +13,7 @@
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use flambe_aquisition as aquisition;
+use flambe_acquisition as acquisition;
 
 /// How the selected call's function was reached, and the frame selected in it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -69,8 +69,8 @@ impl CallStack {
     ///
     /// ```
     /// use flambe_app::callstack::CallStack;
-    /// use flambe_aquisition::testing::{BASE, Scripted, session_with};
-    /// use flambe_aquisition::{CallRef, FunctionSpec, ThreadId};
+    /// use flambe_acquisition::testing::{BASE, Scripted, session_with};
+    /// use flambe_acquisition::{CallRef, FunctionSpec, ThreadId};
     ///
     /// let enter = |timestamp, stack| Scripted::EnterFrom { probe: 0, thread: 259, timestamp, stack };
     /// let script = vec![
@@ -95,7 +95,7 @@ impl CallStack {
     /// assert!(stack.ways[1].this_call, "the selected call's stack never arrived");
     /// # Ok::<_, Box<dyn std::error::Error>>(())
     /// ```
-    pub fn new(capture: &aquisition::Capture, call: aquisition::CallRef) -> Option<CallStack> {
+    pub fn new(capture: &acquisition::Capture, call: acquisition::CallRef) -> Option<CallStack> {
         let slot = capture.calls().call(call)?;
         let this = slot.stack.and_then(|stack| capture.stack(stack));
         let ways = capture

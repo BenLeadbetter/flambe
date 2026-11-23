@@ -160,7 +160,7 @@ impl Eq for Capture {}
 /// (see [`crate::gecko`]).
 ///
 /// ```
-/// use flambe_aquisition::testing::{BASE, Scripted, session_with};
+/// use flambe_acquisition::testing::{BASE, Scripted, session_with};
 ///
 /// // 50,000 samples: as events, megabytes of JSON.
 /// let script = (0..50_000)
@@ -333,8 +333,8 @@ impl Capture {
     /// until the capture freezes. See [`crate::callers`].
     ///
     /// ```
-    /// use flambe_aquisition::FunctionSpec;
-    /// use flambe_aquisition::testing::{BASE, Scripted, session_with};
+    /// use flambe_acquisition::FunctionSpec;
+    /// use flambe_acquisition::testing::{BASE, Scripted, session_with};
     ///
     /// let enter = |timestamp, stack| Scripted::EnterFrom { probe: 0, thread: 259, timestamp, stack };
     /// let script = vec![

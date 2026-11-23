@@ -9,10 +9,10 @@
 //! against the wrong denominator, a sample counted at every frame instead of
 //! the innermost one.
 
-use flambe_aquisition as aquisition;
+use flambe_acquisition as acquisition;
 
-use aquisition::backend::FunctionSpec;
-use aquisition::{
+use acquisition::backend::FunctionSpec;
+use acquisition::{
     CallTree, CallTreeNode, Capture, FlameChart, Lanes, NodeId, Open, RenderOptions, RunState,
     Session, Span, ThreadId, TimeScale, Window, calls, function_stats, intervals, render,
 };
@@ -744,7 +744,7 @@ fn random_capture(
     freeze: bool,
     wild: bool,
 ) -> std::sync::Arc<Capture> {
-    use aquisition::{CaptureMeta, Event, EventKind, Function, ProbeCost, Recorder};
+    use acquisition::{CaptureMeta, Event, EventKind, Function, ProbeCost, Recorder};
 
     let mut r = Recorder::new(CaptureMeta {
         pid: 1,
@@ -883,7 +883,7 @@ fn rows_longer_than_a_block_are_searched_across_blocks() {
 #[test]
 fn a_column_of_many_short_calls_is_counted_exactly() {
     // Long runs of tiny calls exercise the bulk count rather than the step.
-    use aquisition::{CaptureMeta, Event, EventKind, Function, ProbeCost, Recorder};
+    use acquisition::{CaptureMeta, Event, EventKind, Function, ProbeCost, Recorder};
 
     let mut r = Recorder::new(CaptureMeta {
         pid: 1,
@@ -936,7 +936,7 @@ fn a_column_of_many_short_calls_is_counted_exactly() {
 
 #[test]
 fn the_state_index_lays_out_the_same_lanes_as_every_event() {
-    use aquisition::{CaptureMeta, Event, EventKind, Function, ProbeCost, Recorder};
+    use acquisition::{CaptureMeta, Event, EventKind, Function, ProbeCost, Recorder};
 
     let states = [
         RunState::Running,

@@ -5,11 +5,11 @@ mod support;
 
 use crossterm::event::KeyCode;
 
+use flambe_acquisition as acquisition;
 use flambe_app as app;
-use flambe_aquisition as aquisition;
 use flambe_tui as tui;
 
-use aquisition::testing::Scripted;
+use acquisition::testing::Scripted;
 use tui::Component;
 use tui::inspector::{Inspector, Props};
 
@@ -34,7 +34,7 @@ fn called() -> app::Model {
         Scripted::ThreadState {
             thread: 259,
             timestamp: 0,
-            state: aquisition::RunState::Running,
+            state: acquisition::RunState::Running,
         },
         Scripted::Enter(0, 259, 100 * MS),
         Scripted::Enter(1, 259, 200 * MS),
@@ -44,21 +44,21 @@ fn called() -> app::Model {
         Scripted::ThreadState {
             thread: 259,
             timestamp: 999 * MS,
-            state: aquisition::RunState::Running,
+            state: acquisition::RunState::Running,
         },
     ];
     recorded_with(&[0x20, 0x40], script, 0, true)
 }
 
-fn call(thread: u32, depth: usize, index: usize) -> aquisition::CallRef {
-    aquisition::CallRef {
-        thread: aquisition::ThreadId(thread),
+fn call(thread: u32, depth: usize, index: usize) -> acquisition::CallRef {
+    acquisition::CallRef {
+        thread: acquisition::ThreadId(thread),
         depth,
         index,
     }
 }
 
-fn selecting(call: aquisition::CallRef) -> app::Model {
+fn selecting(call: acquisition::CallRef) -> app::Model {
     apply(
         called(),
         [app::Action::SelectCall {

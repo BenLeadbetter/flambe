@@ -11,13 +11,13 @@
 //! A selection is one call, never a range of time. With the keys, `h`/`l`
 //! move along a row a column at a time, `k` to the caller and `j` to the
 //! first callee, crossing into the next band at the top or bottom of one (see
-//! [`CallIndex::step`](flambe_aquisition::CallIndex::step)). It is what the
+//! [`CallIndex::step`](flambe_acquisition::CallIndex::step)). It is what the
 //! Call stack tab will show the callers of.
 //!
 //! The view and the selection work together: zoom and scroll get to a place
 //! in time, and the keys pick a call there. With no call selected, or the
 //! selected one out of view, the first key selects a call in the middle of
-//! the view (see [`CallIndex::near`](flambe_aquisition::CallIndex::near)). A
+//! the view (see [`CallIndex::near`](flambe_acquisition::CallIndex::near)). A
 //! step along a row passes over the calls that start in the same column, so
 //! crossing the view is at most a press a column; the calls it passes over
 //! are reached by zooming in, until each has a column of its own.
@@ -56,8 +56,8 @@ use std::time::Duration;
 use crossterm::event::KeyCode;
 use ratatui::layout::Rect;
 
+use flambe_acquisition as acquisition;
 use flambe_app as app;
-use flambe_aquisition as aquisition;
 
 use app::Phase;
 use app::viewport::{Resolved, Viewport};
@@ -83,9 +83,9 @@ pub struct Timeline;
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Props {
     pub phase: Phase,
-    pub capture: Option<Arc<aquisition::Capture>>,
+    pub capture: Option<Arc<acquisition::Capture>>,
     /// The selected call.
-    pub selected: Option<aquisition::CallRef>,
+    pub selected: Option<acquisition::CallRef>,
     /// The keys come here.
     pub focused: bool,
     /// What part of the capture to show.
@@ -103,7 +103,7 @@ impl Props {
 
     /// The capture's first and last instants; `None` without a capture or
     /// with an empty one.
-    pub fn span(&self) -> Option<(aquisition::Nanos, aquisition::Nanos)> {
+    pub fn span(&self) -> Option<(acquisition::Nanos, acquisition::Nanos)> {
         self.capture.as_ref().and_then(|c| c.span())
     }
 
@@ -114,14 +114,14 @@ impl Props {
 
     /// When `slot` ran, from the start of the capture. A half-seen call's open
     /// end is the capture's edge, as far as it was seen.
-    pub fn offsets(&self, slot: aquisition::Slot) -> Option<(Duration, Duration)> {
+    pub fn offsets(&self, slot: acquisition::Slot) -> Option<(Duration, Duration)> {
         let (first, last) = self.span()?;
-        let at = |t: aquisition::Nanos| Duration::from_nanos(t.clamp(first, last) - first);
+        let at = |t: acquisition::Nanos| Duration::from_nanos(t.clamp(first, last) - first);
         Some((at(slot.start), at(slot.end)))
     }
 
     /// The selected call, with the capture it is in.
-    pub fn selected_call(&self) -> Option<(&aquisition::Capture, aquisition::Slot)> {
+    pub fn selected_call(&self) -> Option<(&acquisition::Capture, acquisition::Slot)> {
         let capture = self.capture.as_deref()?;
         Some((capture, *capture.calls().call(self.selected?)?))
     }
@@ -133,9 +133,9 @@ impl Props {
 }
 
 /// The threads with calls, in the order the flame chart draws their bands.
-pub fn bands(capture: &aquisition::Capture) -> Vec<aquisition::ThreadId> {
+pub fn bands(capture: &acquisition::Capture) -> Vec<acquisition::ThreadId> {
     let calls = capture.calls();
-    aquisition::Window::all()
+    acquisition::Window::all()
         .threads(capture)
         .filter(|&t| calls.thread(t).is_some_and(|c| c.depth() > 0))
         .collect()
@@ -146,7 +146,7 @@ pub fn bands(capture: &aquisition::Capture) -> Vec<aquisition::ThreadId> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChartKey {
     pub phase: Phase,
-    pub capture: Option<Arc<aquisition::Capture>>,
+    pub capture: Option<Arc<acquisition::Capture>>,
     pub viewport: Viewport,
     pub instrumented: usize,
     pub pending: usize,
@@ -155,7 +155,7 @@ pub struct ChartKey {
 /// Where a band of the flame chart was drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Placed {
-    pub thread: aquisition::ThreadId,
+    pub thread: acquisition::ThreadId,
     /// The row of its outermost depth.
     pub y: u16,
     /// How many of its depths fit.
@@ -168,7 +168,7 @@ pub struct View {
     /// The viewport as it was drawn: what a zoom or a scroll moves from.
     pub resolved: Option<Resolved>,
     /// The scale the lanes and the chart were drawn on.
-    pub scale: Option<aquisition::TimeScale>,
+    pub scale: Option<acquisition::TimeScale>,
     /// The lanes' rows over the track, which a selected call's span of time
     /// is shaded across. `None` when no lanes were drawn.
     pub lanes: Option<Rect>,
@@ -182,7 +182,7 @@ pub struct View {
 pub enum TimelineAction {
     /// Select a call, and move the view to show it if it is off-screen.
     Select {
-        call: aquisition::CallRef,
+        call: acquisition::CallRef,
         viewport: Option<Viewport>,
     },
     ClearSelection,
@@ -265,10 +265,10 @@ impl Component for Timeline {
         }
         let show = |viewport: Viewport| Some(TimelineAction::Show(viewport));
         let step = match key.code {
-            KeyCode::Left | KeyCode::Char('h') => aquisition::Step::Left,
-            KeyCode::Right | KeyCode::Char('l') => aquisition::Step::Right,
-            KeyCode::Up | KeyCode::Char('k') => aquisition::Step::Up,
-            KeyCode::Down | KeyCode::Char('j') => aquisition::Step::Down,
+            KeyCode::Left | KeyCode::Char('h') => acquisition::Step::Left,
+            KeyCode::Right | KeyCode::Char('l') => acquisition::Step::Right,
+            KeyCode::Up | KeyCode::Char('k') => acquisition::Step::Up,
+            KeyCode::Down | KeyCode::Char('j') => acquisition::Step::Down,
             KeyCode::Esc => return props.selected.map(|_| TimelineAction::ClearSelection),
             KeyCode::Char('0') => {
                 return (props.viewport != Viewport::Fit)
@@ -406,14 +406,18 @@ fn move_view(props: &Props, resolved: Resolved, code: KeyCode) -> Option<Viewpor
 /// A selection on screen steps from itself; one scrolled out of sight steps to
 /// the call nearest what is on screen instead. Before a draw there is no
 /// screen, so it steps exactly.
-fn stepped_call(props: &Props, view: &View, step: aquisition::Step) -> Option<aquisition::CallRef> {
+fn stepped_call(
+    props: &Props,
+    view: &View,
+    step: acquisition::Step,
+) -> Option<acquisition::CallRef> {
     let capture = props.capture.as_ref().filter(|c| c.is_frozen())?;
     let calls = capture.calls();
     let bands = bands(capture);
     let (Some(resolved), Some((origin, _))) = (view.resolved, props.span()) else {
-        return calls.step(&bands, props.selected, step, aquisition::Grid::EXACT);
+        return calls.step(&bands, props.selected, step, acquisition::Grid::EXACT);
     };
-    let nanos = |d: Duration| origin + d.as_nanos() as aquisition::Nanos;
+    let nanos = |d: Duration| origin + d.as_nanos() as acquisition::Nanos;
     let shown = (
         nanos(resolved.first()),
         nanos(resolved.end()).saturating_sub(1),
@@ -422,9 +426,9 @@ fn stepped_call(props: &Props, view: &View, step: aquisition::Step) -> Option<aq
         .selected_call()
         .is_some_and(|(_, slot)| slot.start <= shown.1 && slot.end >= shown.0);
     if in_view {
-        let grid = aquisition::Grid {
+        let grid = acquisition::Grid {
             origin,
-            width: resolved.per_column.as_nanos() as aquisition::Nanos,
+            width: resolved.per_column.as_nanos() as acquisition::Nanos,
         };
         calls.step(&bands, props.selected, step, grid)
     } else {
@@ -435,7 +439,7 @@ fn stepped_call(props: &Props, view: &View, step: aquisition::Step) -> Option<aq
 }
 
 /// Where to scroll to show `call`, if it is not already shown.
-fn revealing(props: &Props, view: &View, call: aquisition::CallRef) -> Option<Viewport> {
+fn revealing(props: &Props, view: &View, call: acquisition::CallRef) -> Option<Viewport> {
     let resolved = view.resolved?;
     let slot = *props.capture.as_ref()?.calls().call(call)?;
     props.offsets(slot).and_then(|span| resolved.reveal(span))
@@ -459,7 +463,7 @@ fn draw_lanes(
     area: Rect,
     track: Rect,
     resolved: Option<Resolved>,
-    scale: Option<aquisition::TimeScale>,
+    scale: Option<acquisition::TimeScale>,
 ) -> Option<Rect> {
     // The top border is drawn with or without lanes, so the focus always has a
     // frame to show on.
@@ -492,7 +496,7 @@ fn scrollbar(
         return;
     }
     let length = length.as_nanos() as u64;
-    let Some(whole) = aquisition::TimeScale::new((0, length), track.width) else {
+    let Some(whole) = acquisition::TimeScale::new((0, length), track.width) else {
         return;
     };
     let (start, end) = (
@@ -561,7 +565,7 @@ fn empty_lanes(props: &Props) -> String {
 /// long for the room loses characters from its end, and ends in `…`.
 ///
 /// ```
-/// use flambe_aquisition::{CaptureMeta, ProbeCost, Recorder, ThreadId};
+/// use flambe_acquisition::{CaptureMeta, ProbeCost, Recorder, ThreadId};
 /// use flambe_tui::timeline::label;
 ///
 /// # let mut recorder = Recorder::new(CaptureMeta {
@@ -577,7 +581,7 @@ fn empty_lanes(props: &Props) -> String {
 /// assert_eq!(label(&capture, ThreadId(5379), 10), "5379 toki…");
 /// assert_eq!(label(&capture, ThreadId(7171), 10), "tid 7171");
 /// ```
-pub fn label(capture: &aquisition::Capture, id: aquisition::ThreadId, room: u16) -> String {
+pub fn label(capture: &acquisition::Capture, id: acquisition::ThreadId, room: u16) -> String {
     let text = capture
         .thread(id)
         .and_then(|t| t.name)
@@ -619,7 +623,7 @@ pub fn split(area: Rect, gutter: u16) -> (Rect, Rect) {
 
 /// The columns of `scale` that `slot` covers, clamped to it, or `None` if it
 /// ran outside it.
-pub fn columns_of(scale: aquisition::TimeScale, slot: aquisition::Slot) -> Option<(u16, u16)> {
+pub fn columns_of(scale: acquisition::TimeScale, slot: acquisition::Slot) -> Option<(u16, u16)> {
     let (lo, hi) = scale.range();
     (slot.end >= lo && slot.start <= hi).then(|| {
         (
@@ -636,9 +640,9 @@ pub fn columns_of(scale: aquisition::TimeScale, slot: aquisition::Slot) -> Optio
 pub fn paint(
     buffer: &mut ratatui::buffer::Buffer,
     view: &View,
-    scale: aquisition::TimeScale,
-    call: aquisition::CallRef,
-    slot: aquisition::Slot,
+    scale: acquisition::TimeScale,
+    call: acquisition::CallRef,
+    slot: acquisition::Slot,
 ) {
     let Some((from, to)) = columns_of(scale, slot) else {
         return;

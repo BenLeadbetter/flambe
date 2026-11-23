@@ -1,6 +1,6 @@
 [workspace]
 members = [
-    "crates/flambe-aquisition",
+    "crates/flambe-acquisition",
     "crates/flambe-walk",
     "crates/flambe-flat",
     "crates/flambe-app",
@@ -33,7 +33,7 @@ memmap2 = "0.9"
 memchr = "2"
 rustc-demangle = "0.1"
 cpp_demangle = "0.4"
-flambe-aquisition = { path = "crates/flambe-aquisition" }
+flambe-acquisition = { path = "crates/flambe-acquisition" }
 flambe-app = { path = "crates/flambe-app" }
 flambe-tui = { path = "crates/flambe-tui" }
 flambe-remote = { path = "crates/flambe-remote" }
@@ -60,5 +60,5 @@ all = { level = "deny", priority = -1 }
 [profile.dev.package."*"]
 opt-level = 3
 
-[profile.dev.package.flambe-aquisition]
+[profile.dev.package.flambe-acquisition]
 opt-level = 3

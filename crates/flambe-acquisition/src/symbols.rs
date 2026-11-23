@@ -514,7 +514,7 @@ pub struct FunctionEntry {
 /// view of the model stays small.
 ///
 /// ```
-/// use flambe_aquisition::{FunctionEntry, FunctionList};
+/// use flambe_acquisition::{FunctionEntry, FunctionList};
 ///
 /// let entry = |name: &str, address| FunctionEntry { name: name.into(), address };
 /// let list = FunctionList::new(
@@ -549,7 +549,7 @@ impl FunctionList {
     /// sort by name.
     ///
     /// ```
-    /// use flambe_aquisition::{FunctionEntry, FunctionList};
+    /// use flambe_acquisition::{FunctionEntry, FunctionList};
     ///
     /// let entry = |name: &str, address| FunctionEntry { name: name.into(), address };
     /// let list = FunctionList::new(
@@ -579,7 +579,7 @@ impl FunctionList {
     /// asked on every keypress in the symbol browser.
     ///
     /// ```
-    /// use flambe_aquisition::{FunctionEntry, FunctionList};
+    /// use flambe_acquisition::{FunctionEntry, FunctionList};
     ///
     /// let entry = |name: &str, address| FunctionEntry { name: name.into(), address };
     /// let list = FunctionList::new("demo".into(), vec![entry("b", 0x10), entry("a", 0x20)]);

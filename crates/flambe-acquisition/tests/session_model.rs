@@ -7,10 +7,10 @@
 
 use std::time::Duration;
 
-use flambe_aquisition as aquisition;
+use flambe_acquisition as acquisition;
 
-use aquisition::backend::{Backend, FunctionSpec, ProbeId};
-use aquisition::{
+use acquisition::backend::{Backend, FunctionSpec, ProbeId};
+use acquisition::{
     Capture, EventKind, ProbeCost, Session, ThreadId, Window, capture::function_stats,
 };
 

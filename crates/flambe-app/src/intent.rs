@@ -87,7 +87,7 @@
 //! # Ok::<_, serde_json::Error>(())
 //! ```
 
-use flambe_aquisition as aquisition;
+use flambe_acquisition as acquisition;
 
 use crate::{action::Action, callstack::FrameRef, model::Pane, viewport::Viewport};
 
@@ -199,8 +199,8 @@ impl From<Intent> for Action {
                 index,
                 viewport,
             } => Action::SelectCall {
-                call: Some(aquisition::CallRef {
-                    thread: aquisition::ThreadId(thread),
+                call: Some(acquisition::CallRef {
+                    thread: acquisition::ThreadId(thread),
                     depth,
                     index,
                 }),

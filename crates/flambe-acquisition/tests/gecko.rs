@@ -16,12 +16,12 @@
 
 use std::sync::Arc;
 
-use flambe_aquisition as aquisition;
+use flambe_acquisition as acquisition;
 
-use aquisition::backend::FunctionSpec;
-use aquisition::gecko::schema::{PROCESSED_PROFILE_VERSION, Profile, category, frame_flag, phase};
-use aquisition::gecko::{GeckoError, export, import, to_json};
-use aquisition::{CallTree, Capture, RenderOptions, ThreadId, Window, calls, render};
+use acquisition::backend::FunctionSpec;
+use acquisition::gecko::schema::{PROCESSED_PROFILE_VERSION, Profile, category, frame_flag, phase};
+use acquisition::gecko::{GeckoError, export, import, to_json};
+use acquisition::{CallTree, Capture, RenderOptions, ThreadId, Window, calls, render};
 
 mod support;
 
@@ -423,7 +423,7 @@ fn a_round_trip_keeps_nested_calls_that_end_on_the_same_nanosecond() {
     let after = calls(&reimported, &Window::all());
 
     assert_eq!(after.unclosed.len(), 0, "{:?}", after.unclosed);
-    let shape = |m: &aquisition::CallMatch, c: &Capture| -> Vec<_> {
+    let shape = |m: &acquisition::CallMatch, c: &Capture| -> Vec<_> {
         m.calls
             .iter()
             .map(|k| (c.function_name(k.func).to_string(), k.start, k.end, k.depth))

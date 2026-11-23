@@ -35,7 +35,7 @@ impl Server {
     /// ```
     /// # use std::{os::unix::fs::PermissionsExt, sync::Arc};
     /// # use flambe_app::{Acquisition, Action, Deps, store};
-    /// # use flambe_aquisition::testing::session_with;
+    /// # use flambe_acquisition::testing::session_with;
     /// # use flambe_remote::{Renderer, Screen, Server};
     /// # #[tokio::main]
     /// # async fn main() -> std::io::Result<()> {

@@ -846,8 +846,8 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "crossterm",
+ "flambe-acquisition",
  "flambe-app",
- "flambe-aquisition",
  "flambe-remote",
  "flambe-tui",
  "futures",
@@ -865,28 +865,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "flambe-app"
-version = "0.1.0"
-dependencies = [
- "flambe-aquisition",
- "futures",
- "memchr",
- "rpds",
- "schemars",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "uniflow",
-]
-
-[[package]]
-name = "flambe-aquisition"
+name = "flambe-acquisition"
 version = "0.1.0"
 dependencies = [
  "cpp_demangle",
  "criterion",
- "flambe-aquisition",
+ "flambe-acquisition",
  "flambe-flat",
  "flambe-walk",
  "frida",
@@ -903,6 +887,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "flambe-app"
+version = "0.1.0"
+dependencies = [
+ "flambe-acquisition",
+ "futures",
+ "memchr",
+ "rpds",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uniflow",
+]
+
+[[package]]
 name = "flambe-flat"
 version = "0.1.0"
 dependencies = [
@@ -915,8 +915,8 @@ dependencies = [
 name = "flambe-remote"
 version = "0.1.0"
 dependencies = [
+ "flambe-acquisition",
  "flambe-app",
- "flambe-aquisition",
  "serde",
  "serde_json",
  "tokio",
@@ -929,8 +929,8 @@ name = "flambe-tui"
 version = "0.1.0"
 dependencies = [
  "crossterm",
+ "flambe-acquisition",
  "flambe-app",
- "flambe-aquisition",
  "ratatui",
  "rpds",
  "throbber-widgets-tui",

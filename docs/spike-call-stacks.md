@@ -14,8 +14,8 @@ be the right answer.
 > per-function switch.
 
 Everything below is reproducible with
-`cargo run --release -p flambe-aquisition --example spike-call-stacks`. The example,
-its agent and its target are in `crates/flambe-aquisition/examples/spike-call-stacks/`.
+`cargo run --release -p flambe-acquisition --example spike-call-stacks`. The example,
+its agent and its target are in `crates/flambe-acquisition/examples/spike-call-stacks/`.
 
 ## How a stack is read at probe entry
 
@@ -292,7 +292,7 @@ for such targets.
 ## Reproducing
 
 ```sh
-cargo run --release -p flambe-aquisition --example spike-call-stacks
+cargo run --release -p flambe-acquisition --example spike-call-stacks
 ```
 
 About 8 minutes. Raw output from the run quoted here is not checked in. The tables

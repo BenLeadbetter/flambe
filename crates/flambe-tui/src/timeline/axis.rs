@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use ratatui::layout::Rect;
 
+use flambe_acquisition as acquisition;
 use flambe_app as app;
-use flambe_aquisition as aquisition;
 
 use crate::timeline::{Props, columns_of, lanes::state_color};
 
@@ -23,7 +23,7 @@ pub fn draw(
     area: Rect,
     track: Rect,
     props: &Props,
-    scale: Option<aquisition::TimeScale>,
+    scale: Option<acquisition::TimeScale>,
     resolved: Option<app::viewport::Resolved>,
 ) {
     let block = ratatui::widgets::Block::default().borders(ratatui::widgets::Borders::BOTTOM);
@@ -58,7 +58,7 @@ fn ruler(
     buffer: &mut ratatui::buffer::Buffer,
     area: Rect,
     props: &Props,
-    scale: aquisition::TimeScale,
+    scale: acquisition::TimeScale,
 ) {
     let Some((from, to)) = props
         .selected_call()
@@ -94,10 +94,10 @@ pub fn info_line(props: &Props, per_column: Duration) -> ratatui::text::Line<'st
     // into it.
     let mut spans = vec![ratatui::text::Span::raw(format!("{place:<42}  "))];
     for (glyph, state, name) in [
-        ("█", aquisition::RunState::Running, "running "),
-        ("░", aquisition::RunState::Waiting, "waiting "),
-        ("░", aquisition::RunState::Uninterruptible, "blocked "),
-        ("▓", aquisition::RunState::Running, "mixed"),
+        ("█", acquisition::RunState::Running, "running "),
+        ("░", acquisition::RunState::Waiting, "waiting "),
+        ("░", acquisition::RunState::Uninterruptible, "blocked "),
+        ("▓", acquisition::RunState::Running, "mixed"),
     ] {
         spans.push(ratatui::text::Span::styled(
             glyph,

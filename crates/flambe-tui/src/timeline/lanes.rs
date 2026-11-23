@@ -2,12 +2,12 @@
 //! row per thread.
 //!
 //! The lanes are built at draw time
-//! ([`Lanes::build`](flambe_aquisition::Lanes::build)), over the time the view
+//! ([`Lanes::build`](flambe_acquisition::Lanes::build)), over the time the view
 //! shows, on the flame chart's scale.
 
 use ratatui::style::{Color, Style};
 
-use flambe_aquisition as aquisition;
+use flambe_acquisition as acquisition;
 
 use crate::timeline::label;
 
@@ -18,14 +18,14 @@ pub fn draw(
     buffer: &mut ratatui::buffer::Buffer,
     rows: ratatui::layout::Rect,
     track: ratatui::layout::Rect,
-    capture: &aquisition::Capture,
-    scale: aquisition::TimeScale,
+    capture: &acquisition::Capture,
+    scale: acquisition::TimeScale,
 ) -> bool {
     // A window over the scale's range, in as many columns, makes the
     // lanes' scale the same value as the chart's.
     let (from, to) = scale.range();
-    let window = aquisition::Window::all().between(from, to);
-    let Some(lanes) = aquisition::Lanes::build(capture, &window, scale.columns().min(track.width))
+    let window = acquisition::Window::all().between(from, to);
+    let Some(lanes) = acquisition::Lanes::build(capture, &window, scale.columns().min(track.width))
     else {
         return false;
     };
@@ -66,7 +66,7 @@ pub fn draw(
 
 /// How much of a column was on a core, as a glyph: solid for all of it, light
 /// shade for none of it, blank for no evidence at all.
-pub fn glyph(bucket: &aquisition::Bucket) -> &'static str {
+pub fn glyph(bucket: &acquisition::Bucket) -> &'static str {
     match bucket.on_cpu() {
         None => " ",
         Some(f) if f >= 1.0 => "█",
@@ -77,17 +77,17 @@ pub fn glyph(bucket: &aquisition::Bucket) -> &'static str {
 }
 
 /// What a column was mostly doing, as a colour.
-pub fn state_color(state: aquisition::RunState) -> Color {
+pub fn state_color(state: acquisition::RunState) -> Color {
     match state {
-        aquisition::RunState::Running => Color::Green,
-        aquisition::RunState::Waiting => Color::Blue,
-        aquisition::RunState::Uninterruptible => Color::Red,
-        aquisition::RunState::Halted => Color::Magenta,
-        aquisition::RunState::Unknown => Color::DarkGray,
+        acquisition::RunState::Running => Color::Green,
+        acquisition::RunState::Waiting => Color::Blue,
+        acquisition::RunState::Uninterruptible => Color::Red,
+        acquisition::RunState::Halted => Color::Magenta,
+        acquisition::RunState::Unknown => Color::DarkGray,
     }
 }
 
-fn bucket_style(bucket: &aquisition::Bucket) -> Style {
+fn bucket_style(bucket: &acquisition::Bucket) -> Style {
     bucket
         .dominant()
         .map_or_else(Style::default, |s| Style::default().fg(state_color(s)))

@@ -315,8 +315,8 @@ impl Intervals {
 /// ```
 /// # use std::sync::Arc;
 /// # use rpds::VectorSync;
-/// # use flambe_aquisition::{CaptureMeta, Event, EventKind, Function, ProbeCost, Recorder, RunState, ThreadId};
-/// use flambe_aquisition::{Open, Window, intervals};
+/// # use flambe_acquisition::{CaptureMeta, Event, EventKind, Function, ProbeCost, Recorder, RunState, ThreadId};
+/// use flambe_acquisition::{Open, Window, intervals};
 ///
 /// # let mut r = Recorder::new(CaptureMeta {
 /// #     pid: 1, backend: Arc::from("test"), started_at: 0, frozen_at: None,

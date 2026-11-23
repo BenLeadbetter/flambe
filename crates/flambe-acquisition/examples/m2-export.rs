@@ -22,8 +22,8 @@ use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use flambe_aquisition::gecko::export;
-use flambe_aquisition::{CallTree, FunctionSpec, RenderOptions, Session, Window, render};
+use flambe_acquisition::gecko::export;
+use flambe_acquisition::{CallTree, FunctionSpec, RenderOptions, Session, Window, render};
 
 struct Options {
     pid: Option<u32>,

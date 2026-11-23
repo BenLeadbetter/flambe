@@ -17,7 +17,7 @@ test:
 
 # Run the host-side benchmarks; e.g. `just bench -- --save-baseline main`, then `-- --baseline main` to compare
 bench *args:
-    cargo bench -p flambe-aquisition --bench host {{args}}
+    cargo bench -p flambe-acquisition --bench host {{args}}
 
 # Stream Flambé's own logs from the macOS unified log
 log:

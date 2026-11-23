@@ -8,8 +8,8 @@ pub mod harness;
 use crossterm::event::KeyEvent;
 use std::ops::ControlFlow;
 
+use flambe_acquisition as acquisition;
 use flambe_app as app;
-use flambe_aquisition as aquisition;
 
 use app::Action;
 
@@ -44,7 +44,7 @@ pub fn apply(model: app::Model, actions: impl IntoIterator<Item = Action>) -> ap
 /// Run `script` through a recording, as the store would, and return the model
 /// with it recording (`freeze` false) or frozen.
 pub fn recorded(
-    script: Vec<aquisition::testing::Scripted>,
+    script: Vec<acquisition::testing::Scripted>,
     dropped: u64,
     freeze: bool,
 ) -> app::Model {
@@ -56,15 +56,15 @@ pub fn recorded(
 /// of the first.
 pub fn recorded_with(
     functions: &[u64],
-    script: Vec<aquisition::testing::Scripted>,
+    script: Vec<acquisition::testing::Scripted>,
     dropped: u64,
     freeze: bool,
 ) -> app::Model {
-    let mut session = aquisition::testing::session_with(script, dropped);
+    let mut session = acquisition::testing::session_with(script, dropped);
     for &offset in functions {
         session
-            .instrument(&aquisition::FunctionSpec::Address(
-                aquisition::testing::BASE + offset,
+            .instrument(&acquisition::FunctionSpec::Address(
+                acquisition::testing::BASE + offset,
             ))
             .unwrap();
     }

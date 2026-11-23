@@ -206,8 +206,8 @@ impl ThreadCalls {
 /// ```
 /// # use std::sync::Arc;
 /// # use rpds::VectorSync;
-/// # use flambe_aquisition::{CaptureMeta, Event, EventKind, Function, ProbeCost, Recorder, ThreadId};
-/// use flambe_aquisition::{Open, Slot};
+/// # use flambe_acquisition::{CaptureMeta, Event, EventKind, Function, ProbeCost, Recorder, ThreadId};
+/// use flambe_acquisition::{Open, Slot};
 ///
 /// # let mut r = Recorder::new(CaptureMeta {
 /// #     pid: 1, backend: Arc::from("test"), started_at: 0, frozen_at: None,

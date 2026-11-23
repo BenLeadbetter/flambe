@@ -133,8 +133,8 @@ impl FlameChart {
     /// ```
     /// # use std::sync::Arc;
     /// # use rpds::VectorSync;
-    /// # use flambe_aquisition::{CaptureMeta, Event, EventKind, Function, ProbeCost, Recorder, ThreadId};
-    /// use flambe_aquisition::{FlameChart, Span, TimeScale, Window};
+    /// # use flambe_acquisition::{CaptureMeta, Event, EventKind, Function, ProbeCost, Recorder, ThreadId};
+    /// use flambe_acquisition::{FlameChart, Span, TimeScale, Window};
     ///
     /// # let mut r = Recorder::new(CaptureMeta {
     /// #     pid: 1, backend: Arc::from("test"), started_at: 0, frozen_at: None,
@@ -155,8 +155,8 @@ impl FlameChart {
     ///     r.push(at(600_000 + i * 20, EventKind::FunctionEnter(work)));
     ///     r.push(at(600_000 + i * 20 + 10, EventKind::FunctionExit(work)));
     /// }
-    /// # r.push(at(0, EventKind::ThreadSwitch { state: flambe_aquisition::RunState::Running }));
-    /// # r.push(at(999_999, EventKind::ThreadSwitch { state: flambe_aquisition::RunState::Running }));
+    /// # r.push(at(0, EventKind::ThreadSwitch { state: flambe_acquisition::RunState::Running }));
+    /// # r.push(at(999_999, EventKind::ThreadSwitch { state: flambe_acquisition::RunState::Running }));
     /// let capture = r.freeze(999_999);
     /// let scale = TimeScale::new((0, 999_999), 10).unwrap();
     /// let chart = FlameChart::build(&capture, &Window::all(), scale);
@@ -206,8 +206,8 @@ impl FlameChart {
     /// ```
     /// # use std::sync::Arc;
     /// # use rpds::VectorSync;
-    /// # use flambe_aquisition::{CaptureMeta, Event, EventKind, Function, ProbeCost, Recorder, ThreadId};
-    /// use flambe_aquisition::{FlameChart, Span, TimeScale, Window, intervals};
+    /// # use flambe_acquisition::{CaptureMeta, Event, EventKind, Function, ProbeCost, Recorder, ThreadId};
+    /// use flambe_acquisition::{FlameChart, Span, TimeScale, Window, intervals};
     ///
     /// # let mut r = Recorder::new(CaptureMeta {
     /// #     pid: 1, backend: Arc::from("test"), started_at: 0, frozen_at: None,
@@ -226,8 +226,8 @@ impl FlameChart {
     ///     r.push(at(enter, EventKind::FunctionEnter(work)));
     ///     r.push(at(exit, EventKind::FunctionExit(work)));
     /// }
-    /// # r.push(at(0, EventKind::ThreadSwitch { state: flambe_aquisition::RunState::Running }));
-    /// # r.push(at(999, EventKind::ThreadSwitch { state: flambe_aquisition::RunState::Running }));
+    /// # r.push(at(0, EventKind::ThreadSwitch { state: flambe_acquisition::RunState::Running }));
+    /// # r.push(at(999, EventKind::ThreadSwitch { state: flambe_acquisition::RunState::Running }));
     /// let capture = r.freeze(999);
     /// let scale = TimeScale::new((0, 999), 10).unwrap();
     /// let chart = FlameChart::from_intervals(&intervals(&capture, &Window::all()), scale);

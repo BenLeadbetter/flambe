@@ -1,7 +1,7 @@
 //! The model is a value: cloning it allocates nothing, and comparing it never
 //! looks at events.
 //!
-//! The same counting allocator as `flambe-aquisition/tests/value_semantics.rs`,
+//! The same counting allocator as `flambe-acquisition/tests/value_semantics.rs`,
 //! one level up. If a `String` or a `Vec` lands in [`Model`], this fails.
 
 mod support;
@@ -10,8 +10,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use flambe_acquisition as acquisition;
 use flambe_app as app;
-use flambe_aquisition as aquisition;
 
 use app::{Action, Model, Notice, reduce};
 
@@ -84,8 +84,8 @@ fn full_model() -> Model {
     let (model, _) = reduce(model, Action::ToggleRecording);
     let (model, _) = reduce(model, Action::RecordingStarted(snapshot.id()));
     let (mut model, _) = reduce(model, Action::CaptureAdvanced(snapshot));
-    model.selected = Some(aquisition::CallRef {
-        thread: aquisition::ThreadId(259),
+    model.selected = Some(acquisition::CallRef {
+        thread: acquisition::ThreadId(259),
         depth: 1,
         index: 2,
     });

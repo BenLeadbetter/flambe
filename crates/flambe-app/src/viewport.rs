@@ -37,7 +37,7 @@
 
 use std::time::Duration;
 
-use flambe_aquisition as aquisition;
+use flambe_acquisition as acquisition;
 
 /// The zoom a recording starts at.
 // TODO: a setting, once Flambé has a configuration (issue #23).
@@ -289,10 +289,10 @@ impl Resolved {
     /// assert_eq!(led.scale(1_000_000).unwrap().range(), (1_010_000, 1_069_999));
     /// assert_eq!(led.scale(1_000_000).unwrap().columns(), 6);
     /// ```
-    pub fn scale(&self, origin: aquisition::Nanos) -> Option<aquisition::TimeScale> {
+    pub fn scale(&self, origin: acquisition::Nanos) -> Option<acquisition::TimeScale> {
         let from = u128::from(origin) + nanos(self.first());
         let to = u128::from(origin) + nanos(self.end()) - 1;
-        aquisition::TimeScale::new(
+        acquisition::TimeScale::new(
             (
                 u64::try_from(from).ok()?,
                 u64::try_from(to).unwrap_or(u64::MAX),

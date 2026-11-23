@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use flambe_acquisition as acquisition;
 use flambe_app as app;
-use flambe_aquisition as aquisition;
 use flambe_remote as remote;
 
 use remote::{Client, Screen, Server};
@@ -17,14 +17,14 @@ fn fake_store() -> app::Store {
     // NOTE: the executor is process-global; only the first call wins.
     let _ = uniflow::any_spawner::Executor::init_tokio();
     let script = (0..3)
-        .map(|i| aquisition::testing::Scripted::ThreadState {
+        .map(|i| acquisition::testing::Scripted::ThreadState {
             thread: 259,
             timestamp: 1_000 + i * 1_000,
-            state: aquisition::RunState::Running,
+            state: acquisition::RunState::Running,
         })
         .collect::<Vec<_>>();
     let acquisition = app::Acquisition::spawn(Arc::new(move |_pid| {
-        Ok(aquisition::testing::session_with(script.clone(), 0))
+        Ok(acquisition::testing::session_with(script.clone(), 0))
     }))
     .expect("acquisition thread");
     app::store(app::Deps::new(acquisition))

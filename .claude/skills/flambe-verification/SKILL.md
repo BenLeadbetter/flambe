@@ -19,7 +19,7 @@ once.
 - UI components, each from its props alone, as the `flambe-ui-components` skill
   describes. `crates/flambe-tui/tests/timeline.rs` shows the pattern.
 
-`flambe_aquisition::testing` has `Scripted` backends and `session_with` for building sessions without a process.
+`flambe_acquisition::testing` has `Scripted` backends and `session_with` for building sessions without a process.
 
 **Doctests** are for what the docs promise. When a doc comment states behaviour (a wire
 format, an error case, a guarantee such as a socket's mode), show it as an example on
@@ -30,7 +30,7 @@ claim: put the claim's example in the doc. `flambe-remote`'s crate docs and
 own socket name: edition 2024 runs a crate's doctests in one process.
 
 **Integration tests** are for behaviour that needs a real process. The tests in
-`crates/flambe-aquisition/tests/` build a small C target and attach to it. They need `cc`
+`crates/flambe-acquisition/tests/` build a small C target and attach to it. They need `cc`
 and take a few seconds, and they are the ones that would catch an acquisition
 regression. `crates/flambe-app/tests/store.rs` sits in between: it runs the real store,
 tokio and the acquisition thread against a scripted backend, with no terminal and no

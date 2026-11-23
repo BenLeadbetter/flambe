@@ -6,7 +6,7 @@
 //! ```
 //!
 //! Two threads call `flambe_probe_a -> flambe_probe_b -> flambe_probe_c` in a
-//! loop, the same shape as `flambe-aquisition`'s C integration target. With two
+//! loop, the same shape as `flambe-acquisition`'s C integration target. With two
 //! busy threads polled at 1 kHz each, the capture's thread-state count should
 //! rise by about 2,000 a second.
 //!

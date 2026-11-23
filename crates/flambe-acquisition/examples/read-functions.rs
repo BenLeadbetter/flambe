@@ -1,11 +1,11 @@
 //! Time reading a binary's function list, as the symbol browser does on
-//! attach: `cargo run --release -p flambe-aquisition --example read-functions -- <path>`.
+//! attach: `cargo run --release -p flambe-acquisition --example read-functions -- <path>`.
 
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-use flambe_aquisition::symbols::{Module, read_functions};
+use flambe_acquisition::symbols::{Module, read_functions};
 
 fn main() {
     let path = std::env::args()

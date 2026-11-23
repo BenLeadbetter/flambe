@@ -81,7 +81,7 @@ impl StateRow {
 /// ```
 /// # use std::sync::Arc;
 /// # use rpds::VectorSync;
-/// # use flambe_aquisition::{CaptureMeta, Event, EventKind, ProbeCost, Recorder, RunState, ThreadId};
+/// # use flambe_acquisition::{CaptureMeta, Event, EventKind, ProbeCost, Recorder, RunState, ThreadId};
 /// # let mut r = Recorder::new(CaptureMeta {
 /// #     pid: 1, backend: Arc::from("test"), started_at: 0, frozen_at: None,
 /// #     wall_clock_unix_nanos: None, probe_cost: ProbeCost::UNKNOWN,

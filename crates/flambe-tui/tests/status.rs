@@ -2,8 +2,8 @@
 
 mod support;
 
+use flambe_acquisition as acquisition;
 use flambe_app as app;
-use flambe_aquisition as aquisition;
 use flambe_tui as tui;
 
 use tui::Component;
@@ -15,10 +15,10 @@ use support::{buffer, recorded, text};
 /// Recording a capture of three thread states, with five events dropped.
 fn recording() -> app::Model {
     let script = (0..3)
-        .map(|i| aquisition::testing::Scripted::ThreadState {
+        .map(|i| acquisition::testing::Scripted::ThreadState {
             thread: 259,
             timestamp: 1_000_000_000 + i * 500_000_000,
-            state: aquisition::RunState::Running,
+            state: acquisition::RunState::Running,
         })
         .collect();
     recorded(script, 5, false)

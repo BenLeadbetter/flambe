@@ -1,4 +1,4 @@
-# Threading model — `flambe-aquisition`
+# Threading model — `flambe-acquisition`
 
 Which code runs on which thread, at which rate, and what it is therefore allowed
 to do. Measurements live in [m1-acquisition.md](m1-acquisition.md); this is the

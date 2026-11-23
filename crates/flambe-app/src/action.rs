@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use flambe_aquisition as aquisition;
+use flambe_acquisition as acquisition;
 
 use crate::{
     browser::Shown,
@@ -45,7 +45,7 @@ pub enum Action {
     /// call in the frozen capture on screen can be selected. A `viewport` is
     /// where to move the timeline to show it, and is taken only with it.
     SelectCall {
-        call: Option<aquisition::CallRef>,
+        call: Option<acquisition::CallRef>,
         viewport: Option<Viewport>,
     },
     /// Select a frame in the call-stack tab, or with `None` select none. Only
@@ -87,15 +87,15 @@ pub enum Action {
     // From acquisition.
     Attached(Target),
     Detached,
-    RecordingStarted(aquisition::CaptureId),
-    CaptureAdvanced(Arc<aquisition::Capture>),
-    CaptureFrozen(Arc<aquisition::Capture>),
+    RecordingStarted(acquisition::CaptureId),
+    CaptureAdvanced(Arc<acquisition::Capture>),
+    CaptureFrozen(Arc<acquisition::Capture>),
     AcquisitionFailed {
         op: Op,
         message: Arc<str>,
     },
     /// The main executable's functions were read, or could not be.
-    FunctionsLoaded(Result<aquisition::FunctionList, Arc<str>>),
+    FunctionsLoaded(Result<acquisition::FunctionList, Arc<str>>),
     /// Scan `scan` found the functions `filter` shows: all of them, or with
     /// `complete` false the first of them, with the rest to follow.
     Filtered {
@@ -106,7 +106,7 @@ pub enum Action {
     },
     Instrumented {
         address: u64,
-        probe: aquisition::ProbeId,
+        probe: acquisition::ProbeId,
     },
     InstrumentFailed {
         address: u64,
@@ -117,7 +117,7 @@ pub enum Action {
     },
     UninstrumentFailed {
         address: u64,
-        probe: aquisition::ProbeId,
+        probe: acquisition::ProbeId,
         message: Arc<str>,
     },
     /// The target exited or stopped answering, and acquisition has let go of
@@ -125,6 +125,6 @@ pub enum Action {
     /// drained before the end.
     SessionEnded {
         message: Arc<str>,
-        capture: Option<Arc<aquisition::Capture>>,
+        capture: Option<Arc<acquisition::Capture>>,
     },
 }

@@ -11,12 +11,12 @@ use std::time::Duration;
 
 use uniflow::Dispatch;
 
+use flambe_acquisition as acquisition;
 use flambe_app as app;
-use flambe_aquisition as aquisition;
 
+use acquisition::testing::{BASE, session_with};
 use app::reducer::FIRST_MATCHES;
 use app::{Acquisition, Action, Deps, Functions, Model, Phase, Probe, Severity, Store, store};
-use aquisition::testing::{BASE, session_with};
 
 fn start_executor() {
     // NOTE: the executor is process-global and every test calls this; only the
@@ -129,7 +129,7 @@ async fn recording_again_makes_a_new_capture() {
 async fn a_failed_attach_is_a_notice_not_a_crash() {
     start_executor();
     let acquisition = Acquisition::spawn(Arc::new(|pid| {
-        Err(aquisition::AcquisitionError::Attach {
+        Err(acquisition::AcquisitionError::Attach {
             pid,
             message: "no such process".into(),
         })
@@ -168,7 +168,7 @@ async fn the_target_exiting_mid_recording_ends_the_session_and_keeps_the_capture
     start_executor();
     let acquisition = Acquisition::spawn(Arc::new(|_pid| {
         let mut script = support::three_states();
-        script.push(aquisition::testing::Scripted::TargetExits);
+        script.push(acquisition::testing::Scripted::TargetExits);
         Ok(session_with(script, 0))
     }))
     .expect("acquisition thread");
@@ -205,9 +205,9 @@ async fn attaching_reads_the_functions_and_i_instruments_one_on_the_session() {
     // would fail. This stands in for it, and records what it was asked for.
     deps.functions = Arc::new(move |module| {
         *seen.lock().unwrap() = Some(module.name.to_string());
-        Ok(aquisition::FunctionList::new(
+        Ok(acquisition::FunctionList::new(
             module.name.clone(),
-            vec![aquisition::FunctionEntry {
+            vec![acquisition::FunctionEntry {
                 name: "update_scene".into(),
                 address: BASE + 0x1000,
             }],
@@ -250,14 +250,15 @@ async fn a_batch_puts_a_probe_on_each_function_and_takes_them_all_off() {
     let mut deps = Deps::new(acquisition);
     let addresses = [BASE + 0x1000, BASE + 0x2000, BASE + 0x3000];
     deps.functions = Arc::new(move |module| {
-        let entries = addresses
-            .iter()
-            .enumerate()
-            .map(|(i, &address)| aquisition::FunctionEntry {
-                name: format!("f{i}").into(),
-                address,
-            });
-        Ok(aquisition::FunctionList::new(
+        let entries =
+            addresses
+                .iter()
+                .enumerate()
+                .map(|(i, &address)| acquisition::FunctionEntry {
+                    name: format!("f{i}").into(),
+                    address,
+                });
+        Ok(acquisition::FunctionList::new(
             module.name.clone(),
             entries.collect(),
         ))
@@ -302,11 +303,11 @@ async fn a_filter_is_scanned_off_the_store_and_its_answer_arrives_in_two_parts()
     // Enough functions that a scan reports its first matches before the rest:
     // `f00000` to `f19999`.
     deps.functions = Arc::new(|module| {
-        let entries = (0..20_000u64).map(|i| aquisition::FunctionEntry {
+        let entries = (0..20_000u64).map(|i| acquisition::FunctionEntry {
             name: format!("f{i:05}").into(),
             address: BASE + i,
         });
-        Ok(aquisition::FunctionList::new(
+        Ok(acquisition::FunctionList::new(
             module.name.clone(),
             entries.collect(),
         ))

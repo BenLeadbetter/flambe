@@ -7,7 +7,7 @@
 //! cargo bench --bench host -- --baseline main # compare against it
 //! ```
 //!
-//! Everything runs over [`FakeBackend`](flambe_aquisition::testing::FakeBackend),
+//! Everything runs over [`FakeBackend`](flambe_acquisition::testing::FakeBackend),
 //! so the numbers are the host's data structures alone: no Frida, no target, no
 //! noise from a live process. `examples/m1-measure.rs` is the other half, the
 //! cost to the target.
@@ -21,8 +21,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use flambe_aquisition::testing::{BASE, Scripted, session_with};
-use flambe_aquisition::{
+use flambe_acquisition::testing::{BASE, Scripted, session_with};
+use flambe_acquisition::{
     Capture, FlameChart, FunctionEntry, FunctionList, FunctionSpec, Lanes, Module, ModuleMap,
     RunState, Session, SymbolIndex, TimeScale, Window, calls, function_stats, gecko, intervals,
     read_functions,

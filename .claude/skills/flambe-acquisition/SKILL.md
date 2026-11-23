@@ -1,14 +1,14 @@
 ---
 name: flambe-acquisition
-description: Rules for Flambé's acquisition layer, which is how events get out of a live process. Use this whenever you touch flambe-aquisition or anything that produces or consumes events, such as the sampler, a backend (Frida, DTrace, samply), the Backend trait, EventKind, EventLog, the profile model, Gecko import, interning, or the drain loop. Also use it when attach, task_for_pid, SIP, code signing or entitlements come up, or when performance on the event path is the question, even if the user doesn't name the crate.
+description: Rules for Flambé's acquisition layer, which is how events get out of a live process. Use this whenever you touch flambe-acquisition or anything that produces or consumes events, such as the sampler, a backend (Frida, DTrace, samply), the Backend trait, EventKind, EventLog, the profile model, Gecko import, interning, or the drain loop. Also use it when attach, task_for_pid, SIP, code signing or entitlements come up, or when performance on the event path is the question, even if the user doesn't name the crate.
 ---
 
 # Flambé acquisition
 
-`flambe-aquisition` gets instrumentation events and thread states out of a running
+`flambe-acquisition` gets instrumentation events and thread states out of a running
 process.
 Its structure is the part of Flambé that is hardest to change later, so these rules are
-load-bearing. The crate is spelt `flambe-aquisition` on disk; match that rather than
+load-bearing. The crate is spelt `flambe-acquisition` on disk; match that rather than
 correcting it.
 
 ## Every event is on one timeline
@@ -26,7 +26,7 @@ make, not an optimisation.
 
 ## Everything goes behind the `Backend` trait
 
-Nothing above `flambe-aquisition` may know whether events came from Frida, DTrace or the
+Nothing above `flambe-acquisition` may know whether events came from Frida, DTrace or the
 sampler. This is not speculative generality. It is the design, and it is what keeps a
 future Linux or Windows backend possible.
 

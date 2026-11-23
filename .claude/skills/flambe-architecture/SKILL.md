@@ -1,6 +1,6 @@
 ---
 name: flambe-architecture
-description: Flambé's store architecture and value-semantics rules. Use this whenever you write or change code in flambe-app or flambe-tui (actions, the reducer, effects, Deps, the model, views, key bindings), and whenever you define or change any type that could end up in the model, including types in flambe-aquisition such as Capture. Also use it for design questions like "where should this logic live?", "how does a keypress reach the model?" or "can I store X in the model?", even if the user never says "architecture".
+description: Flambé's store architecture and value-semantics rules. Use this whenever you write or change code in flambe-app or flambe-tui (actions, the reducer, effects, Deps, the model, views, key bindings), and whenever you define or change any type that could end up in the model, including types in flambe-acquisition such as Capture. Also use it for design questions like "where should this logic live?", "how does a keypress reach the model?" or "can I store X in the model?", even if the user never says "architecture".
 ---
 
 # Flambé architecture: the store and its values
@@ -28,7 +28,7 @@ is what makes the model testable without a terminal or a process (see
 Anything Flambé _stores_ is one of three things: plain old data, `rpds` persistent
 structures, or `Arc`-wrapped shared data. All of it is cheap to clone, cheap to compare
 and `Send + Sync`. This is not limited to the app model. It applies to every type any
-crate defines that could end up in the store, including `flambe-aquisition`'s, so that
+crate defines that could end up in the store, including `flambe-acquisition`'s, so that
 bringing a crate into uniflow takes a re-export, not a rewrite.
 
 | Instead of | Use                                           |
@@ -55,14 +55,14 @@ These do not need to be stored values, so `std` collections are fine for them:
 of POD rows sealed behind an `Arc`, and its module docs explain why. Do not widen this
 exception.
 
-`crates/flambe-aquisition/tests/value_semantics.rs` asserts that cloning a `Capture`
+`crates/flambe-acquisition/tests/value_semantics.rs` asserts that cloning a `Capture`
 allocates nothing at all. If a field you add breaks that test, fix the field, not the
 test.
 
 ## The reducer runs at UI rate, never at event rate
 
 Instrumentation events arrive at millions per second. A pure reducer over persistent
-structures cannot keep up with that, so events build up inside `flambe-aquisition`. A
+structures cannot keep up with that, so events build up inside `flambe-acquisition`. A
 capture enters the model as one `Arc<Capture>` value, at UI rate.
 
 If you find yourself writing an action that carries a single event, the design has gone

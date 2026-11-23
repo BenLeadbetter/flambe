@@ -10,7 +10,7 @@
 use std::ops::{ControlFlow, Range};
 use std::sync::Arc;
 
-use flambe_aquisition as aquisition;
+use flambe_acquisition as acquisition;
 
 /// The browser's part of the model.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]
@@ -74,7 +74,7 @@ impl Browser {
     }
 }
 
-/// Which of a [`FunctionList`](flambe_aquisition::FunctionList)'s functions are
+/// Which of a [`FunctionList`](flambe_acquisition::FunctionList)'s functions are
 /// listed, in list order.
 ///
 /// A stored value. With no filter it is [`Shown::All`] and holds nothing;
@@ -185,7 +185,7 @@ pub const SCAN_STEP: usize = 4_096;
 /// ```
 /// use std::ops::ControlFlow;
 /// use flambe_app::browser::{Shown, scan};
-/// use flambe_aquisition::{FunctionEntry, FunctionList};
+/// use flambe_acquisition::{FunctionEntry, FunctionList};
 ///
 /// let entry = |name: &str, address| FunctionEntry { name: name.into(), address };
 /// let list = FunctionList::new(
@@ -206,7 +206,7 @@ pub const SCAN_STEP: usize = 4_096;
 /// assert_eq!(scan(&list, "", &Shown::All, on), Some(Shown::All));
 /// ```
 pub fn scan(
-    functions: &aquisition::FunctionList,
+    functions: &acquisition::FunctionList,
     filter: &str,
     within: &Shown,
     progress: impl FnMut(&[u32]) -> ControlFlow<()>,
@@ -225,7 +225,7 @@ pub fn scan(
 /// ```
 /// use std::ops::ControlFlow;
 /// use flambe_app::browser::{Shown, scan_rows};
-/// use flambe_aquisition::{FunctionEntry, FunctionList};
+/// use flambe_acquisition::{FunctionEntry, FunctionList};
 ///
 /// let entry = |name: &str, address| FunctionEntry { name: name.into(), address };
 /// let list = FunctionList::new(
@@ -237,7 +237,7 @@ pub fn scan(
 /// assert_eq!(scan_rows(&list, "e", &Shown::All, 2..3, on), Some(vec![2]));
 /// ```
 pub fn scan_rows(
-    functions: &aquisition::FunctionList,
+    functions: &acquisition::FunctionList,
     filter: &str,
     within: &Shown,
     rows: Range<usize>,
@@ -283,7 +283,7 @@ pub fn narrows(new: &str, old: &str) -> bool {
 ///
 /// ```
 /// use flambe_app::browser::{Shown, instrumented};
-/// use flambe_aquisition::{FunctionEntry, FunctionList};
+/// use flambe_acquisition::{FunctionEntry, FunctionList};
 ///
 /// let entry = |name: &str, address| FunctionEntry { name: name.into(), address };
 /// let list = FunctionList::new(
@@ -302,7 +302,7 @@ pub fn narrows(new: &str, old: &str) -> bool {
 /// assert!(instrumented(&list, [], "").is_empty(list.len()));
 /// ```
 pub fn instrumented(
-    functions: &aquisition::FunctionList,
+    functions: &acquisition::FunctionList,
     addresses: impl IntoIterator<Item = u64>,
     filter: &str,
 ) -> Shown {
@@ -319,7 +319,7 @@ pub fn instrumented(
 }
 
 /// Whether `filter` shows this function.
-pub fn shows(entry: &aquisition::FunctionEntry, filter: &str) -> bool {
+pub fn shows(entry: &acquisition::FunctionEntry, filter: &str) -> bool {
     contains_ignore_ascii_case(&entry.name, filter)
 }
 
@@ -327,7 +327,7 @@ pub fn shows(entry: &aquisition::FunctionEntry, filter: &str) -> bool {
 ///
 /// ```
 /// use flambe_app::browser::visible;
-/// use flambe_aquisition::{FunctionEntry, FunctionList};
+/// use flambe_acquisition::{FunctionEntry, FunctionList};
 ///
 /// let entry = |name: &str, address| FunctionEntry { name: name.into(), address };
 /// let list = FunctionList::new(
@@ -340,9 +340,9 @@ pub fn shows(entry: &aquisition::FunctionEntry, filter: &str) -> bool {
 /// assert!(names("nothing").is_empty());
 /// ```
 pub fn visible<'a>(
-    functions: &'a aquisition::FunctionList,
+    functions: &'a acquisition::FunctionList,
     filter: &'a str,
-) -> impl Iterator<Item = &'a aquisition::FunctionEntry> + 'a {
+) -> impl Iterator<Item = &'a acquisition::FunctionEntry> + 'a {
     functions.entries().iter().filter(move |e| shows(e, filter))
 }
 

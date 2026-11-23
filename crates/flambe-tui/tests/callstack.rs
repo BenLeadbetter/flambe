@@ -6,8 +6,8 @@ mod support;
 use crossterm::event::KeyCode;
 use ratatui::style::{Color, Modifier};
 
+use flambe_acquisition as acquisition;
 use flambe_app as app;
-use flambe_aquisition as aquisition;
 use flambe_tui as tui;
 
 use app::callstack::Way;
@@ -97,25 +97,25 @@ fn props_are_the_models_call_stack_and_instrumented_set() {
         Props::default()
     );
 
-    let enter = |timestamp| aquisition::testing::Scripted::EnterFrom {
+    let enter = |timestamp| acquisition::testing::Scripted::EnterFrom {
         probe: 0,
         thread: 259,
         timestamp,
         stack: 1,
     };
     let script = vec![
-        aquisition::testing::Scripted::Stack {
+        acquisition::testing::Scripted::Stack {
             id: 1,
             parent: 0,
             thread: 259,
             frames: vec![0x1_0000_0210, 0x1_0000_0310],
         },
         enter(1_000),
-        aquisition::testing::Scripted::Exit(0, 259, 1_100),
+        acquisition::testing::Scripted::Exit(0, 259, 1_100),
     ];
     let frozen = support::recorded_with(&[0x20], script, 0, true);
-    let call = aquisition::CallRef {
-        thread: aquisition::ThreadId(259),
+    let call = acquisition::CallRef {
+        thread: acquisition::ThreadId(259),
         depth: 0,
         index: 0,
     };
@@ -241,7 +241,7 @@ fn ranged(anchor: FrameRef, selected: FrameRef, probes: &[(u64, Probe)]) -> Prop
 
 #[test]
 fn i_on_a_range_toggles_all_of_it_as_one_batch() {
-    let on = Probe::On(aquisition::ProbeId(1));
+    let on = Probe::On(acquisition::ProbeId(1));
     // `main`, then `detour` and `<unmapped>` in the next stack.
     assert_eq!(
         key(&ranged(at(0, 1), at(1, 1), &[]), KeyCode::Char('i')),
@@ -301,7 +301,7 @@ fn home_end_and_esc() {
 
 #[test]
 fn i_toggles_the_selected_frames_function() {
-    let on = Probe::On(aquisition::ProbeId(1));
+    let on = Probe::On(acquisition::ProbeId(1));
     assert_eq!(
         key(&props(Some(at(0, 0)), &[]), KeyCode::Char('i')),
         Some(CallStackAction::Instrument(0x20))
@@ -310,7 +310,7 @@ fn i_toggles_the_selected_frames_function() {
         key(&props(Some(at(0, 0)), &[(0x20, on)]), KeyCode::Char('i')),
         Some(CallStackAction::Uninstrument(0x20))
     );
-    for pending in [Probe::Adding, Probe::Removing(aquisition::ProbeId(1))] {
+    for pending in [Probe::Adding, Probe::Removing(acquisition::ProbeId(1))] {
         assert_eq!(
             key(
                 &props(Some(at(0, 0)), &[(0x20, pending)]),
@@ -330,7 +330,7 @@ fn i_toggles_the_selected_frames_function() {
 
 #[test]
 fn shift_i_toggles_the_whole_stack_as_one_batch() {
-    let on = Probe::On(aquisition::ProbeId(1));
+    let on = Probe::On(acquisition::ProbeId(1));
     assert_eq!(
         key(&props(Some(at(1, 1)), &[]), KeyCode::Char('I')),
         Some(CallStackAction::InstrumentAll(vec![0x40, 0x30])),
@@ -436,7 +436,7 @@ fn with_no_call_it_says_how_to_choose_one() {
 
 #[test]
 fn each_stack_is_its_share_of_the_calls_then_its_frames() {
-    let on = Probe::On(aquisition::ProbeId(1));
+    let on = Probe::On(acquisition::ProbeId(1));
     let drawn = draw(&props(None, &[(0x30, on), (0x40, Probe::Adding)]), 50, 14);
     let rows: Vec<String> = (1..12)
         .map(|y| row(&drawn, y).trim_end().to_string())
@@ -648,7 +648,7 @@ fn mounted_it_follows_the_model_underneath() {
     let mut model = ui.model();
     model
         .instrumented
-        .insert_mut(0x30, Probe::On(aquisition::ProbeId(1)));
+        .insert_mut(0x30, Probe::On(acquisition::ProbeId(1)));
     ui.set(model);
     assert!(ui.press(KeyCode::Char('i')));
     assert_eq!(ui.sent(), [Action::Uninstrument(0x30)]);
