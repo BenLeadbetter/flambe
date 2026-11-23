@@ -124,7 +124,7 @@ pub use gecko::{ExportReport, GeckoError, ImportReport};
 pub use intern::{FuncId, Function, StackId, Symbol};
 pub use lanes::{Bucket, Lane, Lanes, TimeScale};
 pub use navigate::{CallRef, Grid, Step};
-pub use session::{IngestStats, Session};
+pub use session::{IngestStats, Placement, Session};
 pub use states::{State, StateIndex, StateRow};
 pub use symbols::{
     FunctionEntry, FunctionList, Module, ModuleMap, ResolvedFrame, SymbolError, SymbolIndex,

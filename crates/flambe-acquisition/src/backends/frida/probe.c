@@ -65,8 +65,17 @@
 #define SEEN_SHIFT (64 - SEEN_BITS)
 #define MAX_STACK_ID 0x7fffffff
 
+/*
+ * An instrumentation record's kind when it is not a call: a probe placed as
+ * its module loaded, with the probe's index and, in place of a timestamp, its
+ * address (flambe_note_placed()). Odd, so not an entry, and not 1, so not a
+ * leave.
+ */
+#define PLACED 3
+
 typedef struct {
-  guint32 kind;      /* bit 0: 0 = enter, 1 = leave; an entry's others: its stack id */
+  guint32 kind;      /* bit 0: 0 = enter, 1 = leave; an entry's others: its stack id;
+                        or PLACED */
   guint32 index;     /* which instrumented function */
   guint32 thread;    /* Mach thread port */
   volatile gint seq; /* slot + 1 once the record is whole; see commit() */
@@ -250,6 +259,24 @@ push_event (guint32 kind, GumInvocationContext * ic)
   r->index = GPOINTER_TO_UINT (gum_invocation_context_get_listener_function_data (ic));
   r->thread = gum_invocation_context_get_thread_id (ic);
   r->ts = clock_gettime_nsec_np (CLOCK_UPTIME_RAW);
+  commit (&r->seq, slot);
+}
+
+/*
+ * Say that probe `index` is about to go on at `address`, as its module loads
+ * (issue #18). Written before the probe is attached, so it comes ahead of the
+ * probe's first call in the ring, and the host learns where the probe is even
+ * when the target has gone before it can be asked.
+ */
+void
+flambe_note_placed (guint32 index, guint64 address)
+{
+  gssize slot = reserve (&ihead);
+  IRec * r = &irecords[slot & IMASK];
+  r->kind = PLACED;
+  r->index = index;
+  r->thread = 0;
+  r->ts = address;
   commit (&r->seq, slot);
 }
 

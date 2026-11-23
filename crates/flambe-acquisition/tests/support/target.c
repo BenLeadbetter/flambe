@@ -28,8 +28,11 @@
  * of its two threads calls flambe_probe_a N times, and then it ends the way
  * `--exit` says (see `run_bounded`). It writes its counts to the file
  * `--report` names, since a launched target's stdout is a pipe Frida holds.
+ * With `--dlopen PATH` it then opens the library at PATH (library.c) and
+ * calls into it.
  */
 
+#include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -86,6 +89,22 @@ static volatile unsigned long long main_at_exit;
 
 /* Where a bounded run writes its counts, or NULL. */
 static const char *report_path;
+
+/* With `--dlopen PATH`, a library a bounded run opens after its calls, and
+ * the calls it then makes into it (`--library-calls N`). */
+static const char *library_path;
+static long library_calls_wanted = 10;
+
+/* With `--library-delay MS`, how long a bounded run waits between opening the
+ * library and calling into it. */
+static long library_delay_ms;
+
+/* The library's own count of calls into it, constructor's included, or 0. */
+static unsigned long long library_calls;
+
+/* With `--linger MS`, how long a bounded run waits before it ends, so a host
+ * can still ask it things. */
+static long linger_ms;
 
 /* CLOCK_UPTIME_RAW at the first statement of main, the clock every event in a
  * capture is stamped with. */
@@ -205,9 +224,9 @@ static void write_report(void) {
   if (f == NULL)
     return;
   fprintf(f,
-          "loops main=%llu worker=%llu main_at_exit=%llu main_ns=%llu "
-          "exit_ns=%llu\n",
-          loops_main, loops_worker, main_at_exit, main_ns,
+          "loops main=%llu worker=%llu main_at_exit=%llu library=%llu "
+          "main_ns=%llu exit_ns=%llu\n",
+          loops_main, loops_worker, main_at_exit, library_calls, main_ns,
           (unsigned long long) clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
   fclose(f);
 }
@@ -245,6 +264,32 @@ static void *bounded_worker(void *arg) {
   return NULL;
 }
 
+/* Open the library `--dlopen` names and call into it, or say why not on
+ * stderr. Its constructor makes one call before dlopen returns. */
+static void call_library(void) {
+  void *library;
+  void (*probe)(void);
+  unsigned long long (*calls)(void);
+  long i;
+
+  library = dlopen(library_path, RTLD_NOW);
+  if (library == NULL) {
+    fprintf(stderr, "dlopen: %s\n", dlerror());
+    return;
+  }
+  probe = (void (*)(void)) dlsym(library, "flambe_library_probe");
+  calls = (unsigned long long (*)(void)) dlsym(library, "flambe_library_calls");
+  if (probe == NULL || calls == NULL) {
+    fprintf(stderr, "dlsym: %s\n", dlerror());
+    return;
+  }
+  if (library_delay_ms > 0)
+    usleep((useconds_t) library_delay_ms * 1000);
+  for (i = 0; i < library_calls_wanted; i++)
+    probe();
+  library_calls = calls();
+}
+
 /* A short-lived run: both threads make their calls, and the program ends the
  * way `--exit` says. The loop counts are exact for every mode but `thread`,
  * where main is still calling while the worker exits, so one call of main's
@@ -262,6 +307,10 @@ static int run_bounded(void) {
   }
   bounded_loop(&loops_main);
   pthread_join(t, NULL);
+  if (library_path != NULL)
+    call_library();
+  if (linger_ms > 0)
+    usleep((useconds_t) linger_ms * 1000);
   switch (exit_mode) {
   case EXIT_EXIT:
     exit(0);
@@ -301,6 +350,14 @@ int main(int argc, char **argv) {
       exit_mode = parse_exit_mode(argv[++i]);
     else if (strcmp(argv[i], "--report") == 0 && i + 1 < argc)
       report_path = argv[++i];
+    else if (strcmp(argv[i], "--dlopen") == 0 && i + 1 < argc)
+      library_path = argv[++i];
+    else if (strcmp(argv[i], "--library-calls") == 0 && i + 1 < argc)
+      library_calls_wanted = atol(argv[++i]);
+    else if (strcmp(argv[i], "--library-delay") == 0 && i + 1 < argc)
+      library_delay_ms = atol(argv[++i]);
+    else if (strcmp(argv[i], "--linger") == 0 && i + 1 < argc)
+      linger_ms = atol(argv[++i]);
   }
   if (bounded_calls > 0)
     return run_bounded();

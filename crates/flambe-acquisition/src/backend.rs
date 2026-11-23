@@ -208,6 +208,10 @@ pub enum RawEvent<'a> {
         thread: ThreadId,
         frames: &'a [u64],
     },
+    /// A probe that was waiting for its module (see
+    /// [`Backend::instrument_when_loaded`]) went on at `address` as the module
+    /// loaded. It comes before any of the probe's calls.
+    ProbePlaced { probe: ProbeId, address: u64 },
 }
 
 /// Where drained events go. Implemented by the recorder side; the backend only
@@ -323,6 +327,27 @@ pub trait Backend: Send {
 
     /// Place a probe on a function.
     fn instrument(&mut self, spec: &FunctionSpec) -> Result<InstrumentedFunction>;
+
+    /// Place a probe on a function in a module that may not be loaded yet:
+    /// now if it is, or as it loads (launch mode, issue #18).
+    ///
+    /// Only a [`FunctionSpec::ModuleOffset`] can wait. It names its module, so
+    /// a function waiting for one is meant; a name that is in no module may
+    /// be a typo, and stays an error. The probe's events start with a
+    /// [`RawEvent::ProbePlaced`] saying where it went, and until then it is
+    /// in [`Backend::waiting`], not [`Backend::instrumented`]. It is removed
+    /// with [`Backend::uninstrument`], placed or not.
+    fn instrument_when_loaded(&mut self, spec: &FunctionSpec) -> Result<ProbeId> {
+        let _ = spec;
+        Err(AcquisitionError::Unsupported(
+            "waiting for a module to load".into(),
+        ))
+    }
+
+    /// The probes waiting for their module to load.
+    fn waiting(&self) -> Vec<(ProbeId, FunctionSpec)> {
+        Vec::new()
+    }
 
     /// Remove a probe.
     fn uninstrument(&mut self, probe: ProbeId) -> Result<()>;

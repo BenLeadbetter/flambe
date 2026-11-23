@@ -356,6 +356,12 @@ enum Command {
     Uninstrument {
         index: u32,
     },
+    InstrumentWhenLoaded {
+        module: String,
+        offset: u64,
+        label: String,
+    },
+    Placements,
     Resolve(String),
     Modules,
     Symbolicate(Vec<u64>),
@@ -379,6 +385,8 @@ impl Command {
         match self {
             Command::Instrument { .. } => "instrument",
             Command::Uninstrument { .. } => "uninstrument",
+            Command::InstrumentWhenLoaded { .. } => "instrumentWhenLoaded",
+            Command::Placements => "placements",
             Command::Resolve(_) => "resolve",
             Command::Modules => "modules",
             Command::Symbolicate(_) => "symbolicate",
@@ -447,6 +455,12 @@ pub struct FridaBackend {
     stacks_lost: u64,
     /// Whether the target was launched and has not yet been let run.
     suspended: bool,
+    /// Probes waiting for their module to load: see
+    /// [`Backend::instrument_when_loaded`].
+    waiting: Vec<(ProbeId, FunctionSpec)>,
+    /// Probes placed as their module loaded, read from the ring and not yet
+    /// moved out of `waiting`. Reused across reads.
+    placed: Vec<(ProbeId, u64)>,
 }
 
 impl FridaBackend {
@@ -532,6 +546,8 @@ impl FridaBackend {
             assembler: stacks::StackAssembler::default(),
             stacks_lost: 0,
             suspended,
+            waiting: Vec::new(),
+            placed: Vec::new(),
         })
     }
 
@@ -573,9 +589,15 @@ impl FridaBackend {
         if refresh {
             rings.deny_refreshed = Instant::now();
         }
-        let (report, lost) =
-            FridaBackend::read_shared(rings, &mut self.assembler, sink, Uncommitted::Wait);
+        let (report, lost) = FridaBackend::read_shared(
+            rings,
+            &mut self.assembler,
+            sink,
+            Uncommitted::Wait,
+            &mut self.placed,
+        );
         self.stacks_lost += lost;
+        self.note_placed();
         Ok(report)
     }
 
@@ -609,8 +631,13 @@ impl FridaBackend {
     /// Hand a drained batch's events, stacks and states to `sink`.
     fn accept_batch(&mut self, batch: &DrainBatch, sink: &mut dyn EventSink) -> DrainReport {
         for &(kind, index, thread, timestamp) in &batch.events {
-            sink.accept(instrumentation_event(kind, index, thread, timestamp));
+            let event = instrumentation_event(kind, index, thread, timestamp);
+            if let RawEvent::ProbePlaced { probe, address } = event {
+                self.placed.push((probe, address));
+            }
+            sink.accept(event);
         }
+        self.note_placed();
         // Over RPC the agent bumps the epoch itself when the ring laps; a
         // stack thrown away here is only counted.
         for record in &batch.stacks {
@@ -631,22 +658,26 @@ impl FridaBackend {
     }
 
     /// Read the shared rings into `sink`. Asks nothing of the target.
+    ///
+    /// The probes placed as their module loaded go in `placed` as well as to
+    /// the sink.
     fn read_shared(
         rings: &mut SharedRings,
         assembler: &mut stacks::StackAssembler,
         sink: &mut dyn EventSink,
         uncommitted: Uncommitted,
+        placed: &mut Vec<(ProbeId, u64)>,
     ) -> (DrainReport, u64) {
         let records = &mut rings.records;
         records.clear();
         let events = rings.events.read(records, uncommitted);
         for record in records.iter() {
-            sink.accept(instrumentation_event(
-                record.tag,
-                record.value,
-                record.thread,
-                record.timestamp,
-            ));
+            let event =
+                instrumentation_event(record.tag, record.value, record.thread, record.timestamp);
+            if let RawEvent::ProbePlaced { probe, address } = event {
+                placed.push((probe, address));
+            }
+            sink.accept(event);
         }
 
         records.clear();
@@ -810,6 +841,10 @@ impl Backend for FridaBackend {
             rings.events.skip_to_head();
             rings.deny_refreshed = Instant::now();
         }
+        // NOTE: after the skip, so that a probe placed before it, whose
+        // placement was skipped, is in the answer, and one placed since is in
+        // the ring.
+        self.catch_up_placements()?;
         if self.polling_requested {
             let micros = self.poll_interval.as_micros().min(u128::from(u32::MAX)) as u32;
             let reply = self.send_value(Command::StartPolling(micros))?;
@@ -868,7 +903,46 @@ impl Backend for FridaBackend {
         self.instrument_at(spec.clone(), address, None)
     }
 
+    fn instrument_when_loaded(&mut self, spec: &FunctionSpec) -> Result<ProbeId> {
+        let FunctionSpec::ModuleOffset { module, offset } = spec else {
+            return Err(AcquisitionError::Unsupported(format!(
+                "waiting for the module of {spec}, which names none"
+            )));
+        };
+        let label = spec.to_string();
+        let reply = self.send_value(Command::InstrumentWhenLoaded {
+            module: module.to_string(),
+            offset: *offset,
+            label: label.clone(),
+        })?;
+        if reply.get("ok").and_then(Value::as_bool) != Some(true) {
+            return Err(AcquisitionError::Agent {
+                call: "instrumentWhenLoaded".into(),
+                message: agent_error(&reply),
+            });
+        }
+        let index = reply.get("index").and_then(Value::as_u64).ok_or_else(|| {
+            AcquisitionError::Protocol {
+                call: "instrumentWhenLoaded".into(),
+                message: "no probe index in reply".into(),
+            }
+        })? as u32;
+        info!(pid = self.pid, probe = index, function = %label, "waiting for its module");
+        self.waiting.push((ProbeId(index), spec.clone()));
+        Ok(ProbeId(index))
+    }
+
+    fn waiting(&self) -> Vec<(ProbeId, FunctionSpec)> {
+        self.waiting.clone()
+    }
+
     fn uninstrument(&mut self, probe: ProbeId) -> Result<()> {
+        if let Some(at) = self.waiting.iter().position(|(p, _)| *p == probe) {
+            self.send_value(Command::Uninstrument { index: probe.0 })?;
+            let (_, spec) = self.waiting.remove(at);
+            info!(pid = self.pid, probe = probe.0, function = %spec, "no longer waiting");
+            return Ok(());
+        }
         let position = self
             .probes
             .iter()
@@ -904,9 +978,15 @@ impl Backend for FridaBackend {
         give_names(&mut self.names, sink);
         match &mut self.rings {
             Some(rings) => {
-                let (report, lost) =
-                    FridaBackend::read_shared(rings, &mut self.assembler, sink, Uncommitted::Drop);
+                let (report, lost) = FridaBackend::read_shared(
+                    rings,
+                    &mut self.assembler,
+                    sink,
+                    Uncommitted::Drop,
+                    &mut self.placed,
+                );
                 self.stacks_lost += lost;
+                self.note_placed();
                 report
             }
             None => DrainReport::default(),
@@ -1011,6 +1091,45 @@ impl Backend for FridaBackend {
 
 impl FridaBackend {
     /// Place a probe at an already-resolved address.
+    /// Move the probes read as placed out of `waiting` and into the
+    /// instrumented set.
+    fn note_placed(&mut self) {
+        for (probe, address) in std::mem::take(&mut self.placed) {
+            let Some(at) = self.waiting.iter().position(|(p, _)| *p == probe) else {
+                continue;
+            };
+            let (_, spec) = self.waiting.remove(at);
+            info!(pid = self.pid, probe = probe.0, function = %spec, address, "placed as its module loaded");
+            self.probes.push(InstrumentedFunction {
+                probe,
+                resolved: placed_frame(&spec, address),
+                spec,
+                address,
+            });
+        }
+    }
+
+    /// Ask the agent where the waiting probes went, for placements the host
+    /// did not read from the ring.
+    fn catch_up_placements(&mut self) -> Result<()> {
+        if self.waiting.is_empty() {
+            return Ok(());
+        }
+        let reply = self.send_value(Command::Placements)?;
+        for placement in reply.as_array().into_iter().flatten() {
+            let index = placement.get("index").and_then(Value::as_u64);
+            let address = placement
+                .get("address")
+                .and_then(Value::as_str)
+                .and_then(parse_address);
+            if let (Some(index), Some(address)) = (index, address) {
+                self.placed.push((ProbeId(index as u32), address));
+            }
+        }
+        self.note_placed();
+        Ok(())
+    }
+
     pub fn instrument_at(
         &mut self,
         spec: FunctionSpec,
@@ -1139,6 +1258,23 @@ fn process_exists(pid: u32) -> bool {
     const ESRCH: i32 = 3;
     // EPERM means it exists but is not ours to signal.
     std::io::Error::last_os_error().raw_os_error() != Some(ESRCH)
+}
+
+/// What a probe placed as its module loaded is known to be until the host has
+/// read the module: its spec, at `address`.
+fn placed_frame(spec: &FunctionSpec, address: u64) -> ResolvedFrame {
+    let (module, offset) = match spec {
+        FunctionSpec::ModuleOffset { module, offset } => (module.clone(), *offset),
+        _ => (Arc::from("???"), 0),
+    };
+    ResolvedFrame {
+        module,
+        name: Some(Arc::from(spec.to_string().as_str())),
+        raw_name: None,
+        module_offset: offset,
+        offset_into_symbol: None,
+        function_start: Some(address),
+    }
 }
 
 fn agent_error(value: &Value) -> String {
@@ -1437,6 +1573,17 @@ fn handle(script: &mut frida::Script<'_>, epoch: Nanos, command: Command) -> Res
         Command::Uninstrument { index } => {
             call(script, "uninstrument", Some(json!([index]))).map(Reply::Value)
         }
+        Command::InstrumentWhenLoaded {
+            module,
+            offset,
+            label,
+        } => call(
+            script,
+            "instrumentWhenLoaded",
+            Some(json!([module, offset, label])),
+        )
+        .map(Reply::Value),
+        Command::Placements => call(script, "placements", None).map(Reply::Value),
         Command::Resolve(name) => call(script, "resolve", Some(json!([name]))).map(Reply::Value),
         Command::StartPolling(micros) => {
             call(script, "startPolling", Some(json!([micros]))).map(Reply::Value)
@@ -1587,6 +1734,11 @@ fn give_names(names: &mut Vec<(ThreadId, String)>, sink: &mut dyn EventSink) {
 ///
 /// `kind`'s bit 0 is 0 for an entry and 1 for a return. An entry's other bits
 /// are the id of the stack it was made from, 0 for none: see [`stacks`].
+/// An instrumentation record's kind for a probe placed as its module loaded,
+/// which carries the probe's address where a call carries its time. Matches
+/// `PLACED` in `probe.c` and the agent.
+const PLACED: u32 = 3;
+
 fn instrumentation_event(
     kind: u32,
     index: u32,
@@ -1595,6 +1747,12 @@ fn instrumentation_event(
 ) -> RawEvent<'static> {
     let probe = ProbeId(index);
     let thread = ThreadId(thread);
+    if kind == PLACED {
+        return RawEvent::ProbePlaced {
+            probe,
+            address: timestamp,
+        };
+    }
     if kind & 1 == 0 {
         RawEvent::Enter {
             probe,
@@ -1658,8 +1816,10 @@ fn parse_events(value: &Value, epoch: Nanos, into: &mut Vec<(u32, u32, u32, Nano
         let kind = field(0, "bad event kind")? as u32;
         let index = field(1, "bad probe index")? as u32;
         let thread = field(2, "bad thread id")? as u32;
-        let delta = field(3, "bad timestamp")?;
-        into.push((kind, index, thread, epoch + delta));
+        let last = field(3, "bad timestamp")?;
+        // NOTE: a placement's last field is an address, sent as it lies.
+        let last = if kind == PLACED { last } else { epoch + last };
+        into.push((kind, index, thread, last));
     }
     Ok(())
 }

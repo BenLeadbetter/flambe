@@ -30,7 +30,7 @@ use flambe_acquisition as acquisition;
 
 use acquisition::frida::{AttachOptions, FridaBackend, StackWalk, Transport};
 use acquisition::{
-    Capture, EventKind, FuncId, FunctionSpec, LaunchSpec, ProbeId, Session, Window,
+    Capture, EventKind, FuncId, FunctionSpec, LaunchSpec, Placement, ProbeId, Session, Window,
     capture::function_stats, read_functions,
 };
 
@@ -876,4 +876,180 @@ fn is_live(pid: u32) -> bool {
         .expect("ps");
     let stat = String::from_utf8_lossy(&output.stdout);
     !stat.trim().is_empty() && !stat.trim().starts_with('Z')
+}
+
+/// A function in a library the target opens after it has started is chosen
+/// before the target runs. Its probe waits for the library and goes on as it
+/// loads, before its initialisers run, so every call into it is traced, the
+/// constructor's included (issue #18).
+#[test]
+fn a_probe_waits_for_its_library_and_traces_it_from_its_load() {
+    let _guard = serialised();
+    let binary = skip_if_unbuildable!(support::build());
+    let library = support::build_library().expect("build the library");
+    let report = support::scratch_dir().expect("scratch").join("waits.txt");
+    let spec = library_spec(&binary, &library, &report, 0);
+
+    let mut session = Session::launch(&spec).expect("launch");
+    let probe = match session.instrument_when_loaded(&library_probe(&library)) {
+        Ok(Placement::Waiting(probe)) => probe,
+        other => panic!("the library is not loaded yet, so the probe waits: {other:?}"),
+    };
+    assert_eq!(waiting_probes(&session), [probe]);
+    session.start_capture().expect("start capture");
+    session.resume().expect("resume");
+    let capture = run_to_exit(&mut session);
+
+    assert!(session.waiting().is_empty(), "placed as the library loaded");
+    let made = reported(&report, "library=");
+    assert_eq!(enters(&capture), made, "every call, the constructor's too");
+}
+
+/// A probe placed as its library loads while nothing is recording is on the
+/// live target when a capture starts, though no drain read its placement.
+#[test]
+fn a_probe_placed_while_idle_traces_the_next_capture() {
+    let _guard = serialised();
+    let binary = skip_if_unbuildable!(support::build());
+    let library = support::build_library().expect("build the library");
+    let report = support::scratch_dir().expect("scratch").join("idle.txt");
+    // The library loads, then the target waits 500 ms before calling into it.
+    let spec = library_spec(&binary, &library, &report, 500);
+
+    let mut session = Session::launch(&spec).expect("launch");
+    let placement = session
+        .instrument_when_loaded(&library_probe(&library))
+        .expect("instrument when loaded");
+    assert!(matches!(placement, Placement::Waiting(_)), "{placement:?}");
+    session.resume().expect("resume");
+    wait_for_module(&mut session, "libflambe-library.dylib");
+    session.start_capture().expect("start capture");
+    assert!(session.waiting().is_empty(), "placed before the capture");
+    let capture = run_to_exit(&mut session);
+
+    // The constructor's call came before the capture.
+    let made = reported(&report, "library=");
+    assert_eq!(
+        enters(&capture),
+        made - 1,
+        "every call made while recording"
+    );
+}
+
+/// Wait until `module` has loaded in the target.
+///
+/// NOTE: a library compiled for the test is new to the system, and its first
+/// load takes ~250 ms while macOS checks its signature.
+fn wait_for_module(session: &mut Session, module: &str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        session.refresh_modules().expect("read the module map");
+        if session
+            .symbols()
+            .modules()
+            .iter()
+            .any(|m| &*m.name == module)
+        {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{module} did not load within 5 s"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A waiting probe that is removed before its library loads never goes on.
+#[test]
+fn a_waiting_probe_that_is_removed_never_goes_on() {
+    let _guard = serialised();
+    let binary = skip_if_unbuildable!(support::build());
+    let library = support::build_library().expect("build the library");
+    let report = support::scratch_dir().expect("scratch").join("removed.txt");
+    let spec = library_spec(&binary, &library, &report, 0);
+
+    let mut session = Session::launch(&spec).expect("launch");
+    let Ok(Placement::Waiting(probe)) = session.instrument_when_loaded(&library_probe(&library))
+    else {
+        panic!("the library is not loaded yet, so the probe waits");
+    };
+    session.uninstrument(probe).expect("uninstrument");
+    assert!(session.waiting().is_empty());
+    session.start_capture().expect("start capture");
+    session.resume().expect("resume");
+    let capture = run_to_exit(&mut session);
+
+    assert!(reported(&report, "library=") > 0, "the library was called");
+    assert_eq!(enters(&capture), 0);
+    assert!(session.instrumented().is_empty());
+}
+
+/// A launch that opens `library` once its calls are done, waits `delay_ms`,
+/// then calls into it 1,000 times.
+fn library_spec(
+    binary: &std::path::Path,
+    library: &std::path::Path,
+    report: &std::path::Path,
+    delay_ms: u32,
+) -> LaunchSpec {
+    let path = |p: &std::path::Path| p.to_str().expect("a UTF-8 path").to_string();
+    LaunchSpec::new(
+        &path(binary),
+        [
+            "--calls".to_string(),
+            "10".to_string(),
+            "--dlopen".to_string(),
+            path(library),
+            "--library-calls".to_string(),
+            "1000".to_string(),
+            "--library-delay".to_string(),
+            delay_ms.to_string(),
+            "--report".to_string(),
+            path(report),
+        ],
+    )
+}
+
+/// `flambe_library_probe` in the library, by module and offset as a saved
+/// instrumented set holds it, read from the file on disk.
+fn library_probe(library: &std::path::Path) -> FunctionSpec {
+    let module = acquisition::Module {
+        name: "libflambe-library.dylib".into(),
+        path: Some(library.into()),
+        // NOTE: at a base of 0, a function's address is its offset.
+        base: 0,
+        size: 0,
+    };
+    let functions = read_functions(&module).expect("read the library's symbols");
+    let offset = functions
+        .entries()
+        .iter()
+        .find(|f| &*f.name == "flambe_library_probe")
+        .expect("flambe_library_probe in the library")
+        .address;
+    FunctionSpec::ModuleOffset {
+        module: module.name,
+        offset,
+    }
+}
+
+fn waiting_probes(session: &Session) -> Vec<ProbeId> {
+    session.waiting().into_iter().map(|(p, _)| p).collect()
+}
+
+fn enters(capture: &Capture) -> u64 {
+    capture
+        .events()
+        .filter(|e| matches!(e.kind, EventKind::FunctionEnter(_)))
+        .count() as u64
+}
+
+/// The number after `key` in the report the target wrote.
+fn reported(report: &std::path::Path, key: &str) -> u64 {
+    let text = std::fs::read_to_string(report).expect("the target's report");
+    text.split_whitespace()
+        .find_map(|word| word.strip_prefix(key))
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_else(|| panic!("no {key} in {text:?}"))
 }

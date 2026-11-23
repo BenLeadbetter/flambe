@@ -57,7 +57,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 use crate::shared::SharedRegion;
 
 pub const MAGIC: u32 = u32::from_le_bytes(*b"FLRB");
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 pub const HEADER_SIZE: usize = 64;
 pub const RECORD_SIZE: usize = 24;
 

@@ -159,9 +159,52 @@ A truncated capture has to say so, so #16 needs that reason, from frida-core's
   telling exit from crash from kill.
 - **#17, relaunch.** Nothing here changes it. Probes are placed by name, resolved
   afresh in each process, as the issue says.
-- **#18, pending probes in dlopened libraries.** Not measured. Frida's module observer
-  is the obvious way to see a library load. Whether it fires before the library's code
-  can run is the question #18 has to answer first.
+- **#18, pending probes in dlopened libraries.** Done in the acquisition layer: see
+  below. Choosing such a function before a launch, and showing it as waiting, is app
+  and UI work that needs #15 and #17 first.
+
+## Probes that wait for their library (#18)
+
+A library a program opens with `dlopen` is not mapped when the program starts, so a
+function in it has no address to put a probe on. Now such a probe **waits**:
+`Session::instrument_when_loaded` takes a function by module and offset, which is how
+#17 will carry a set from one run to the next. If the module is loaded, the probe goes
+on at once. If not, it waits in `Session::waiting()` and goes on as the module loads.
+
+- **The agent places it before any of the library's code runs.** Frida 17's module
+  observer (`Process.attachModuleObserver`) calls the agent on the thread that is
+  loading the library, inside `dlopen`, before dyld runs the library's initialisers. A
+  test library whose constructor calls the instrumented function shows it: the capture
+  holds every call, the constructor's included, and that call's stack runs back
+  through dyld's `runInitializers` to `dlopen`. Placing the probe took ~2 ms, with the
+  target's other threads held still, as for any probe (issue #32).
+- **The host learns where the probe went from the ring.** Before the probe goes on, the
+  agent writes a placement record (kind 3, the probe's index and its address) into the
+  instrumentation ring. So the placement comes ahead of the probe's first call, even
+  when the target exits before it can be asked anything. The session turns it into a
+  `RawEvent::ProbePlaced`, and the probe's calls are its function's from then on. A
+  placement made while nothing was recording has been skipped with the ring's old
+  records, so `start` asks the agent for the placements it made. `ring::VERSION` is now 3.
+- **Only a module and offset can wait.** A spec that names a function alone, and is in
+  no loaded module, is still an error: waiting for it would make a typo look like a
+  probe waiting for a library.
+
+**What is not done:**
+
+- **A target that exits before the next poll leaves the function named by its spec**
+  (`libfoo.dylib+0x3f5c`), and frames in the library unresolved. Both need the target
+  to be asked, for the module map and the name, and it is gone. A spec with the
+  module's path would let the host read the library from disk instead.
+- **A probe in a library that is then `dlclose`d** is not handled, here or for a probe
+  placed by address in a library that was already loaded. Taking the probe off code that
+  is no longer mapped would write to memory that isn't there.
+- **The app does not use it yet.** Choosing the function before a launch and showing it
+  as waiting needs the launch panel (#15) and a set carried from one run to the next
+  (#17).
+
+The tests are `a_probe_waits_for_its_library_and_traces_it_from_its_load`,
+`a_probe_placed_while_idle_traces_the_next_capture` and
+`a_waiting_probe_that_is_removed_never_goes_on`, against `tests/support/library.c`.
 
 ## Changes
 

@@ -154,6 +154,21 @@ pub struct Session {
     /// one, so these outlive captures. Interned into a capture's tables as it
     /// freezes: see [`Session::freeze`].
     stacks: SentStacks,
+    /// Probes waiting for their module to load, with what was asked for:
+    /// see [`Session::instrument_when_loaded`].
+    waiting: FlatMap<ProbeId, FunctionSpec>,
+    /// Set when a probe was placed as its module loaded, so the module map
+    /// is out of date.
+    modules_stale: bool,
+}
+
+/// Where [`Session::instrument_when_loaded`] put a probe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Placement {
+    /// On the live target now.
+    Placed(InstrumentedFunction),
+    /// Waiting for its module to load.
+    Waiting(ProbeId),
 }
 
 impl Session {
@@ -219,6 +234,8 @@ impl Session {
             recording: false,
             thread_names: FlatMap::default(),
             stacks: SentStacks::default(),
+            waiting: FlatMap::default(),
+            modules_stale: false,
         })
     }
 
@@ -275,6 +292,39 @@ impl Session {
         self.recorder
             .set_instrumented(self.probes.values().copied());
         Ok(instrumented)
+    }
+
+    /// Add a function to the instrumented set now if its module is loaded,
+    /// or as it loads (launch mode, issue #18).
+    ///
+    /// Only a [`FunctionSpec::ModuleOffset`], which names its module, can
+    /// wait: any other spec is [`Session::instrument`]. A waiting probe is in
+    /// [`Session::waiting`] until its module loads. It goes on before the
+    /// module's initialisers run, so every call into the module is traced.
+    pub fn instrument_when_loaded(&mut self, spec: &FunctionSpec) -> Result<Placement> {
+        let FunctionSpec::ModuleOffset { module, .. } = spec else {
+            return self.instrument(spec).map(Placement::Placed);
+        };
+        if !self.has_module(module) {
+            // NOTE: the map is read when the session starts, and the module
+            // may have loaded since.
+            self.refresh_modules()?;
+        }
+        if self.has_module(module) {
+            return self.instrument(spec).map(Placement::Placed);
+        }
+        let probe = self.backend.instrument_when_loaded(spec)?;
+        self.waiting.insert(probe, spec.clone());
+        Ok(Placement::Waiting(probe))
+    }
+
+    /// The probes waiting for their module to load, with what was asked for.
+    pub fn waiting(&self) -> Vec<(ProbeId, FunctionSpec)> {
+        self.backend.waiting()
+    }
+
+    fn has_module(&self, name: &str) -> bool {
+        self.symbols.modules().iter().any(|m| &*m.name == name)
     }
 
     fn resolve_spec(&mut self, spec: &FunctionSpec) -> Result<u64> {
@@ -340,6 +390,7 @@ impl Session {
     /// Remove a function from the instrumented set.
     pub fn uninstrument(&mut self, probe: ProbeId) -> Result<()> {
         self.backend.uninstrument(probe)?;
+        self.waiting.remove(&probe);
         self.probes.remove(&probe);
         // Rebuilt rather than removed from: another probe may still stand on the
         // same function, and dropping it from the set would make ingest stop
@@ -374,6 +425,8 @@ impl Session {
     /// against one attachment, and the instrumented set survives across them.
     pub fn start_capture(&mut self) -> Result<CaptureId> {
         self.backend.start()?;
+        self.forget_placed_while_idle();
+        self.read_loaded_modules();
         let meta = CaptureMeta {
             pid: self.pid,
             backend: self.backend.info().name.clone(),
@@ -428,8 +481,32 @@ impl Session {
     /// batched round trip that names frames the host could not.
     pub fn poll(&mut self) -> Result<Arc<Capture>> {
         self.drain()?;
+        self.read_loaded_modules();
         self.name_pending_frames();
         Ok(self.recorder.snapshot())
+    }
+
+    /// Re-read the module map once a probe has gone on as its module loaded,
+    /// so that stacks through that module resolve.
+    fn read_loaded_modules(&mut self) {
+        if !std::mem::take(&mut self.modules_stale) {
+            return;
+        }
+        if let Err(e) = self.refresh_modules() {
+            tracing::warn!(pid = self.pid, "could not re-read the module map: {e}");
+        }
+    }
+
+    /// Forget the waiting probes the backend has placed while no capture was
+    /// recording, whose placement no drain carried.
+    fn forget_placed_while_idle(&mut self) {
+        let waiting = self.backend.waiting();
+        let before = self.waiting.len();
+        self.waiting
+            .retain(|probe, _| waiting.iter().any(|(p, _)| p == probe));
+        if self.waiting.len() != before {
+            self.modules_stale = true;
+        }
     }
 
     fn drain(&mut self) -> Result<DrainReport> {
@@ -446,8 +523,10 @@ impl Session {
             recorder: &mut self.recorder,
             symbols: &mut self.symbols,
             frames: &mut self.frames,
-            probes: &self.probes,
-            probe_functions: &self.probe_functions,
+            probes: &mut self.probes,
+            probe_functions: &mut self.probe_functions,
+            waiting: &mut self.waiting,
+            modules_stale: &mut self.modules_stale,
             pending_remote: &mut self.pending_remote,
             scratch: &mut self.frame_scratch,
             unmapped: &mut self.unmapped,
@@ -508,6 +587,7 @@ impl Session {
     pub fn freeze(&mut self) -> Result<Arc<Capture>> {
         self.backend.stop()?;
         self.drain()?;
+        self.read_loaded_modules();
         self.resolve_stacks();
         self.name_pending_frames();
         Ok(self.finish())
@@ -657,8 +737,10 @@ impl Session {
             recorder: &mut self.recorder,
             symbols: &mut self.symbols,
             frames: &mut self.frames,
-            probes: &self.probes,
-            probe_functions: &self.probe_functions,
+            probes: &mut self.probes,
+            probe_functions: &mut self.probe_functions,
+            waiting: &mut self.waiting,
+            modules_stale: &mut self.modules_stale,
             pending_remote: &mut self.pending_remote,
             scratch: &mut self.frame_scratch,
             unmapped: &mut self.unmapped,
@@ -679,8 +761,10 @@ struct Ingest<'a> {
     recorder: &'a mut Recorder,
     symbols: &'a mut SymbolIndex,
     frames: &'a mut FlatMap<u64, FuncId>,
-    probes: &'a FlatMap<ProbeId, FuncId>,
-    probe_functions: &'a FlatSet<FuncId>,
+    probes: &'a mut FlatMap<ProbeId, FuncId>,
+    probe_functions: &'a mut FlatSet<FuncId>,
+    waiting: &'a mut FlatMap<ProbeId, FunctionSpec>,
+    modules_stale: &'a mut bool,
     pending_remote: &'a mut Vec<u64>,
     scratch: &'a mut Vec<FuncId>,
     unmapped: &'a mut Option<FuncId>,
@@ -936,6 +1020,7 @@ impl EventSink for Ingest<'_> {
                 self.recorder.name_thread(thread, name);
                 self.thread_names.insert(thread, name.to_string());
             }
+            RawEvent::ProbePlaced { probe, address } => self.placed(probe, address),
             RawEvent::Stack {
                 id, parent, frames, ..
             } => {
@@ -953,6 +1038,46 @@ impl EventSink for Ingest<'_> {
 }
 
 impl Ingest<'_> {
+    /// A waiting probe went on at `address` as its module loaded: its calls
+    /// from here on are its function's.
+    fn placed(&mut self, probe: ProbeId, address: u64) {
+        let Some(spec) = self.waiting.remove(&probe) else {
+            return;
+        };
+        let function = self.placed_function(&spec, address);
+        self.probes.insert(probe, function);
+        self.probe_functions.insert(function);
+        self.recorder
+            .set_instrumented(self.probes.values().copied());
+        *self.modules_stale = true;
+    }
+
+    /// The function a probe placed at `address` is on.
+    ///
+    /// The module has only just loaded, so the symbols have not read it, and
+    /// the function goes by its spec until it is named through the target
+    /// ([`Session::poll`]).
+    fn placed_function(&mut self, spec: &FunctionSpec, address: u64) -> FuncId {
+        if self.symbols.resolve(address).is_some() {
+            return self.function_starting_at(address);
+        }
+        let FunctionSpec::ModuleOffset { module, offset } = spec else {
+            return self.function_starting_at(address);
+        };
+        let tables = self.recorder.tables_mut();
+        let function = Function {
+            name: tables.strings.intern(&spec.to_string()),
+            raw_name: None,
+            module: tables.strings.intern(module),
+            address: Some(address),
+            module_offset: Some(*offset),
+        };
+        let id = tables.functions.intern(function);
+        self.frames.insert(address, id);
+        self.pending_remote.push(address);
+        id
+    }
+
     /// Record an event on a thread that carries no stack.
     fn push(&mut self, thread: ThreadId, timestamp: Nanos, kind: EventKind) {
         self.recorder.push(Event {

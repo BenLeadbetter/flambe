@@ -92,6 +92,28 @@ pub fn build() -> Result<std::path::PathBuf, String> {
     Ok(binary)
 }
 
+/// Compile the library the target opens with `--dlopen` (library.c), and
+/// return its path.
+pub fn build_library() -> Result<std::path::PathBuf, String> {
+    let dir = scratch_dir()?;
+    let source = dir.join("library.c");
+    std::fs::write(&source, include_str!("library.c")).map_err(|e| format!("write: {e}"))?;
+    let library = dir.join("libflambe-library.dylib");
+    let build = Command::new("cc")
+        .args(["-O0", "-g", "-dynamiclib", "-o"])
+        .arg(&library)
+        .arg(&source)
+        .output()
+        .map_err(|e| format!("cc is not available: {e}"))?;
+    if !build.status.success() {
+        return Err(format!(
+            "cc failed: {}",
+            String::from_utf8_lossy(&build.stderr)
+        ));
+    }
+    Ok(library)
+}
+
 /// This test process's own directory for the target and what it writes.
 pub fn scratch_dir() -> Result<std::path::PathBuf, String> {
     let dir = std::env::temp_dir().join(format!("flambe-m1-{}", std::process::id()));

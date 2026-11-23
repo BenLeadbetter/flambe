@@ -52,12 +52,13 @@ const CLOCK_UPTIME_RAW = 8;
 // record is whole. Fixed-size slots, so a wrap is an integer comparison and is
 // reported as dropped rather than hidden.
 const RING_MAGIC = 0x42524c46;  // "FLRB", little-endian
-const RING_VERSION = 2;
+const RING_VERSION = 3;
 const HEADER_SIZE = 64;
 const HEAD_OFFSET = 16;
 const EPOCH_OFFSET = 24;
 const REC_SIZE = 24;
 const SEQ_OFFSET = 12;
+const PLACED = 3;  // an instrumentation record's kind for a placement; see probe.c
 
 // Threads the poller must not report: its own, and Frida's. See denyList().
 const MAX_DENY = 64;
@@ -75,6 +76,12 @@ const MAX_THREAD_NAME = 64;
 
 const probes = new Map();     // name/address key -> {listener, index}
 const probeNames = [];        // index -> label, for the host's records
+// Probes waiting for their module to load (issue #18): index -> {module,
+// offset}. See instrumentWhenLoaded.
+const waiting = new Map();
+// Every probe placed as its module loaded: [{index, address}].
+const placed = [];
+let moduleObserver = null;
 
 let cm = null;
 // 'shm' when the rings are in memory the host maps, 'rpc' when they are in
@@ -189,6 +196,48 @@ function lookupSymbol(table, address) {
     else hi = mid;
   }
   return lo === 0 ? null : table[lo - 1];
+}
+
+/*
+ * Place the waiting probes on `module`, which has just loaded.
+ *
+ * Frida calls the observer on the thread loading the module, before dyld runs
+ * the module's initialisers, so every call into it is traced, its
+ * constructors' included (docs/launch-mode.md). Each probe's placement is
+ * written to the ring first, ahead of its calls (flambe_note_placed() in the
+ * C).
+ */
+function placeWaiting(module) {
+  for (const [index, want] of waiting) {
+    if (want.module !== module.name) continue;
+    waiting.delete(index);
+    const address = module.base.add(want.offset);
+    const key = address.toString();
+    try {
+      const listener = whileQuiesced([key], function () {
+        natives.notePlaced(index, uint64(key));
+        const l = Interceptor.attach(address, cm, ptr(index));
+        Interceptor.flush();
+        return l;
+      });
+      probes.set(key, { listener: listener, index: index });
+      placed.push({ index: index, address: key });
+    } catch (e) {
+      // NOTE: nowhere to report it but the log of placements: the host sees
+      // the probe stay waiting.
+      placed.push({ index: index, address: null, error: e.message });
+    }
+  }
+}
+
+/* Watch for modules loading, once there is a probe waiting for one. */
+function watchModules() {
+  if (moduleObserver !== null) return;
+  moduleObserver = Process.attachModuleObserver({
+    onAdded: function (module) {
+      if (waiting.size !== 0) placeWaiting(module);
+    },
+  });
 }
 
 function moduleList() {
@@ -349,10 +398,13 @@ function drainRing(records, head, capacity, cursor, limit, push) {
 function drainInstrumentation(limit) {
   const quads = [];
   const r = drainRing(irecords, ihead, icap, ireadCursor, limit, function (rec) {
-    quads.push(rec.readU32(),
+    const kind = rec.readU32();
+    // NOTE: a placement's last field is an address, not a time.
+    const last = rec.add(16).readU64();
+    quads.push(kind,
                rec.add(4).readU32(),
                rec.add(8).readU32(),
-               rec.add(16).readU64().sub(t0).toNumber());
+               (kind === PLACED ? last : last.sub(t0)).toNumber());
   });
   ireadCursor = r.cursor;
   return { quads: quads, dropped: r.dropped, pending: r.pending };
@@ -715,6 +767,7 @@ function setup(layout) {
   natives.quiesce = new NativeFunction(cm.flambe_quiesce, 'int',
     ['pointer', 'int', 'pointer', 'int', 'pointer', 'int']);
   natives.resume = new NativeFunction(cm.flambe_resume, 'void', ['pointer', 'int']);
+  natives.notePlaced = new NativeFunction(cm.flambe_note_placed, 'void', ['uint32', 'uint64']);
   t0 = natives.clock(CLOCK_UPTIME_RAW);
 
   const main = Process.mainModule;
@@ -857,7 +910,33 @@ rpc.exports = {
     return { ok: true, index: index };
   },
 
+  /*
+   * Place a probe at `offset` into the module named `module` when it loads,
+   * or now if it already has. The probe's index is reserved now; the host
+   * learns where it went from a placement record in the ring.
+   */
+  instrumentWhenLoaded: function (module, offset, label) {
+    const index = probeNames.length;
+    probeNames.push(label);
+    waiting.set(index, { module: module, offset: offset });
+    try {
+      watchModules();
+      const loaded = Process.findModuleByName(module);
+      if (loaded !== null) placeWaiting(loaded);
+    } catch (e) {
+      waiting.delete(index);
+      return { ok: false, error: e.message };
+    }
+    return { ok: true, index: index };
+  },
+
+  /* Every probe placed as its module loaded, for a host that skipped them. */
+  placements: function () {
+    return placed;
+  },
+
   uninstrument: function (index) {
+    if (waiting.delete(index)) return { ok: true };
     for (const [key, probe] of probes) {
       if (probe.index === index) {
         try {
@@ -896,6 +975,7 @@ rpc.exports = {
    */
   dispose: function () {
     if (cm === null) return;
+    if (moduleObserver !== null) moduleObserver.detach();
     stopPoller();
     if (probes.size !== 0) {
       try {
