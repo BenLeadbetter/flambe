@@ -1,5 +1,5 @@
-//! The key bar, and the global commands it lists: record or freeze, move the
-//! focus between the panes (`T`, `B`, `C` and `P`), launch (`R`) and kill
+//! The key bar, and the global commands it lists: record or freeze (or run a
+//! program), move the focus between the panes (`T`, `B`, `C` and `P`), kill
 //! (`X`) a program, and quit. It lists the keys of the pane with the focus.
 
 use crossterm::event::KeyCode;
@@ -22,9 +22,9 @@ pub struct Props {
     pub editing: bool,
     /// Keys are going into a field of the launch panel.
     pub editing_launch: bool,
-    /// A program is set and nothing is attached, so `R` runs it.
+    /// A program is set and nothing is attached, so `space` runs it.
     pub can_launch: bool,
-    /// The program Flambé launched has exited, so `R` runs it again.
+    /// The program Flambé launched has exited, so `space` runs it again.
     pub exited: bool,
     /// A program Flambé launched is running, so `X` kills it.
     pub can_kill: bool,
@@ -41,7 +41,6 @@ pub struct Props {
 pub enum KeyBarAction {
     ToggleRecording,
     Focus(Pane),
-    Launch,
     Kill,
     Quit,
 }
@@ -51,7 +50,6 @@ impl From<KeyBarAction> for app::Intent {
         match action {
             KeyBarAction::ToggleRecording => app::Intent::ToggleRecording,
             KeyBarAction::Focus(pane) => app::Intent::Focus { pane },
-            KeyBarAction::Launch => app::Intent::Launch,
             KeyBarAction::Kill => app::Intent::Kill,
             KeyBarAction::Quit => app::Intent::Quit,
         }
@@ -100,7 +98,6 @@ impl Component for KeyBar {
             KeyCode::Char('B') => Some(KeyBarAction::Focus(Pane::Browser)),
             KeyCode::Char('C') => Some(KeyBarAction::Focus(Pane::CallStack)),
             KeyCode::Char('P') => Some(KeyBarAction::Focus(Pane::Launch)),
-            KeyCode::Char('R') => Some(KeyBarAction::Launch),
             KeyCode::Char('X') => Some(KeyBarAction::Kill),
             KeyCode::Char('q') => Some(KeyBarAction::Quit),
             KeyCode::Char('c')
@@ -136,9 +133,9 @@ pub fn line(props: &Props) -> ratatui::text::Line<'static> {
         "[space] record"
     }];
     if props.exited {
-        keys = vec!["[R] run again"];
+        keys = vec!["[space] run again"];
     } else if props.can_launch {
-        keys = vec!["[R] run"];
+        keys = vec!["[space] run"];
     }
     if props.can_kill {
         keys.push("[X] kill");

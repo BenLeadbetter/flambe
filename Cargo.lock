@@ -881,6 +881,7 @@ dependencies = [
  "rustc-demangle",
  "serde",
  "serde_json",
+ "strum",
  "thiserror 2.0.20",
  "tracing",
  "tracing-subscriber",

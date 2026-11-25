@@ -216,7 +216,7 @@ functions are read from its file as if it were loaded at 0, so a listed address 
 function's offset into its module. `i` then chooses a function (marked `x`) rather than
 instrumenting it.
 
-**A run.** `R` launches the program suspended. The chosen functions go on, each placed
+**A run.** `space` launches the program suspended. The chosen functions go on, each placed
 or waiting for its module, a capture starts, and only then does the program run. The
 phase goes `Launching`, `Recording`, then `Exited { pid }` when the program ends. The
 capture stays up, there is no error, and the set stays chosen. `space` freezes early and
@@ -231,7 +231,7 @@ address, which ASLR makes wrong in the next run. Addresses stay the handle in th
 and intents: an address is turned into a function from the symbol browser's list
 (`FunctionList` keeps the base it was read at) or the selected call's stack. Every probe
 goes on through `Session::instrument_when_loaded`, so attaching and launching share one
-path. `R` after an exit runs the program again with the same set, and the end-to-end
+path. `space` after an exit runs the program again with the same set, and the end-to-end
 test shows a set chosen in one run on the next from its first instruction.
 
 Tested end to end over remote control (`crates/flambe/tests/launch.rs`). A run of

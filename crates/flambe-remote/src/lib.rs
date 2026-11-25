@@ -42,7 +42,10 @@
 //!     .wait_until(Duration::from_secs(5), |m| m["notice"].is_object())
 //!     .await?;
 //! assert_eq!(model["phase"], "Detached");
-//! assert_eq!(model["notice"]["message"], "not attached to a process");
+//! assert_eq!(
+//!     model["notice"]["message"],
+//!     "nothing to record: attach to a process, or choose a program to launch"
+//! );
 //!
 //! let reply = client.raw(r#"{"op":"nonsense"}"#).await?;
 //! assert!(reply["error"].is_string());

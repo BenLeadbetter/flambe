@@ -35,7 +35,7 @@ struct Cli {
 
 #[derive(clap::Subcommand)]
 enum Command {
-    /// Open with a program ready to run under Flambé: `R` runs it, recording
+    /// Open with a program ready to run under Flambé: `space` runs it, recording
     /// it from its first instruction to its exit. Choose what to instrument
     /// first, in its symbols.
     ///
@@ -208,7 +208,7 @@ fn env_pair(arg: &str) -> Result<String, String> {
 }
 
 /// What `flambe launch` starts with: its launch config set, and the launch
-/// panel forward. It waits for `R`.
+/// panel forward. It waits for `space`.
 fn launch_actions(
     program: &str,
     cwd: Option<PathBuf>,

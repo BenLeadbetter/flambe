@@ -91,7 +91,7 @@ Intended CLI:
 $ flambe                     # open with no process: launch one (P) or attach
 $ flambe attach 48172        # attach to a running process
 $ flambe attach mixxx        # ... or to the one process with that name
-$ flambe launch ./my-app -- --flag   # run it under Flambé (R), traced from its first instruction
+$ flambe launch ./my-app -- --flag   # run it under Flambé (space), traced from its first instruction
 $ flambe inspect capture.fl  # open a saved capture in the TUI
 $ flambe export --gecko      # hand off to the Firefox Profiler
 ```

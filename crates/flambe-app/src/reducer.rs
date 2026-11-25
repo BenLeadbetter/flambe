@@ -312,13 +312,13 @@ fn toggle_recording(model: &mut Model) -> Option<Command> {
             model.phase = Phase::Freezing;
             Some(Command::Freeze)
         }
+        // NOTE: for a program, recording is running it: its capture covers
+        // the whole run.
+        Phase::Detached if !model.launch.program.is_empty() => launch(model),
+        Phase::Exited { .. } => launch(model),
         Phase::Detached => {
-            model.notice = Some(Notice::warning("not attached to a process"));
-            None
-        }
-        Phase::Exited { .. } => {
             model.notice = Some(Notice::warning(
-                "the program has exited: launch it to run it again",
+                "nothing to record: attach to a process, or choose a program to launch",
             ));
             None
         }

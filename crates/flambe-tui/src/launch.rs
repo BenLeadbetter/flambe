@@ -244,10 +244,10 @@ fn hint(run: Run) -> Line<'static> {
 
     let text = match run {
         Run::NoProgram => " Choose a program: enter on program, type its path.",
-        Run::Ready => " R runs it, tracing the functions marked x.",
+        Run::Ready => " Space runs it, tracing the functions marked x.",
         Run::Launching => " Launching…",
         Run::Running => " Running. X kills it; space freezes the capture.",
-        Run::Exited => " It exited. R runs it again, with the same functions.",
+        Run::Exited => " It exited. Space runs it again, with the same functions.",
         Run::Attached => " Attached to a process: detach to launch one.",
     };
     Line::from(text).dim()

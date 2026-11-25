@@ -553,7 +553,7 @@ fn empty_lanes(props: &Props) -> String {
         (_, Phase::Launching) => "Launching…".to_string(),
         (None, Phase::Exited { .. }) => "The program exited.".to_string(),
         (Some(c), Phase::Exited { .. }) => {
-            format!("Capture {} is empty. Press R to run it again.", c.id())
+            format!("Capture {} is empty. Press space to run it again.", c.id())
         }
         (None, Phase::Idle) => "Press space to record.".to_string(),
         (Some(c), Phase::Recording { .. }) => format!("Recording capture {}…", c.id()),

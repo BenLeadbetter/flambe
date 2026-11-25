@@ -20,6 +20,7 @@ object = { workspace = true }
 memmap2 = { workspace = true }
 rustc-demangle = { workspace = true }
 cpp_demangle = { workspace = true }
+strum = { workspace = true }
 flambe-walk = { workspace = true }
 flambe-flat = { workspace = true, features = ["serde"] }
 

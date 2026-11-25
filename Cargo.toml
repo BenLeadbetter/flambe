@@ -34,6 +34,7 @@ memchr = "2"
 shlex = "1.3"
 rustc-demangle = "0.1"
 cpp_demangle = "0.4"
+strum = { version = "0.28", features = ["derive"] }
 flambe-acquisition = { path = "crates/flambe-acquisition" }
 flambe-app = { path = "crates/flambe-app" }
 flambe-tui = { path = "crates/flambe-tui" }

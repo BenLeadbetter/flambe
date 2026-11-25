@@ -348,6 +348,10 @@ impl DrainBatch {
     }
 }
 
+/// A request to the agent thread. Its name, in camelCase, is the agent call
+/// it becomes, for errors and logs.
+#[derive(strum::IntoStaticStr)]
+#[strum(serialize_all = "camelCase")]
 enum Command {
     Instrument {
         address: u64,
@@ -377,28 +381,6 @@ enum Command {
     /// Let a launched target run. Served by the device, not the agent.
     Resume,
     Shutdown,
-}
-
-impl Command {
-    /// The agent call this becomes, for errors and logs.
-    fn name(&self) -> &'static str {
-        match self {
-            Command::Instrument { .. } => "instrument",
-            Command::Uninstrument { .. } => "uninstrument",
-            Command::InstrumentWhenLoaded { .. } => "instrumentWhenLoaded",
-            Command::Placements => "placements",
-            Command::Resolve(_) => "resolve",
-            Command::Modules => "modules",
-            Command::Symbolicate(_) => "symbolicate",
-            Command::StartPolling(_) => "startPolling",
-            Command::StopPolling => "stopPolling",
-            Command::Drain { .. } => "drain",
-            Command::RefreshDeny => "refreshDeny",
-            Command::Alive => "alive",
-            Command::Resume => "resume",
-            Command::Shutdown => "shutdown",
-        }
-    }
 }
 
 enum Reply {
@@ -729,7 +711,7 @@ impl FridaBackend {
     }
 
     fn send(&self, command: Command) -> Result<Reply> {
-        let call = command.name();
+        let call: &'static str = (&command).into();
         if self.wedged.get() {
             return Err(self.lost(call));
         }
@@ -2067,6 +2049,28 @@ pub fn helper_process_count() -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_is_named_for_the_agent_call_it_becomes() {
+        let name = |command: &Command| -> &'static str { command.into() };
+        assert_eq!(
+            name(&Command::Drain {
+                limit: 0,
+                buffer: Box::default()
+            }),
+            "drain"
+        );
+        assert_eq!(
+            name(&Command::InstrumentWhenLoaded {
+                module: "m".into(),
+                offset: 0,
+                label: "f".into(),
+            }),
+            "instrumentWhenLoaded"
+        );
+        assert_eq!(name(&Command::StartPolling(1)), "startPolling");
+        assert_eq!(name(&Command::RefreshDeny), "refreshDeny");
+    }
 
     #[test]
     fn addresses_parse_in_both_forms() {

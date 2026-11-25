@@ -1671,6 +1671,22 @@ fn launching_places_the_chosen_set_and_records_from_the_start() {
 }
 
 #[test]
+fn space_with_a_program_and_no_process_runs_it() {
+    let (model, commands) = run(
+        choosing(),
+        [Action::Instrument(0x10), Action::ToggleRecording],
+    );
+    assert_eq!(
+        commands,
+        [Command::Launch {
+            spec: model.launch.clone(),
+            functions: vec![at(0x10)],
+        }]
+    );
+    assert_eq!(model.phase, Phase::Launching);
+}
+
+#[test]
 fn a_launch_says_which_functions_could_not_be_placed_and_places_the_rest() {
     let (model, _) = run(
         choosing(),
@@ -1774,21 +1790,18 @@ fn an_exited_program_runs_again_with_the_same_set() {
     let (model, _) = run(running(), [Action::Kill, Action::Killed(None)]);
     assert_eq!(model.phase, Phase::Exited { pid: 777 });
 
-    let (model, commands) = run(model, [Action::ToggleRecording]);
-    assert!(commands.is_empty());
-    assert_eq!(
-        model.notice.as_ref().map(|n| n.severity),
-        Some(Severity::Warning)
-    );
-
-    let (model, commands) = run(model, [Action::Launch]);
-    assert_eq!(
-        commands,
-        [Command::Launch {
-            spec: model.launch.clone(),
-            functions: vec![at(0x10)],
-        }]
-    );
+    // `space`, as `Launch` does.
+    for again in [Action::ToggleRecording, Action::Launch] {
+        let (model, commands) = run(model.clone(), [again]);
+        assert_eq!(
+            commands,
+            [Command::Launch {
+                spec: model.launch.clone(),
+                functions: vec![at(0x10)],
+            }]
+        );
+        assert_eq!(model.phase, Phase::Launching);
+    }
 }
 
 #[test]

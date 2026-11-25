@@ -99,7 +99,9 @@ pub enum Intent {
     Attach { pid: u32 },
     /// Let go of the process.
     Detach,
-    /// `space`: start recording when idle, freeze when recording.
+    /// `space`: start recording when idle, freeze when recording. With no
+    /// process, run the launch config's program (as `Launch` does), and after
+    /// it has exited, run it again.
     ToggleRecording,
     /// Give the keys to a pane: `"Timeline"` (the lanes and the flame chart),
     /// `"Browser"` (the symbol browser) or `"CallStack"` (how the selected

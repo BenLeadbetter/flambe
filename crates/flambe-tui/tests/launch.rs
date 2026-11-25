@@ -157,7 +157,7 @@ fn it_draws_each_field_with_lists_quoted_and_the_selection_reversed() {
     );
     assert!(row(&drawn, 3).contains("cwd     Flambé's own"), "{screen}");
     assert!(row(&drawn, 4).contains("env     LANG=C"), "{screen}");
-    assert!(screen.contains("R runs it"), "{screen}");
+    assert!(screen.contains("Space runs it"), "{screen}");
     assert!(drawn[(10, 2)].modifier.contains(Modifier::REVERSED));
     assert!(!drawn[(10, 1)].modifier.contains(Modifier::REVERSED));
 }
@@ -190,7 +190,7 @@ fn the_hint_says_what_can_be_done() {
     };
     assert!(says(Run::NoProgram).contains("Choose a program"));
     assert!(says(Run::Running).contains("X kills it"));
-    assert!(says(Run::Exited).contains("R runs it again"));
+    assert!(says(Run::Exited).contains("Space runs it again"));
     assert!(says(Run::Attached).contains("detach to launch"));
 }
 
