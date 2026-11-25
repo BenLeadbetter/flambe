@@ -152,12 +152,19 @@ pub fn line(props: &Props) -> ratatui::text::Line<'static> {
                     "[jk] function",
                     "[JK] range",
                     "[i] instrument",
+                    "[y] copy",
                 ]);
             }
             keys.extend(["[T] timeline", "[C] call stack", "[P] launch"]);
         }
         Pane::Launch => {
-            keys.extend(["[jk] field", "[enter] edit", "[T] timeline", "[B] symbols"]);
+            keys.extend([
+                "[jk] field",
+                "[enter] edit",
+                "[y] copy",
+                "[T] timeline",
+                "[B] symbols",
+            ]);
         }
         Pane::CallStack => {
             if props.selected {

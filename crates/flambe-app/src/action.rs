@@ -163,4 +163,8 @@ pub enum Action {
     /// Probes that were waiting for their module went on as it loaded, at
     /// these addresses.
     ProbesPlaced(Arc<[(acquisition::ProbeId, u64)]>),
+    /// Put this text on the system clipboard.
+    Copy(Arc<str>),
+    /// The text went on the clipboard, or why it did not.
+    Copied(Result<Arc<str>, Arc<str>>),
 }

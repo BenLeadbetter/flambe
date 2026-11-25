@@ -224,6 +224,10 @@ pub enum Intent {
     Kill,
     /// Detach and exit. A program Flambé launched is killed.
     Quit,
+    /// Put `text` on the system clipboard, as `y` does with a launch field or
+    /// a function's name. Over remote control this is the clipboard of the
+    /// Mac Flambé runs on.
+    Copy { text: String },
 }
 
 impl From<Intent> for Action {
@@ -286,6 +290,7 @@ impl From<Intent> for Action {
             Intent::Launch => Action::Launch,
             Intent::Kill => Action::Kill,
             Intent::Quit => Action::Quit,
+            Intent::Copy { text } => Action::Copy(text.into()),
         }
     }
 }

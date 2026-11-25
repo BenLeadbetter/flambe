@@ -80,6 +80,12 @@ pub trait Component {
         key: crossterm::event::KeyEvent,
     ) -> Option<Self::Action>;
 
+    /// The action text pasted into the terminal means, if any. Pure. Most
+    /// components take no text, so by default it means nothing.
+    fn on_paste(_props: &Self::Props, _view: &Self::View, _text: &str) -> Option<Self::Action> {
+        None
+    }
+
     /// Draw `props` into `area`, remembering any layout in `view`. Pure apart
     /// from the frame it draws into.
     fn render(props: &Self::Props, view: &mut Self::View, frame: &mut ratatui::Frame, area: Rect);
@@ -89,6 +95,28 @@ pub trait Component {
     /// `view`, and draws nothing by default.
     fn overlay(_props: &Self::Props, _view: &Self::View, _frame: &mut ratatui::Frame, _area: Rect) {
     }
+}
+
+/// Pasted text as one line, for a field of one: line breaks and tabs become
+/// spaces, a trailing line break goes, and other control characters are
+/// dropped, so a paste cannot press `enter` or draw escapes.
+///
+/// ```
+/// use flambe_tui::component::one_line;
+///
+/// assert_eq!(one_line("a\r\nb\tc\n"), "a b c");
+/// assert_eq!(one_line("\x1b[31mred"), "[31mred");
+/// ```
+pub fn one_line(text: &str) -> String {
+    text.trim_end_matches(['\r', '\n'])
+        .replace("\r\n", "\n")
+        .chars()
+        .filter_map(|c| match c {
+            '\n' | '\r' | '\t' => Some(' '),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect()
 }
 
 /// The action of a component that asks for nothing.
@@ -144,6 +172,21 @@ impl<C: Component, D: uniflow::Deps> Mounted<C, D> {
         use uniflow::Read;
 
         let action = C::on_key(&self.props.get(), &self.view.borrow(), key);
+        match action {
+            Some(action) => {
+                self.context.dispatch(action);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Dispatch whatever this pasted text means to the component. Returns
+    /// whether it meant anything.
+    pub fn handle_paste(&self, text: &str) -> bool {
+        use uniflow::Read;
+
+        let action = C::on_paste(&self.props.get(), &self.view.borrow(), text);
         match action {
             Some(action) => {
                 self.context.dispatch(action);

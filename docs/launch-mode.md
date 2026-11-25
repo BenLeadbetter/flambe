@@ -208,7 +208,8 @@ The tests are `a_probe_waits_for_its_library_and_traces_it_from_its_load`,
 run, and `flambe` alone opens it with no process. The **launch panel** (`P`) holds the
 launch config: program, arguments, working directory and extra environment, a
 `LaunchSpec` in the model. Arguments and environment are typed as a shell would split
-them.
+them. A paste goes into the field being typed into, and `y` copies the selected field,
+quoted as it is shown.
 
 **Functions are chosen before the first run.** With nothing attached, the program's
 functions are read from its file as if it were loaded at 0, so a listed address is the

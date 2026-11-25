@@ -296,3 +296,28 @@ fn the_launch_panel_takes_the_tabs_place_and_its_typing_comes_first() {
         ]
     );
 }
+
+#[test]
+fn a_paste_reaches_the_field_or_filter_being_typed_into_and_nothing_else() {
+    use uniflow::Write;
+
+    let (state, sent, shell) = mounted();
+    assert!(!shell.handle_paste("ls"), "nothing is being typed into");
+
+    state.set(support::apply(
+        app::Model::default(),
+        [
+            Action::Focus(Pane::Launch),
+            Action::EditLaunch(app::launch::LaunchField::Program),
+        ],
+    ));
+    assert!(shell.handle_paste("/bin/ls"));
+    assert_eq!(sent.take(), [Action::SetLaunchDraft("/bin/ls".into())]);
+
+    state.set(support::apply(
+        app::Model::default(),
+        [Action::Focus(Pane::Browser), Action::EditFilter(true)],
+    ));
+    assert!(shell.handle_paste("main"));
+    assert_eq!(sent.take(), [Action::SetFilter("main".into())]);
+}

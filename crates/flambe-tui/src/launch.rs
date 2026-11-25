@@ -15,7 +15,10 @@ use flambe_app as app;
 
 use app::launch::{LaunchField, field_text};
 
-use crate::{component::Component, timeline::FOCUS};
+use crate::{
+    component::{Component, one_line},
+    timeline::FOCUS,
+};
 
 pub struct LaunchPanel;
 
@@ -54,6 +57,7 @@ pub enum LaunchAction {
     Edit(LaunchField),
     Draft(Arc<str>),
     Finish { keep: bool },
+    Copy(Arc<str>),
 }
 
 impl From<LaunchAction> for app::Intent {
@@ -65,6 +69,9 @@ impl From<LaunchAction> for app::Intent {
                 text: text.to_string(),
             },
             LaunchAction::Finish { keep } => app::Intent::FinishLaunchEdit { keep },
+            LaunchAction::Copy(text) => app::Intent::Copy {
+                text: text.to_string(),
+            },
         }
     }
 }
@@ -88,7 +95,8 @@ impl Component for LaunchPanel {
     fn key(_: &Self::Props) {}
 
     /// While a field is being typed into, every plain key is text. Otherwise
-    /// `jk` (or the arrows) select a field and `enter` (or `e`) edits it.
+    /// `jk` (or the arrows) select a field, `enter` (or `e`) edits it and `y`
+    /// copies it.
     fn on_key(props: &Props, _: &(), key: crossterm::event::KeyEvent) -> Option<LaunchAction> {
         if let Some(draft) = &props.draft {
             return edit(draft, key);
@@ -100,8 +108,20 @@ impl Component for LaunchPanel {
             KeyCode::Char('j') | KeyCode::Down => Some(LaunchAction::Select(next(props.field, 1))),
             KeyCode::Char('k') | KeyCode::Up => Some(LaunchAction::Select(next(props.field, -1))),
             KeyCode::Enter | KeyCode::Char('e') => Some(LaunchAction::Edit(props.field)),
+            KeyCode::Char('y') => {
+                let text = field_text(&props.launch, props.field);
+                (!text.is_empty()).then(|| LaunchAction::Copy(text.into()))
+            }
             _ => None,
         }
+    }
+
+    /// Text pasted while a field is being typed into goes on its end, as one
+    /// line.
+    fn on_paste(props: &Props, _: &(), text: &str) -> Option<LaunchAction> {
+        let draft = props.draft.as_ref()?;
+        let pasted = one_line(text);
+        (!pasted.is_empty()).then(|| LaunchAction::Draft(format!("{draft}{pasted}").into()))
     }
 
     fn render(props: &Props, _: &mut (), frame: &mut ratatui::Frame, area: ratatui::layout::Rect) {

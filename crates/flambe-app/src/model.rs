@@ -82,6 +82,8 @@ pub enum TargetKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Severity {
+    /// Something done as asked, such as a copy.
+    Info,
     Warning,
     Error,
 }
@@ -94,6 +96,13 @@ pub struct Notice {
 }
 
 impl Notice {
+    pub fn info(message: impl Into<Arc<str>>) -> Notice {
+        Notice {
+            severity: Severity::Info,
+            message: message.into(),
+        }
+    }
+
     pub fn warning(message: impl Into<Arc<str>>) -> Notice {
         Notice {
             severity: Severity::Warning,

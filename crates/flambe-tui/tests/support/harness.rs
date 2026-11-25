@@ -152,4 +152,9 @@ impl<C: Component> Harness<C> {
         };
         self.mounted.handle_key(press(code, modifiers))
     }
+
+    /// Paste text into the terminal. Returns whether the component took it.
+    pub fn paste(&self, text: &str) -> bool {
+        self.mounted.handle_paste(text)
+    }
 }

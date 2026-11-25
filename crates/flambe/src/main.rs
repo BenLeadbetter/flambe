@@ -232,6 +232,9 @@ struct Teardown;
 
 impl Drop for Teardown {
     fn drop(&mut self) {
+        // NOTE: best effort, like `ratatui::restore`: there is nowhere to
+        // report a terminal that will not take it.
+        let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableBracketedPaste);
         ratatui::restore();
     }
 }
@@ -318,6 +321,9 @@ async fn tui(socket: Option<PathBuf>, initial: Vec<app::Action>) -> std::io::Res
 
     let mut terminal = ratatui::init();
     let _teardown = Teardown;
+    // A paste arrives whole, as one event, rather than as keys: a line break
+    // in it would otherwise press `enter`.
+    crossterm::execute!(std::io::stdout(), crossterm::event::EnableBracketedPaste)?;
     let shell = tui::Shell::new(store.reader(), store.context());
     let mut input = crossterm::event::EventStream::new();
     let mut frames = tokio::time::interval(FRAME);
@@ -336,6 +342,9 @@ async fn tui(socket: Option<PathBuf>, initial: Vec<app::Action>) -> std::io::Res
             event = input.next() => match event {
                 Some(Ok(crossterm::event::Event::Key(key))) => {
                     shell.handle_key(key);
+                }
+                Some(Ok(crossterm::event::Event::Paste(text))) => {
+                    shell.handle_paste(&text);
                 }
                 Some(Ok(crossterm::event::Event::Resize(..))) => dirty = true,
                 Some(Ok(_)) => {}

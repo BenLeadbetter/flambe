@@ -21,7 +21,10 @@ use flambe_app as app;
 
 use app::Intent;
 
-use crate::{component::Component, timeline::FOCUS};
+use crate::{
+    component::{Component, one_line},
+    timeline::FOCUS,
+};
 
 pub struct SymbolBrowser;
 
@@ -215,6 +218,7 @@ pub enum BrowserAction {
     SetFilter(Arc<str>),
     FilterInstrumented(bool),
     EditFilter(bool),
+    Copy(Arc<str>),
 }
 
 impl From<BrowserAction> for Intent {
@@ -230,6 +234,9 @@ impl From<BrowserAction> for Intent {
             },
             BrowserAction::FilterInstrumented(on) => Intent::FilterInstrumented { on },
             BrowserAction::EditFilter(on) => Intent::EditFilter { on },
+            BrowserAction::Copy(text) => Intent::Copy {
+                text: text.to_string(),
+            },
         }
     }
 }
@@ -301,6 +308,10 @@ impl Component for SymbolBrowser {
                     return Some(BrowserAction::FilterInstrumented(!props.only_instrumented));
                 }
                 KeyCode::Char('i') => return toggle(props),
+                KeyCode::Char('y') => {
+                    let row = props.rows.get(props.selected_index()?)?;
+                    return Some(BrowserAction::Copy(row.name));
+                }
                 KeyCode::Char('j') => return step(props).down().exec(),
                 KeyCode::Char('k') => return step(props).up().exec(),
                 KeyCode::Char('J') => return step(props).down().extend().exec(),
@@ -323,6 +334,17 @@ impl Component for SymbolBrowser {
             KeyCode::End => step(props).bottom().exec(),
             _ => None,
         }
+    }
+
+    /// Text pasted while the filter is being typed into goes on its end, as
+    /// one line.
+    fn on_paste(props: &Props, _: &View, text: &str) -> Option<BrowserAction> {
+        if !props.editing {
+            return None;
+        }
+        let pasted = one_line(text);
+        (!pasted.is_empty())
+            .then(|| BrowserAction::SetFilter(format!("{}{pasted}", props.filter).into()))
     }
 
     fn render(

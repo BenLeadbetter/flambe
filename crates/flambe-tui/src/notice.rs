@@ -33,6 +33,9 @@ impl Component for NoticeLine {
             return;
         };
         let style = match notice.severity {
+            app::Severity::Info => {
+                ratatui::style::Style::default().add_modifier(ratatui::style::Modifier::DIM)
+            }
             app::Severity::Warning => {
                 ratatui::style::Style::default().fg(ratatui::style::Color::Yellow)
             }

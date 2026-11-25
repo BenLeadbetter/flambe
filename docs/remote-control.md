@@ -121,7 +121,8 @@ carries from one run to the next (issue #17). A probe's state is `"Chosen"`, `"A
 `{"On":n}`, `{"Waiting":n}` (its library is not loaded yet) or `{"Removing":n}`.
 
 **`SetLaunch` and `Launch` run any program, as the user Flambé runs as.** That is the same
-trust as `Attach`, and the socket is the same `0600`.
+trust as `Attach`, and the socket is the same `0600`. **`Copy` writes the clipboard** of
+the Mac Flambé runs on, as `y` does at its terminal.
 
 ## MCP
 

@@ -31,7 +31,7 @@ pub use acquisition::{Acquisition, Connector, Ended, Failure, Launched, Launcher
 pub use action::{Action, Op};
 pub use browser::Browser;
 pub use callstack::{CallStack, FrameRef};
-pub use deps::{Deps, FunctionSource};
+pub use deps::{Clipboard, Deps, FunctionSource};
 pub use intent::Intent;
 pub use model::{
     Function, Functions, Model, Notice, Pane, Phase, Probe, Severity, Tab, Target, TargetKind,

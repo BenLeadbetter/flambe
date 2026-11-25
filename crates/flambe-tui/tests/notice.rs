@@ -27,6 +27,16 @@ fn a_notice_is_drawn_in_its_severity_colour() {
         NoticeLine::render(&Some(app::Notice::warning("careful")), &mut (), f, area)
     });
     assert_eq!(warning[(0, 0)].fg, ratatui::style::Color::Yellow);
+
+    let info = buffer(60, 1, |f, area| {
+        NoticeLine::render(&Some(app::Notice::info("Copied x")), &mut (), f, area)
+    });
+    assert!(row(&info, 0).starts_with("Copied x"));
+    assert!(
+        info[(0, 0)]
+            .modifier
+            .contains(ratatui::style::Modifier::DIM)
+    );
 }
 
 #[test]

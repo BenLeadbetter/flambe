@@ -77,6 +77,12 @@ impl<D: uniflow::Deps> Shell<D> {
             || self.keys.handle_key(key)
     }
 
+    /// Offer pasted text to the components that take text, in the same order
+    /// as keys. Returns whether one took it.
+    pub fn handle_paste(&self, text: &str) -> bool {
+        self.launch.handle_paste(text) || self.browser.handle_paste(text)
+    }
+
     pub fn draw(&self, frame: &mut ratatui::Frame) {
         use uniflow::Read;
 

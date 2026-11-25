@@ -1943,3 +1943,35 @@ fn the_launch_config_is_not_edited_under_an_attached_process() {
     assert_eq!(model.launch_panel.draft, None);
     assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Warning));
 }
+
+#[test]
+fn copy_asks_for_the_clipboard_and_says_what_went_on_it() {
+    let (model, commands) = run(Model::default(), [Action::Copy("".into())]);
+    assert!(commands.is_empty(), "nothing to copy");
+    assert_eq!(model, Model::default());
+
+    let (_, commands) = run(Model::default(), [Action::Copy("/bin/ls".into())]);
+    assert_eq!(commands, [Command::Copy("/bin/ls".into())]);
+
+    let (model, _) = run(Model::default(), [Action::Copied(Ok("/bin/ls".into()))]);
+    let notice = model.notice.expect("a notice");
+    assert_eq!(notice.severity, Severity::Info);
+    assert_eq!(&*notice.message, "Copied /bin/ls");
+
+    let long = "é".repeat(100);
+    let (model, _) = run(Model::default(), [Action::Copied(Ok(long.into()))]);
+    let message = model.notice.expect("a notice").message;
+    assert_eq!(
+        &*message,
+        format!("Copied {}…", "é".repeat(60)),
+        "cut short"
+    );
+
+    let (model, _) = run(
+        Model::default(),
+        [Action::Copied(Err("pbcopy did not start".into()))],
+    );
+    let notice = model.notice.expect("a notice");
+    assert_eq!(notice.severity, Severity::Error);
+    assert_eq!(&*notice.message, "Could not copy: pbcopy did not start");
+}

@@ -599,3 +599,28 @@ async fn a_function_in_a_library_not_yet_loaded_waits_then_goes_on() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn copy_puts_the_text_on_the_clipboard_through_the_effect() {
+    start_executor();
+    let acquisition = Acquisition::spawn(Arc::new(|_pid| {
+        Ok(session_with(support::three_states(), 0))
+    }))
+    .expect("acquisition thread");
+    let mut deps = Deps::new(acquisition);
+    let copied = Arc::new(Mutex::new(Vec::new()));
+    let seen = copied.clone();
+    // NOTE: never the real clipboard, which belongs to whoever runs the tests.
+    deps.clipboard = Arc::new(move |text| {
+        seen.lock().unwrap().push(text.to_string());
+        Ok(())
+    });
+    let store = store(deps);
+
+    store.dispatch(Action::Copy("update_scene".into()));
+    let model = wait_until(&store, "the copy", |m| m.notice.is_some()).await;
+    assert_eq!(*copied.lock().unwrap(), ["update_scene"]);
+    let notice = model.notice.expect("a notice");
+    assert_eq!(notice.severity, Severity::Info);
+    assert_eq!(&*notice.message, "Copied update_scene");
+}

@@ -17,6 +17,37 @@ use crate::acquisition::Acquisition;
 pub type FunctionSource =
     Arc<dyn Fn(&acquisition::Module) -> Result<acquisition::FunctionList, String> + Send + Sync>;
 
+/// How text goes on the system clipboard: `pbcopy` in the binary, a
+/// recorder in tests. It blocks, so the effect runs it on a blocking thread.
+pub type Clipboard = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
+/// Put `text` on the system clipboard with `pbcopy`.
+pub fn pbcopy(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    // NOTE: pbcopy takes the pasteboard's encoding from the locale, and
+    // garbles anything not ASCII without a UTF-8 one.
+    let mut child = Command::new("pbcopy")
+        .env("LANG", "en_US.UTF-8")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("pbcopy did not start: {e}"))?;
+    let written = child
+        .stdin
+        .take()
+        .map_or(Ok(()), |mut stdin| stdin.write_all(text.as_bytes()));
+    let status = child.wait().map_err(|e| format!("pbcopy failed: {e}"))?;
+    written.map_err(|e| format!("pbcopy failed: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("pbcopy failed: {status}"))
+    }
+}
+
 /// Which scan of the function list is the latest, so that one overtaken by a
 /// newer filter can stop: its answer would only be dropped.
 ///
@@ -60,6 +91,7 @@ pub struct Deps {
     pub acquisition: Acquisition,
     pub functions: FunctionSource,
     pub scans: FilterScans,
+    pub clipboard: Clipboard,
 }
 
 impl Deps {
@@ -71,6 +103,7 @@ impl Deps {
                 acquisition::read_functions(module).map_err(|e| e.to_string())
             }),
             scans: FilterScans::default(),
+            clipboard: Arc::new(pbcopy),
         }
     }
 }

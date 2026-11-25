@@ -69,6 +69,8 @@ pub enum Command {
     Instrument(Vec<Function>),
     /// Remove these probes, each with its function, in order.
     Uninstrument(Vec<(Function, acquisition::ProbeId)>),
+    /// Put this text on the system clipboard.
+    Copy(Arc<str>),
 }
 
 /// The pure reducer.
@@ -126,6 +128,14 @@ pub fn reduce(mut model: Model, action: Action) -> (Model, Option<Command>) {
         }
         Action::Focus(pane) => {
             focus(&mut model, pane);
+            None
+        }
+        Action::Copy(text) => (!text.is_empty()).then_some(Command::Copy(text)),
+        Action::Copied(result) => {
+            model.notice = Some(match result {
+                Ok(text) => Notice::info(format!("Copied {}", ellipsis(&text, COPIED))),
+                Err(why) => Notice::error(format!("Could not copy: {why}")),
+            });
             None
         }
         Action::SelectCall { call, viewport } => {
@@ -964,6 +974,18 @@ fn detach(model: &mut Model) -> Option<Command> {
     }
 }
 
+/// How much of a copied text the notice repeats, in characters.
+const COPIED: usize = 60;
+
+/// `text`, or if it is longer than `most` characters, its start and an
+/// ellipsis.
+fn ellipsis(text: &str, most: usize) -> String {
+    match text.char_indices().nth(most) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_string(),
+    }
+}
+
 /// The reducer uniflow runs: [`reduce`], then the command as an effect.
 pub fn reducer(model: Model, action: Action) -> (Model, uniflow::Effect<Action, Deps>) {
     let before = model.phase;
@@ -1025,6 +1047,16 @@ pub fn effect(command: Command) -> uniflow::Effect<Action, Deps> {
             }
             Command::Uninstrument(probes) => {
                 uninstrument_each(&context, &acquisition, probes).await
+            }
+            Command::Copy(text) => {
+                let clipboard = context.deps().clipboard.clone();
+                let copied = Arc::clone(&text);
+                let result = tokio::task::spawn_blocking(move || clipboard(&copied))
+                    .await
+                    .unwrap_or_else(|e| Err(format!("the copy did not finish: {e}")));
+                context.dispatch(Action::Copied(
+                    result.map(|()| text).map_err(|why| why.into()),
+                ));
             }
         }
     })

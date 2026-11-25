@@ -842,3 +842,49 @@ fn mounted_a_range_is_extended_toggled_as_one_batch_and_dropped_by_a_filter() {
     assert_eq!(ui.props().anchor, None);
     assert_eq!(ui.props().range(), None);
 }
+
+#[test]
+fn y_copies_the_selected_functions_name() {
+    let props = listing(&["alpha", "beta"], Some(2));
+    assert_eq!(
+        key(&props, KeyCode::Char('y')),
+        Some(BrowserAction::Copy("beta".into()))
+    );
+    assert_eq!(key(&listing(&["alpha"], None), KeyCode::Char('y')), None);
+    let editing = Props {
+        editing: true,
+        ..props
+    };
+    assert_eq!(
+        key(&editing, KeyCode::Char('y')),
+        Some(BrowserAction::SetFilter("y".into())),
+        "while editing, y is text"
+    );
+    assert_eq!(
+        Intent::from(BrowserAction::Copy("beta".into())),
+        Intent::Copy {
+            text: "beta".into()
+        }
+    );
+}
+
+#[test]
+fn a_paste_goes_on_the_end_of_the_filter_while_it_is_being_typed_into() {
+    let props = Props {
+        filter: "up".into(),
+        ..listing(&["a"], Some(1))
+    };
+    assert_eq!(
+        SymbolBrowser::on_paste(&props, &View::default(), "date"),
+        None,
+        "not editing"
+    );
+    let editing = Props {
+        editing: true,
+        ..props
+    };
+    assert_eq!(
+        SymbolBrowser::on_paste(&editing, &View::default(), "date\r\n"),
+        Some(BrowserAction::SetFilter("update".into()))
+    );
+}

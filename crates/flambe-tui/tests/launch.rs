@@ -216,6 +216,76 @@ fn its_actions_are_the_launch_panel_intents() {
         Intent::from(LaunchAction::Finish { keep: false }),
         Intent::FinishLaunchEdit { keep: false }
     );
+    assert_eq!(
+        Intent::from(LaunchAction::Copy("x".into())),
+        Intent::Copy { text: "x".into() }
+    );
+}
+
+#[test]
+fn y_copies_the_selected_field_as_it_is_shown() {
+    assert_eq!(
+        key(&props(LaunchField::Program, None), KeyCode::Char('y')),
+        Some(LaunchAction::Copy("/bin/demo".into()))
+    );
+    assert_eq!(
+        key(&props(LaunchField::Args, None), KeyCode::Char('y')),
+        Some(LaunchAction::Copy("'two words' -v".into())),
+        "quoted, so it pastes back as the same arguments"
+    );
+    assert_eq!(
+        key(&props(LaunchField::Cwd, None), KeyCode::Char('y')),
+        None,
+        "an empty field copies nothing"
+    );
+    assert_eq!(
+        key(
+            &props(LaunchField::Program, Some("/bin")),
+            KeyCode::Char('y')
+        ),
+        Some(LaunchAction::Draft("/biny".into())),
+        "while editing, y is text"
+    );
+    let unfocused = Props {
+        focused: false,
+        ..props(LaunchField::Program, None)
+    };
+    assert_eq!(key(&unfocused, KeyCode::Char('y')), None);
+}
+
+#[test]
+fn a_paste_goes_on_the_end_of_the_draft_as_one_line() {
+    let editing = props(LaunchField::Args, Some("-v "));
+    assert_eq!(
+        LaunchPanel::on_paste(&editing, &(), "--calls\n3\n"),
+        Some(LaunchAction::Draft("-v --calls 3".into()))
+    );
+    assert_eq!(LaunchPanel::on_paste(&editing, &(), "\n"), None);
+    assert_eq!(
+        LaunchPanel::on_paste(&props(LaunchField::Args, None), &(), "x"),
+        None,
+        "only while a field is being typed into"
+    );
+}
+
+#[test]
+fn mounted_a_pasted_path_is_kept_through_the_store() {
+    let ui = Harness::<LaunchPanel>::new(app::Model {
+        focus: app::Pane::Launch,
+        tab: app::Tab::Launch,
+        ..app::Model::default()
+    });
+    assert!(!ui.paste("/bin/ls"), "not editing yet");
+    assert!(ui.press(KeyCode::Enter));
+    ui.settle();
+    assert!(ui.paste("/bin/ls\n"));
+    assert_eq!(ui.settle(), [Action::SetLaunchDraft("/bin/ls".into())]);
+    assert!(ui.press(KeyCode::Enter));
+    ui.settle();
+    assert_eq!(&*ui.model().launch.program, "/bin/ls");
+
+    assert!(ui.press(KeyCode::Char('y')));
+    assert_eq!(ui.sent(), [Action::Copy("/bin/ls".into())]);
 }
 
 #[test]

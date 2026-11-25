@@ -445,6 +445,9 @@ Principles:
   the same instrumented set.
 - **Keyboard navigation is the methodology.** No export → open another app → find symbol
   → configure instrument → record. Seconds, not minutes.
+- **Text moves through the clipboard.** A paste goes into the launch field or the filter
+  being typed into, whole and as one line (bracketed paste). `y` copies the selected
+  launch field, or the selected function's name in the browser, with `pbcopy`.
 - **One time axis.** The thread lanes sit directly over the flame graph, and a column
   is the same span of time in both, so "this thread was blocked here" and "this call
   was running here" line up by eye. The symbol browser and call stack run down the
