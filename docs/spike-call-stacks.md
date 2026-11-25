@@ -13,9 +13,28 @@ be the right answer.
 > Decide between a stack on every call, the first N calls per function, and a
 > per-function switch.
 
-Everything below is reproducible with
-`cargo run --release -p flambe-acquisition --example spike-call-stacks`. The example,
-its agent and its target are in `crates/flambe-acquisition/examples/spike-call-stacks/`.
+The spike's code (a Rust harness, a Frida agent and a C target) was not kept. The
+stack at probe entry has shipped since, and the shipped probe is where to look and what
+to measure. The tables below are copied from the spike's own run.
+
+> **What shipped** ([m1-acquisition.md](m1-acquisition.md#stacks-at-probe-entry-issue-6),
+> issues #6 and #35): a stack on every call, interned in a table per thread and walked
+> only up to the nearest instrumented caller, as decided below. It differs from the
+> spike's plan in these ways:
+>
+> - **The probe is not compiled ahead of time.** It is still built by tcc, but the walk,
+>   the one loop that runs once per frame, is arm64 assembly that the host copies into the
+>   target ([the walk in assembly](m1-acquisition.md#the-walk-in-assembly-issue-35)). That
+>   walk costs about 0.5 ns a frame, which is the spike's `cc -O2` figure. Frida's external
+>   toolchain was later tried as well, and was not adopted
+>   ([the external toolchain, revisited](m1-acquisition.md#the-external-toolchain-revisited-spike-2026-11-24)).
+> - **Stack ids are unique for the session, not per thread.** They come from an atomic
+>   add, which a CModule does have, so the host does not key stacks by `(thread, id)`.
+> - **The stacks ring holds the same 24-byte records as the other rings.** It does not
+>   hold variable-length records. A stack of n frames takes n + 1 consecutive slots.
+> - **A lost stack is sent again.** When the host throws a stack away, it bumps an epoch,
+>   which makes the probe's table miss.
+> - **The walk stops at 64 frames,** and at 64 nested instrumented calls.
 
 ## How a stack is read at probe entry
 
@@ -35,7 +54,7 @@ thread it walks.
 
 ## What was built
 
-A throwaway agent (`agent.js` beside the example) with the same 24-byte event record and
+A throwaway agent with the same 24-byte event record and
 reserve/commit writer as the shipped one, and four probe bodies:
 
 | variant                 | what the entry probe does                                                                                                                               |
@@ -45,7 +64,7 @@ reserve/commit writer as the shipped one, and four probe bodies:
 | every frame, every call | walk, and write every frame of every call to a second ring                                                                                              |
 | interned                | walk, hash, and look the hash up in a table of stacks this thread has already sent. The event carries a stack id, and frames are written only on a miss |
 
-The target (`target.c`) chooses the stack depth, the number of distinct call paths to
+A C target chooses the stack depth, the number of distinct call paths to
 the probed leaf, and how many leaf calls each instrumented caller makes. The leaf does
 nothing, so the probe dominates the measurement. Every cost is against the same target
 with nothing attached. Each configuration is run three times, interleaved, and the
@@ -187,6 +206,9 @@ Hence a table **per thread**. It needs no atomics, and it costs one duplicate st
 thread that reaches the same stack, which the host merges. Stack ids are therefore
 per-thread, and the host keys a stack by `(thread, id)`.
 
+The shipped probe keeps the table per thread, but takes ids from `g_atomic_int_add`.
+glib's atomic add does link, so ids are unique for the session.
+
 ## Compiling the probe ahead of time
 
 Frida's `CModule` also accepts a compiled dylib instead of C source. The spike compiles
@@ -200,7 +222,9 @@ What that would take in Flambé:
 > **Not built.** Issue #35 puts only the walk in assembly instead, which rustc
 > assembles into the host and the host copies into the target, so nothing is
 > shipped per platform. See
-> [m1-acquisition.md](m1-acquisition.md#the-walk-in-assembly-issue-35).
+> [m1-acquisition.md](m1-acquisition.md#the-walk-in-assembly-issue-35). Frida's external
+> toolchain (clang in the target) was tried later and was not adopted either. It is as
+> fast, but costs every attach a compile.
 
 - **A build step.** A `build.rs` would compile the probe with the host's C compiler and
   embed the dylib, as `agent.js` is embedded now. Flambé builds only on macOS on Apple
@@ -240,7 +264,11 @@ The shape the implementation should take:
    thread key (the spike leaks it). A Mach thread port can be reused after its thread
    exits, so the host must not key stacks by port alone across a thread's death.
 4. **Symbolication is unchanged.** Frames are addresses, symbolicated by the host as
-   sampled stacks once were (`Tables::stacks` and the symbol cache already exist).
+   sampled stacks once were.
+
+Items 1, 3 and 4 shipped as described. Item 2 shipped as a ring of the usual 24-byte
+records instead (see "What shipped" at the top). The capture interns the stacks into its
+`StackTable` at freeze.
 
 ## Findings along the way
 
@@ -252,8 +280,8 @@ overflowed the thread's stack, in code that belongs to no module: Frida's or the
 probe's, the report cannot say which. One read address `0x30` in the probe's own code,
 called from Frida's trampoline.
 After one of them, the harness's next RPC call never returned, which is frida 0.17.2's
-known hang on a dead target. The harness now kills the target before it lets go of it,
-and a watchdog aborts any run that takes over 30 s. No crash came after that.
+known hang on a dead target. The harness was changed to kill the target before letting
+go of it, and a watchdog aborted any run that took over 30 s. No crash came after that.
 
 The shipped agent detached the same way (`listener.detach()`, `Interceptor.flush()`),
 and the crash reproduced against Flambé itself as issue #32. The cause was Gum freeing a
@@ -271,12 +299,18 @@ whether Frida's loader then needs library validation disabled is unknown. That h
 be checked before the precompiled probe ships. If it does need it, tcc is the fallback
 for such targets.
 
+The precompiled probe did not ship, so this question no longer matters for Flambé. A
+related answer came later: a CModule built by Frida's external toolchain needs only tcc's
+entitlements on a hardened target, not `disable-library-validation`
+([m1-acquisition.md](m1-acquisition.md#the-external-toolchain-revisited-spike-2026-11-24)).
+The assembled walk shipped instead, and it is untested against a hardened target.
+
 ## What this does not establish
 
 - **Real programs.** The target's stacks are uniform and its leaf does nothing. How many
   distinct stacks a real instrumented function has, and therefore how big the per-thread
-  table must be, is unknown. Measure it on a real target (the demo target, then
-  something large) when the tab is built.
+  table must be, is unknown. The call-stack tab is built now, and the shipped table
+  (1,024 entries per thread) is still unmeasured against a real program.
 - **Code without frame pointers.** Apple's ABI requires them, but hand-written assembly
   or a binary built with `-fomit-frame-pointer` can break the chain. The walk then ends
   early, safely, at the break, and the stack is short, not wrong. How often this happens
@@ -286,14 +320,6 @@ for such targets.
 - **Inlined callers** have no frame record and do not appear
   ([#11](https://github.com/BenLeadbetter/flambe/issues/11)).
 - **Many threads.** The target is single-threaded. The design has no shared state
-  between threads, but that was not measured.
-- **The precompiled probe on a hardened target** (see "Permissions").
-
-## Reproducing
-
-```sh
-cargo run --release -p flambe-acquisition --example spike-call-stacks
-```
-
-About 8 minutes. Raw output from the run quoted here is not checked in. The tables
-above are copied from it.
+  between threads, but that was not measured. The shipped probe's integration test
+  checks that stacks on two threads are correct, but it does not measure cost.
+- **The precompiled probe on a hardened target** (see "Permissions"). It did not ship.

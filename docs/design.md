@@ -642,8 +642,11 @@ recorded below.
   with the probe compiled ahead of time (+25% on the probe), and no extra drain bytes
   once a stack has been seen: interned per thread, walked only up to the nearest
   instrumented caller. A stack on every call, not the first N or a per-function switch.
-  Under tcc it costs +115%, and the switch would be the fallback.
-  [spike-call-stacks.md](spike-call-stacks.md)
+  Under tcc it costs +115%, and the switch would be the fallback. The probe that shipped
+  stays under tcc but runs its walk as assembly the host copies in, at about 0.5 ns a
+  frame, so no switch was needed.
+  [spike-call-stacks.md](spike-call-stacks.md),
+  [m1-acquisition.md](m1-acquisition.md#the-walk-in-assembly-issue-35)
 - **Q18.** **What does the chart show for a call cut by the capture?** It is kept at its
   true depth and drawn open at the cut end: `‹` began before the capture, `›` had not
   returned. [m3-app.md](m3-app.md)
