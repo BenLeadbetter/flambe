@@ -566,7 +566,8 @@ tests, include that case.
 Frida's external toolchain, `CModule`'s `toolchain: 'external'` (system clang,
 `-O2`), was tried first. From a host built on frida-core-devkit it never runs
 clang, and every compile fails
-([frida/frida#3820](https://github.com/frida/frida/issues/3820)).
+([frida/frida#3820](https://github.com/frida/frida/issues/3820)). That is fixed
+in Frida 17.27.4; see "The external toolchain, revisited" below.
 
 **Measured.** Integration target `--fast --depth N`, release build, Apple M3 Pro,
 c instrumented alone so the walk goes to the thread's entry. Added ns per call of
@@ -585,6 +586,64 @@ spike's 5.5 ns. The shipped C walk is tuned for tcc (`MIX` is a macro), and the
 shape differs, which likely accounts for it.
 `the_assembled_walk_finds_what_the_c_walk_finds` asserts that both walks find the
 same stacks of a 20-deep target in a live process.
+
+### The external toolchain, revisited (spike, 2026-11-24)
+
+frida/frida#3820 is fixed in Frida 17.27.4, so the spike tried the external
+toolchain again. **Decision: keep the assembled walk.** clang's walk is as fast,
+but it costs every attach a compile and needs a compiler the target can run
+(below). The spike's code was not kept.
+
+How it was tried: frida-sys 0.17.2, the latest on crates.io, still pins the
+17.9.5 devkit (frida-rust's main is at 17.16.4), so the spike vendored it with
+only `FRIDA_VERSION` changed and patched it in with `[patch.crates-io]`. An
+attach option had the agent build the whole probe with
+`new CModule(source, symbols, { toolchain: 'external' })`, and fall back to tcc,
+with Frida's reason, if that threw.
+
+**It works, and clang's walk is as fast as the assembly.** This is the same setup
+as the table above, with a column added to `m1-measure`'s depth table. The table
+gives the range over three runs, in added ns per call of c:
+
+| frames above `flambe_probe_a` |  assembled |    C (tcc) |  C (clang) |
+| ----------------------------: | ---------: | ---------: | ---------: |
+|                             0 |    123–141 |    125–140 |    132–142 |
+|                            20 |    144–168 |    175–191 |    103–120 |
+|                            50 |    151–173 |    236–258 |    145–170 |
+|                     per frame | 0.3–0.9 ns | 2.1–2.5 ns | 0.5–0.6 ns |
+
+At depth 0 the three are the same, so the rest of the probe gains nothing
+measurable from clang: Frida's interceptor dominates there. clang's figure at
+20 frames is below its figure at 0 in every run, which is unexplained.
+
+A live test, like `the_assembled_walk_finds_what_the_c_walk_finds`, found the
+same stacks of a 20-deep target with clang's walk as with the assembled one. The
+agent's `checkWalk()` also passed the assembled walk against clang's build of
+`walk.c`.
+
+**What it costs and needs.** These were found by attaching with the external
+toolchain to the integration target, signed each way with
+`codesign -s - -o runtime`:
+
+- **Attach time.** Building the probe took 150–800 ms in the target, against
+  1–2 ms for tcc. Launch mode pays this again on every relaunch.
+- **Permissions: as tcc's.** With hardened runtime, `get-task-allow` +
+  `allow-unsigned-executable-memory` is enough. `disable-library-validation` is
+  not needed, so Frida maps the built dylib itself rather than `dlopen`ing it.
+  With `get-task-allow` alone, the attach fails either way (as M0 found).
+- **A compiler, run from the target.** Frida runs `clang` through the
+  target's own `PATH`, in a temp dir of the target's. Each of these fell back to
+  tcc with Frida's reason: a sandbox denying fork ("Failed to fork"), one denying
+  the exec of clang ("Failed to execute child process “clang”") and one denying
+  writes to the temp dir. A Mac without the Xcode command-line tools was not
+  tried. There, `/usr/bin/clang` is a shim that offers to install them.
+- **A process and files in the target.** The compile forks a child of the
+  target and writes into its temp dir, which a user can see.
+
+**What it would have bought:** no `arm64.s`, no copy into the target, no
+`checkWalk()`, and Linux x86_64 without a second assembly file. If another
+architecture becomes real, the order to consider is clang, then the assembled
+walk, then tcc.
 
 **Correct on the integration target.** With only c instrumented and `--detour` on
 (c reached through b and through `flambe_detour`), a 600 ms capture shows four

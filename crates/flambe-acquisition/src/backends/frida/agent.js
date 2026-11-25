@@ -464,11 +464,11 @@ function checkHeader(header, capacity) {
  * NOTE: it must do exactly what flambe_walk_c() does, frame for frame and
  * bit for bit of the hash: checkWalk() holds it to that before it is used.
  *
- * FIXME: CModule's `toolchain: 'external'` would compile the whole probe with
- * the system clang at -O2, and so make this unnecessary, but from a host built
- * on frida-core-devkit (as the frida crate is) it never runs clang:
- * https://github.com/frida/frida/issues/3820. Once that is fixed, measure it
- * against this walk (issue #35).
+ * NOTE: CModule's `toolchain: 'external'` compiles the whole probe with the
+ * system clang at -O2, and its walk is as fast as this one (Frida 17.27.4,
+ * which fixed https://github.com/frida/frida/issues/3820). It is not used: it
+ * adds a compile to every attach and needs a compiler the target can run. See
+ * "The external toolchain, revisited" in docs/m1-acquisition.md.
  *
  * WALK is defined by the host, as PROBE_C is: {arch, code} or null.
  */
