@@ -73,7 +73,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 use flambe_walk as walk;
 
@@ -254,6 +254,10 @@ unsafe impl Send for ManagerHandle {}
 unsafe impl Sync for ManagerHandle {}
 
 static MANAGER: OnceLock<Mutex<ManagerHandle>> = OnceLock::new();
+
+/// Held by the agent thread that is connecting to its target: see
+/// `agent_thread`.
+static CONNECTING: Mutex<()> = Mutex::new(());
 
 /// Set once any backend in this process has given up on a call into its target.
 ///
@@ -483,6 +487,15 @@ impl FridaBackend {
     /// set and the thread-state poll can be in place first: a capture started
     /// before the resume covers the program's whole run.
     pub fn launch(spec: &LaunchSpec, options: AttachOptions) -> Result<FridaBackend> {
+        // NOTE: the frida crate unwraps its CStrings, so a NUL would panic the
+        // agent thread. Refused here, before any shared memory, thread or
+        // frida-core state exists for it.
+        if let Some(text) = spec.with_nul() {
+            return Err(AcquisitionError::Launch {
+                program: spec.program.to_string(),
+                message: format!("{text:?} holds a NUL"),
+            });
+        }
         FridaBackend::connect(Target::Launch(spec.clone()), options)
     }
 
@@ -1346,6 +1359,14 @@ fn agent_thread(
     requests: Receiver<Request>,
     ready: Sender<Result<(u32, AgentInfo)>>,
 ) {
+    // NOTE: one target at a time, process-wide, from the device to a ready
+    // agent. frida-core's darwin helper sometimes never hears from a
+    // suspended process it is starting while other frida work runs in this
+    // process, and gives up after 10 s: "Unexpectedly timed out while
+    // initializing suspended process". Seen in about 1 in 100 launches made
+    // side by side, never in one alone. frida 0.17.2 drops the message and
+    // says only "Failed to attach".
+    let connecting = CONNECTING.lock().unwrap_or_else(|e| e.into_inner());
     let mut device = match local_device() {
         Ok(device) => device,
         Err(e) => {
@@ -1399,6 +1420,7 @@ fn agent_thread(
                 "agent ready"
             );
             let epoch = info.epoch;
+            drop(connecting);
             if ready.send(Ok((pid, info))).is_ok() {
                 serve(&mut script, &session, &device, pid, epoch, &requests);
             }
@@ -1435,11 +1457,6 @@ fn spawn(device: &mut frida::Device<'_>, spec: &LaunchSpec) -> Result<u32> {
         program: spec.program.to_string(),
         message,
     };
-    // NOTE: the frida crate unwraps its CStrings, so a NUL would panic the
-    // agent thread.
-    if let Some(text) = spec.with_nul() {
-        return Err(failed(format!("{text:?} holds a NUL")));
-    }
     let argv = std::iter::once(&spec.program).chain(spec.args.iter());
     let mut options = frida::SpawnOptions::new()
         .argv(argv.map(|arg| &**arg))
@@ -1564,7 +1581,14 @@ fn resume(device: &frida::Device<'_>, pid: u32) -> Result<Reply> {
         })
 }
 
+/// Take the agent out of the target and let go of it.
 fn teardown(script: &mut frida::Script<'_>, session: &frida::Session<'_>) {
+    // NOTE: a target that has gone took the agent with it: frida-core has
+    // destroyed the script, and an unload would only fail saying so.
+    if session.is_detached() {
+        debug!("the target has gone; nothing to unload");
+        return;
+    }
     if let Err(e) = script.unload() {
         warn!("unloading the agent script: {e}");
     }

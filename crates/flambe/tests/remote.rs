@@ -186,7 +186,7 @@ async fn serve_attaches_to_a_process_by_name() {
     std::fs::copy(demo_target(), &copy.0).expect("copy demo-target");
     let (_target, pid) = start_target(&copy.0, &[]);
     let socket = std::env::temp_dir().join(format!("fl-e2e-named-{}.sock", std::process::id()));
-    let _flambe = Reap(
+    let mut flambe = Reap(
         Command::new(env!("CARGO_BIN_EXE_flambe"))
             .args(["serve", "--attach", &name, "--socket"])
             .arg(&socket)
@@ -204,7 +204,15 @@ async fn serve_attaches_to_a_process_by_name() {
     assert!(phase_is("Idle")(&model), "the attach failed: {model}");
     assert_eq!(model["target"]["pid"], pid);
 
+    // NOTE: waited for, not left to `Reap`: a kill mid-quit skips the exit
+    // hook that closes frida-core, and orphans this run's frida-helper.
     client.intent(Intent::Quit).await.unwrap();
+    drop(client);
+    let status = tokio::task::spawn_blocking(move || flambe.0.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(status.success(), "{status}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
