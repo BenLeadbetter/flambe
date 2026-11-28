@@ -1,0 +1,99 @@
+//! The tab area down the right, under the inspector: the launch panel, the
+//! symbol browser or the call-stack tab, whichever the model's
+//! [`Tab`](flambe_app::Tab) says is shown.
+//!
+//! A composite: mounted on a reader of its props, it mounts each child on a
+//! zoom of them, and has no behaviour of its own. It routes keys and pastes to
+//! its children and draws the one shown.
+
+use ratatui::layout::Rect;
+
+use flambe_app as app;
+
+use crate::{
+    browser::{self, SymbolBrowser},
+    callstack::{self, CallStackTab},
+    component::{Mounted, draw_props},
+    launch::{self, LaunchPanel},
+};
+
+/// Which child is shown, and each child's props.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Props {
+    pub shown: app::Tab,
+    pub launch: launch::Props,
+    pub browser: browser::Props,
+    pub call_stack: callstack::Props,
+}
+
+pub struct Tab<D: uniflow::Deps = ()> {
+    shown: uniflow::Reader<app::Tab>,
+    launch: Mounted<LaunchPanel, D>,
+    browser: Mounted<SymbolBrowser, D>,
+    call_stack: Mounted<CallStackTab, D>,
+}
+
+impl<D: uniflow::Deps> Tab<D> {
+    /// Mount the tab area on `props`, and each child on its part of them.
+    pub fn new(props: &uniflow::Reader<Props>, context: &uniflow::Context<app::Action, D>) -> Self {
+        use uniflow::field;
+
+        Tab {
+            shown: props.zoom(field!(Props, shown)),
+            launch: Mounted::new(props.zoom(field!(Props, launch)), context),
+            browser: Mounted::new(props.zoom(field!(Props, browser)), context),
+            call_stack: Mounted::new(props.zoom(field!(Props, call_stack)), context),
+        }
+    }
+
+    /// Offer a key to each child in turn, whether it is shown or not. Returns
+    /// whether one took it.
+    ///
+    /// The launch panel and the browser go first: while a field or the filter
+    /// is being edited, it takes every plain character. A child that is not
+    /// shown has not got the focus, so it ignores the rest.
+    pub fn handle_key(&self, key: crossterm::event::KeyEvent) -> bool {
+        self.launch.handle_key(key)
+            || self.browser.handle_key(key)
+            || self.call_stack.handle_key(key)
+    }
+
+    /// Offer pasted text to the children that take text, in the same order as
+    /// keys. Returns whether one took it.
+    pub fn handle_paste(&self, text: &str) -> bool {
+        self.launch.handle_paste(text) || self.browser.handle_paste(text)
+    }
+
+    /// Draw the child shown.
+    pub fn draw(&self, frame: &mut ratatui::Frame, area: Rect) {
+        use uniflow::Read;
+
+        match self.shown.get() {
+            app::Tab::Symbols => self.browser.draw(frame, area),
+            app::Tab::CallStack => self.call_stack.draw(frame, area),
+            app::Tab::Launch => self.launch.draw(frame, area),
+        }
+    }
+
+    /// The browser's spinner turns while symbols load, so the caller should
+    /// redraw each frame even if the model is still.
+    pub fn animating(&self) -> bool {
+        self.browser.props().status == browser::Status::Loading
+    }
+}
+
+/// Draw `props` from scratch, as [`Tab::draw`] would with them: what remote
+/// control's `screen` draws.
+pub fn draw(frame: &mut ratatui::Frame, props: &Props, area: Rect) {
+    match props.shown {
+        app::Tab::Symbols => {
+            draw_props::<SymbolBrowser>(&props.browser, &mut Default::default(), frame, area)
+        }
+        app::Tab::CallStack => {
+            draw_props::<CallStackTab>(&props.call_stack, &mut Default::default(), frame, area)
+        }
+        app::Tab::Launch => {
+            draw_props::<LaunchPanel>(&props.launch, &mut Default::default(), frame, area)
+        }
+    }
+}

@@ -344,16 +344,19 @@ Every piece of the TUI is a **component** (`flambe_tui::Component`, policy in
 [crates/flambe-tui/README.md](../crates/flambe-tui/README.md)). It meets the store at two
 uniflow types only:
 
-- **props going down**: a `Reader` zoomed from the model by a pure selector, holding
-  stored values (`Arc`, `rpds`);
+- **props going down**: the `Reader` of its props it is mounted on, holding stored
+  values (`Arc`, `rpds`). The props form a tree: the root's are selected from the
+  model, and a composite (the shell, the tab area) mounts each child on a zoom of its
+  own;
 - **its own action enum going up**: mapped through `Intent` onto the store's `Action`
   with `Context::map`, so a component can ask for nothing a remote client cannot.
 
 Key handling and drawing are pure functions of the props. So every component is
 tested exhaustively from a props value, with no store or backend. E2E tests over the
-socket then assert on the model, not the screen. Props that are expensive to build zoom
-in two stages, so uniflow's `==` dedupe stops a 30 Hz recording poll from rebuilding
-them.
+socket then assert on the model, not the screen. Props are rebuilt only when a part of
+the model they are built from changes, so a 30 Hz recording poll rebuilds only the
+props that show the capture. The model is a shared value (`Model = Arc<ModelInner>`):
+a copy is one reference count, and the reducer changes it by copy on write.
 
 ### Logging and diagnostics
 
@@ -498,9 +501,9 @@ the same scale. What keeps the two aligned:
   No shared scale object: the zoom and scroll intents need the range in the
   reducer too.
 - **Granular props.** The chart's projection is the expensive part. The component's
-  `zoom` selects its inputs cheaply (the capture `Arc`, the viewport, the focused
-  thread) and rebuilds the chart only when one changes, so selecting a call or a
-  browser keystroke costs no rebuild.
+  props are zoomed from its inputs (the capture `Arc`, the viewport, the selection,
+  the focus) and change only when one does, and the chart is cached on its key under
+  the selection's overlay, so a browser keystroke costs no rebuild.
 - **Sub-column calls.** At 100 columns over a 3 s capture a column is 30 ms, and most
   calls are narrower. A column that holds calls must still show something at that
   depth (a "several calls" glyph), or the chart claims nothing ran. Zoom is the way in.

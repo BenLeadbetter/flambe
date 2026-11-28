@@ -64,3 +64,8 @@ opt-level = 3
 
 [profile.dev.package.flambe-acquisition]
 opt-level = 3
+
+# TODO: back to crates.io once uniflow releases lenses (`Reader::zoom`). Until
+# then, the local checkout at ../uniflow.
+[patch.crates-io]
+uniflow = { path = "../uniflow" }

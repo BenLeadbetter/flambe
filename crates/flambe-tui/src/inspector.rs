@@ -10,7 +10,6 @@ use std::sync::Arc;
 use ratatui::text::Line;
 
 use flambe_acquisition as acquisition;
-use flambe_app as app;
 
 use crate::{
     component::{Component, NoAction},
@@ -46,13 +45,6 @@ impl Component for Inspector {
     type Action = NoAction;
     type View = ();
     type Key = ();
-
-    fn props(model: &app::Model) -> Props {
-        Props {
-            capture: model.capture.clone(),
-            selected: model.selected,
-        }
-    }
 
     fn key(_: &Props) {}
 

@@ -18,8 +18,8 @@ use acquisition::testing::{BASE, Scripted};
 use app::browser::{Shown, scan};
 use app::viewport::{self, Viewport};
 use app::{
-    Action, Command, FrameRef, Function, Functions, Model, Op, Pane, Phase, Placed, Probe,
-    Severity, Tab, reduce,
+    Action, Command, FrameRef, Function, Functions, Model, ModelInner, Op, Pane, Phase, Placed,
+    Probe, Severity, Tab, reduce,
 };
 
 /// Apply actions in turn, collecting the commands they asked for.
@@ -51,7 +51,10 @@ fn toggling_while_detached_says_why_and_asks_for_nothing() {
     let (model, command) = reduce(Model::default(), Action::ToggleRecording);
     assert_eq!(model.phase, Phase::Detached);
     assert_eq!(command, None);
-    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Warning));
+    assert_eq!(
+        model.notice.clone().map(|n| n.severity),
+        Some(Severity::Warning)
+    );
 }
 
 #[test]
@@ -145,7 +148,10 @@ fn each_failure_falls_back_to_a_phase_that_is_true() {
         (Phase::Detached, true)
     );
     assert_eq!(commands, [Command::Attach(1)]);
-    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Error));
+    assert_eq!(
+        model.notice.clone().map(|n| n.severity),
+        Some(Severity::Error)
+    );
 
     let (model, _) = run(idle(), [Action::ToggleRecording, failed(Op::Start)]);
     assert_eq!(model.phase, Phase::Idle);
@@ -386,7 +392,7 @@ fn extend_to(at: FrameRef) -> Action {
 fn selecting_a_call_shows_how_its_function_was_reached() {
     assert_eq!(stacked().call_stack, None, "no call is selected");
     let (model, _) = run(stacked(), [select(call(0, 0))]);
-    let stack = model.call_stack.expect("a call is selected");
+    let stack = model.call_stack.clone().expect("a call is selected");
     assert_eq!(stack.selected, None);
     assert_eq!(stack.ways.len(), 2);
 
@@ -405,7 +411,7 @@ fn selecting_a_call_shows_how_its_function_was_reached() {
     assert_eq!(way.frames, None, "never arrived");
 
     let (model, _) = run(stacked(), [select(call(0, 1))]);
-    let stack = model.call_stack.expect("a call is selected");
+    let stack = model.call_stack.clone().expect("a call is selected");
     assert!(!stack.ways[0].this_call);
     assert!(stack.ways[1].this_call);
 }
@@ -422,7 +428,7 @@ fn only_a_frame_the_stack_lists_can_be_selected() {
     for missing in [frame(0, 2), frame(1, 0), frame(2, 0)] {
         let (after, _) = run(model.clone(), [pick(missing)]);
         assert_eq!(
-            after.call_stack.unwrap().selected,
+            after.call_stack.clone().unwrap().selected,
             Some(frame(0, 1)),
             "{missing:?} kept what was"
         );
@@ -435,7 +441,7 @@ fn only_a_frame_the_stack_lists_can_be_selected() {
             extend: false,
         }],
     );
-    assert_eq!(model.call_stack.unwrap().selected, None);
+    assert_eq!(model.call_stack.clone().unwrap().selected, None);
 
     let (model, _) = run(stacked(), [pick(frame(0, 0))]);
     assert_eq!(model.call_stack, None, "with no call there is no frame");
@@ -457,7 +463,7 @@ fn extending_the_frame_selection_anchors_a_range_where_it_was() {
     assert_eq!(stack.range(), Some(0..=1));
 
     let (back, _) = run(model.clone(), [extend_to(frame(0, 0))]);
-    let back = back.call_stack.unwrap();
+    let back = back.call_stack.clone().unwrap();
     assert_eq!(back.anchor, Some(frame(0, 0)), "the anchor stays put");
     assert_eq!(back.range(), Some(0..=0));
 
@@ -469,7 +475,7 @@ fn extending_the_frame_selection_anchors_a_range_where_it_was() {
 
     let (plain, _) = run(model.clone(), [pick(frame(0, 0))]);
     assert_eq!(
-        plain.call_stack.unwrap().anchor,
+        plain.call_stack.clone().unwrap().anchor,
         None,
         "a plain move drops it"
     );
@@ -481,14 +487,14 @@ fn extending_the_frame_selection_anchors_a_range_where_it_was() {
             extend: true,
         }],
     );
-    let none = none.call_stack.unwrap();
+    let none = none.call_stack.clone().unwrap();
     assert_eq!((none.selected, none.anchor), (None, None));
 }
 
 #[test]
 fn an_extending_first_move_selects_one_frame() {
     let (model, _) = run(stacked(), [select(call(0, 0)), extend_to(frame(0, 1))]);
-    let stack = model.call_stack.unwrap();
+    let stack = model.call_stack.clone().unwrap();
     assert_eq!(stack.anchor, None, "there was nowhere to anchor it");
     assert_eq!(stack.range(), None);
 }
@@ -497,10 +503,10 @@ fn an_extending_first_move_selects_one_frame() {
 fn the_frame_is_kept_for_the_same_call_and_dropped_for_another() {
     let (model, _) = run(stacked(), [select(call(0, 0)), pick(frame(0, 1))]);
     let (same, _) = run(model.clone(), [select(call(0, 0))]);
-    assert_eq!(same.call_stack.unwrap().selected, Some(frame(0, 1)));
+    assert_eq!(same.call_stack.clone().unwrap().selected, Some(frame(0, 1)));
 
     let (other, _) = run(model.clone(), [select(call(0, 2))]);
-    assert_eq!(other.call_stack.unwrap().selected, None);
+    assert_eq!(other.call_stack.clone().unwrap().selected, None);
 
     let (missing, _) = run(model.clone(), [select(call(0, 9))]);
     assert_eq!(missing.call_stack, model.call_stack, "nothing changes");
@@ -675,7 +681,10 @@ fn a_session_ending_keeps_the_capture_and_lets_a_waiting_quit_finish() {
     );
     assert_eq!(model.capture, Some(frozen));
     assert!(model.finished());
-    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Error));
+    assert_eq!(
+        model.notice.clone().map(|n| n.severity),
+        Some(Severity::Error)
+    );
 }
 
 // ── The symbol browser and the instrumented set ──────────────────────────────
@@ -1001,7 +1010,10 @@ fn an_address_no_list_shows_is_refused() {
     let (model, commands) = run(browsing(), [Action::Instrument(0x99)]);
     assert!(commands.is_empty());
     assert!(model.instrumented.is_empty());
-    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Warning));
+    assert_eq!(
+        model.notice.clone().map(|n| n.severity),
+        Some(Severity::Warning)
+    );
 }
 
 #[test]
@@ -1043,7 +1055,7 @@ fn a_frame_of_the_call_stack_is_instrumented_by_its_function() {
         address: Some(BASE + 0x300),
         function: Some(main.clone()),
     };
-    let model = Model {
+    let model = Model::new(ModelInner {
         call_stack: Some(app::CallStack {
             function: "c".into(),
             ways: [app::callstack::Way {
@@ -1055,8 +1067,8 @@ fn a_frame_of_the_call_stack_is_instrumented_by_its_function() {
             selected: None,
             anchor: None,
         }),
-        ..idle()
-    };
+        ..ModelInner::clone(&idle())
+    });
     let (_, commands) = run(model, [Action::Instrument(BASE + 0x300)]);
     assert_eq!(commands, [Command::Instrument(vec![main])]);
 }
@@ -1096,7 +1108,10 @@ fn a_failed_probe_says_why_and_leaves_the_set_as_it_was() {
         ],
     );
     assert!(model.instrumented.is_empty());
-    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Error));
+    assert_eq!(
+        model.notice.clone().map(|n| n.severity),
+        Some(Severity::Error)
+    );
 
     let (model, _) = run(
         browsing(),
@@ -1134,7 +1149,10 @@ fn instrumenting_needs_a_target() {
     let (model, commands) = run(Model::default(), [Action::Instrument(0x20)]);
     assert!(commands.is_empty());
     assert!(model.instrumented.is_empty());
-    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Warning));
+    assert_eq!(
+        model.notice.clone().map(|n| n.severity),
+        Some(Severity::Warning)
+    );
 }
 
 #[test]
@@ -1292,7 +1310,10 @@ fn a_batch_with_nothing_to_change_asks_for_nothing() {
     assert!(commands.is_empty());
     let (model, commands) = run(Model::default(), [Action::InstrumentAll([0x10].into())]);
     assert!(commands.is_empty());
-    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Warning));
+    assert_eq!(
+        model.notice.clone().map(|n| n.severity),
+        Some(Severity::Warning)
+    );
 }
 
 // ── Listing only the instrumented set ────────────────────────────────────────
@@ -1567,7 +1588,10 @@ fn a_bad_launch_config_says_why_and_changes_nothing() {
     let (model, commands) = run(Model::default(), [bad]);
     assert!(commands.is_empty());
     assert_eq!(model.launch, acquisition::LaunchSpec::default());
-    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Warning));
+    assert_eq!(
+        model.notice.clone().map(|n| n.severity),
+        Some(Severity::Warning)
+    );
 }
 
 #[test]
@@ -1575,7 +1599,10 @@ fn the_launch_config_is_not_changed_under_an_attached_process() {
     let (model, commands) = run(browsing(), [launch("/bin/demo")]);
     assert!(commands.is_empty());
     assert!(model.launch.program.is_empty());
-    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Warning));
+    assert_eq!(
+        model.notice.clone().map(|n| n.severity),
+        Some(Severity::Warning)
+    );
 }
 
 #[test]
@@ -1709,7 +1736,7 @@ fn a_launch_says_which_functions_could_not_be_placed_and_places_the_rest() {
         Some(&Probe::Waiting(ProbeId(2)))
     );
     assert_eq!(model.instrumented.get(&at(0x30)), None);
-    let notice = model.notice.expect("says why");
+    let notice = model.notice.clone().expect("says why");
     assert_eq!(notice.severity, Severity::Warning);
     assert!(
         notice.message.contains("no such module"),
@@ -1722,7 +1749,10 @@ fn a_launch_says_which_functions_could_not_be_placed_and_places_the_rest() {
 fn a_launch_needs_a_program_and_nothing_attached() {
     let (model, commands) = run(Model::default(), [Action::Launch]);
     assert!(commands.is_empty());
-    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Warning));
+    assert_eq!(
+        model.notice.clone().map(|n| n.severity),
+        Some(Severity::Warning)
+    );
 
     let (model, commands) = run(browsing(), [Action::Launch]);
     assert!(commands.is_empty());
@@ -1744,7 +1774,10 @@ fn a_launch_that_fails_says_why_and_keeps_the_set_chosen() {
     );
     assert_eq!(model.phase, Phase::Detached);
     assert_eq!(model.instrumented.get(&at(0x10)), Some(&Probe::Chosen));
-    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Error));
+    assert_eq!(
+        model.notice.clone().map(|n| n.severity),
+        Some(Severity::Error)
+    );
 }
 
 #[test]
@@ -1781,7 +1814,10 @@ fn a_launched_program_that_stops_answering_is_an_error() {
         }],
     );
     assert_eq!(model.phase, Phase::Detached);
-    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Error));
+    assert_eq!(
+        model.notice.clone().map(|n| n.severity),
+        Some(Severity::Error)
+    );
     assert_eq!(model.instrumented.get(&at(0x10)), Some(&Probe::Chosen));
 }
 
@@ -1821,7 +1857,10 @@ fn an_attached_process_is_not_flambes_to_kill() {
     let (model, commands) = run(browsing(), [Action::Kill]);
     assert!(commands.is_empty());
     assert_eq!(model.phase, Phase::Idle);
-    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Warning));
+    assert_eq!(
+        model.notice.clone().map(|n| n.severity),
+        Some(Severity::Warning)
+    );
 }
 
 #[test]
@@ -1935,7 +1974,10 @@ fn text_no_field_can_take_stays_to_be_put_right() {
     );
     assert_eq!(model.launch_panel.draft.as_deref(), Some("NOEQUALS"));
     assert!(model.launch.env.is_empty());
-    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Warning));
+    assert_eq!(
+        model.notice.clone().map(|n| n.severity),
+        Some(Severity::Warning)
+    );
 }
 
 #[test]
@@ -1954,7 +1996,10 @@ fn leaving_the_panel_drops_what_was_being_typed() {
 fn the_launch_config_is_not_edited_under_an_attached_process() {
     let (model, _) = run(browsing(), [Action::EditLaunch(LaunchField::Args)]);
     assert_eq!(model.launch_panel.draft, None);
-    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Warning));
+    assert_eq!(
+        model.notice.clone().map(|n| n.severity),
+        Some(Severity::Warning)
+    );
 }
 
 #[test]
@@ -1967,13 +2012,13 @@ fn copy_asks_for_the_clipboard_and_says_what_went_on_it() {
     assert_eq!(commands, [Command::Copy("/bin/ls".into())]);
 
     let (model, _) = run(Model::default(), [Action::Copied(Ok("/bin/ls".into()))]);
-    let notice = model.notice.expect("a notice");
+    let notice = model.notice.clone().expect("a notice");
     assert_eq!(notice.severity, Severity::Info);
     assert_eq!(&*notice.message, "Copied /bin/ls");
 
     let long = "é".repeat(100);
     let (model, _) = run(Model::default(), [Action::Copied(Ok(long.into()))]);
-    let message = model.notice.expect("a notice").message;
+    let message = model.notice.clone().expect("a notice").message;
     assert_eq!(
         &*message,
         format!("Copied {}…", "é".repeat(60)),
@@ -1984,7 +2029,7 @@ fn copy_asks_for_the_clipboard_and_says_what_went_on_it() {
         Model::default(),
         [Action::Copied(Err("pbcopy did not start".into()))],
     );
-    let notice = model.notice.expect("a notice");
+    let notice = model.notice.clone().expect("a notice");
     assert_eq!(notice.severity, Severity::Error);
     assert_eq!(&*notice.message, "Could not copy: pbcopy did not start");
 }

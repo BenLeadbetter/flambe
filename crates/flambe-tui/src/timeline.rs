@@ -204,23 +204,14 @@ impl From<TimelineAction> for app::Intent {
     }
 }
 
-/// A select, cheap on every model change: the flame chart draws from the
-/// capture's call index, which the recorder keeps as events arrive.
-fn select(model: &app::Model) -> Props {
-    let instrumented = model
-        .instrumented
+/// How many of the instrumented set are on the target (or waiting for their
+/// module), and how many are on their way in or out.
+pub fn counts(set: &rpds::HashTrieMapSync<app::Function, app::Probe>) -> (usize, usize) {
+    let instrumented = set
         .values()
         .filter(|p| matches!(p, app::Probe::On(_) | app::Probe::Waiting(_)))
         .count();
-    Props {
-        phase: model.phase,
-        capture: model.capture.clone(),
-        selected: model.selected,
-        focused: model.focus == app::Pane::Timeline,
-        viewport: model.viewport,
-        instrumented,
-        pending: model.instrumented.size() - instrumented,
-    }
+    (instrumented, set.size() - instrumented)
 }
 
 impl Component for Timeline {
@@ -229,10 +220,6 @@ impl Component for Timeline {
     type View = View;
     type Key = ChartKey;
     const CACHED: bool = true;
-
-    fn props(model: &app::Model) -> Props {
-        select(model)
-    }
 
     fn key(props: &Props) -> ChartKey {
         ChartKey {

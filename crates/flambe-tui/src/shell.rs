@@ -10,90 +10,81 @@ use ratatui::layout::{Constraint, Rect};
 use flambe_app as app;
 
 use crate::{
-    browser::{self, SymbolBrowser},
-    callstack::CallStackTab,
-    component::{Mounted, render_model},
-    inspector::Inspector,
-    keybar::KeyBar,
-    launch::LaunchPanel,
+    component::{Mounted, draw_props},
+    inspector::{self, Inspector},
+    keybar::{self, KeyBar},
     notice::NoticeLine,
-    status::StatusLine,
-    timeline::Timeline,
+    status::{self, StatusLine},
+    tab::{self, Tab},
+    timeline::{self, Timeline},
 };
 
-/// The timeline, the inspector over the symbol browser or the call-stack tab
-/// down the right, then a footer: the notice line, the status line and the
-/// key bar.
+/// What the whole UI shows: each part's props.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Props {
+    pub timeline: timeline::Props,
+    pub inspector: inspector::Props,
+    pub tab: tab::Props,
+    pub notice: Option<app::Notice>,
+    pub status: status::Props,
+    pub keys: keybar::Props,
+}
+
+/// The timeline, the inspector over the tab area down the right, then a
+/// footer: the notice line, the status line and the key bar.
 ///
-/// The browser, the call stack and the launch panel share their place, and
-/// which of them is drawn is the model's [`Tab`](flambe_app::Tab).
+/// Its whole contract is a reader of its props ([`select::shell`] makes one
+/// from the model) and a context to dispatch into: each part is mounted on a
+/// zoom of the one, and maps the other.
 ///
-/// Its whole contract is a reader of the model and a context to dispatch into;
-/// each component zooms the one and maps the other.
+/// [`select::shell`]: crate::select::shell
 pub struct Shell<D: uniflow::Deps = ()> {
     timeline: Mounted<Timeline, D>,
     inspector: Mounted<Inspector, D>,
-    browser: Mounted<SymbolBrowser, D>,
-    call_stack: Mounted<CallStackTab, D>,
-    launch: Mounted<LaunchPanel, D>,
-    tab: uniflow::Reader<app::Tab>,
+    tab: Tab<D>,
     notice: Mounted<NoticeLine, D>,
     status: Mounted<StatusLine, D>,
     keys: Mounted<KeyBar, D>,
 }
 
 impl<D: uniflow::Deps> Shell<D> {
-    pub fn new(
-        model: uniflow::Reader<app::Model>,
-        context: uniflow::Context<app::Action, D>,
-    ) -> Self {
+    pub fn new(props: uniflow::Reader<Props>, context: uniflow::Context<app::Action, D>) -> Self {
+        use uniflow::field;
+
         Shell {
-            timeline: Mounted::new(&model, &context),
-            inspector: Mounted::new(&model, &context),
-            browser: Mounted::new(&model, &context),
-            call_stack: Mounted::new(&model, &context),
-            launch: Mounted::new(&model, &context),
-            tab: model.map(|m| m.tab),
-            notice: Mounted::new(&model, &context),
-            status: Mounted::new(&model, &context),
-            keys: Mounted::new(&model, &context),
+            timeline: Mounted::new(props.zoom(field!(Props, timeline)), &context),
+            inspector: Mounted::new(props.zoom(field!(Props, inspector)), &context),
+            tab: Tab::new(&props.zoom(field!(Props, tab)), &context),
+            notice: Mounted::new(props.zoom(field!(Props, notice)), &context),
+            status: Mounted::new(props.zoom(field!(Props, status)), &context),
+            keys: Mounted::new(props.zoom(field!(Props, keys)), &context),
         }
     }
 
-    /// Offer a key to each component in turn. Returns whether any took it.
+    /// Offer a key to each part in turn. Returns whether any took it.
     ///
-    /// The launch panel and the browser go first: while a field or the filter
-    /// is being edited, it takes every plain character, `q` and `space`
-    /// included. A release never counts: with the kitty keyboard protocol a
-    /// terminal reports them, and none of Flambé's keys act on letting go.
+    /// The tab area goes first: while a launch field or the filter is being
+    /// edited, it takes every plain character, `q` and `space` included. A
+    /// release never counts: with the kitty keyboard protocol a terminal
+    /// reports them, and none of Flambé's keys act on letting go.
     pub fn handle_key(&self, key: crossterm::event::KeyEvent) -> bool {
         if key.kind == crossterm::event::KeyEventKind::Release {
             return false;
         }
-        self.launch.handle_key(key)
-            || self.browser.handle_key(key)
-            || self.call_stack.handle_key(key)
-            || self.timeline.handle_key(key)
-            || self.keys.handle_key(key)
+        self.tab.handle_key(key) || self.timeline.handle_key(key) || self.keys.handle_key(key)
     }
 
-    /// Offer pasted text to the components that take text, in the same order
-    /// as keys. Returns whether one took it.
+    /// Offer pasted text to the parts that take text. Returns whether one
+    /// took it.
     pub fn handle_paste(&self, text: &str) -> bool {
-        self.launch.handle_paste(text) || self.browser.handle_paste(text)
+        self.tab.handle_paste(text)
     }
 
     pub fn draw(&self, frame: &mut ratatui::Frame) {
-        use uniflow::Read;
-
         let areas = areas(frame.area());
         self.timeline.draw(frame, areas.timeline);
         self.inspector.draw(frame, areas.inspector);
-        match self.tab.get() {
-            app::Tab::Symbols => self.browser.draw(frame, areas.tab),
-            app::Tab::CallStack => self.call_stack.draw(frame, areas.tab),
-            app::Tab::Launch => self.launch.draw(frame, areas.tab),
-        }
+        self.tab.draw(frame, areas.tab);
         self.notice.draw(frame, areas.notice);
         self.status.draw(frame, areas.status);
         self.keys.draw(frame, areas.keys);
@@ -102,14 +93,15 @@ impl<D: uniflow::Deps> Shell<D> {
     /// Something on screen moves by itself, such as the spinner while symbols
     /// load, so the caller should redraw each frame even if the model is still.
     pub fn animating(&self) -> bool {
-        self.browser.props().status == browser::Status::Loading
+        self.tab.animating()
     }
 }
 
 struct Areas {
     timeline: Rect,
     inspector: Rect,
-    /// The symbol browser's, or the call-stack tab's.
+    /// The tab area's: the launch panel, the symbol browser or the call-stack
+    /// tab.
     tab: Rect,
     notice: Rect,
     status: Rect,
@@ -153,19 +145,20 @@ fn areas(area: Rect) -> Areas {
     }
 }
 
-/// Draw a model, as [`Shell::draw`] would with that model in its store.
-pub fn draw(frame: &mut ratatui::Frame, model: &app::Model) {
+/// Draw `props` from scratch, as [`Shell::draw`] would with them.
+pub fn draw(frame: &mut ratatui::Frame, props: &Props) {
     let areas = areas(frame.area());
-    render_model::<Timeline>(model, frame, areas.timeline);
-    render_model::<Inspector>(model, frame, areas.inspector);
-    match model.tab {
-        app::Tab::Symbols => _ = render_model::<SymbolBrowser>(model, frame, areas.tab),
-        app::Tab::CallStack => _ = render_model::<CallStackTab>(model, frame, areas.tab),
-        app::Tab::Launch => render_model::<LaunchPanel>(model, frame, areas.tab),
-    }
-    render_model::<NoticeLine>(model, frame, areas.notice);
-    render_model::<StatusLine>(model, frame, areas.status);
-    render_model::<KeyBar>(model, frame, areas.keys);
+    draw_props::<Timeline>(
+        &props.timeline,
+        &mut Default::default(),
+        frame,
+        areas.timeline,
+    );
+    draw_props::<Inspector>(&props.inspector, &mut (), frame, areas.inspector);
+    tab::draw(frame, &props.tab, areas.tab);
+    draw_props::<NoticeLine>(&props.notice, &mut (), frame, areas.notice);
+    draw_props::<StatusLine>(&props.status, &mut (), frame, areas.status);
+    draw_props::<KeyBar>(&props.keys, &mut (), frame, areas.keys);
 }
 
 /// Draw a model off-screen at a size, as text: what a user at a terminal that
@@ -179,7 +172,8 @@ pub fn screen_text(model: &app::Model, width: u16, height: u16) -> String {
             Ok(terminal) => terminal,
             Err(never) => match never {},
         };
-    if let Err(never) = terminal.draw(|f| draw(f, model)) {
+    let props = crate::select::shell_of(model);
+    if let Err(never) = terminal.draw(|f| draw(f, &props)) {
         match never {}
     }
     let buffer = terminal.backend().buffer();

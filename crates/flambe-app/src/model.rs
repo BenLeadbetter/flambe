@@ -277,8 +277,17 @@ fn probe_index<S: serde::Serializer>(
     serializer.serialize_u32(probe.0)
 }
 
+/// The whole application state, as the store holds it and every reader sees it.
+///
+/// A value, shared: a copy is one reference count however large the state is,
+/// and the reducer changes it by copy on write
+/// ([`reduce`](crate::reducer::reduce)). Read through it as through the
+/// [`ModelInner`] it shares.
+pub type Model = Arc<ModelInner>;
+
+/// What a [`Model`] shares.
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-pub struct Model {
+pub struct ModelInner {
     pub phase: Phase,
     pub target: Option<Target>,
     /// The latest snapshot while recording, or the last frozen capture.
@@ -311,7 +320,7 @@ pub struct Model {
     pub quitting: bool,
 }
 
-impl Model {
+impl ModelInner {
     /// The function at `address`, as the symbol browser or the call stack
     /// lists it: an address is how a key or a remote client names a function,
     /// and the instrumented set holds where it is in its module.

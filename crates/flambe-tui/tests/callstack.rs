@@ -102,7 +102,7 @@ fn select(stack: usize, frame: usize) -> Option<CallStackAction> {
 #[test]
 fn props_are_the_models_call_stack_and_instrumented_set() {
     assert_eq!(
-        CallStackTab::props(&app::Model::default()),
+        tui::select::read(tui::select::call_stack, &app::Model::default()),
         Props::default()
     );
 
@@ -138,7 +138,7 @@ fn props_are_the_models_call_stack_and_instrumented_set() {
             Action::Focus(app::Pane::CallStack),
         ],
     );
-    let props = CallStackTab::props(&model);
+    let props = tui::select::read(tui::select::call_stack, &model);
     assert!(props.focused);
     assert_eq!(props.stack, model.call_stack);
     let stack = props.stack.expect("a call is selected");
@@ -597,16 +597,16 @@ fn extend_to(at: FrameRef) -> Action {
 }
 
 fn focused(stack: app::CallStack) -> app::Model {
-    app::Model {
+    app::Model::new(app::ModelInner {
         call_stack: Some(stack),
         focus: app::Pane::CallStack,
-        ..app::Model::default()
-    }
+        ..app::ModelInner::default()
+    })
 }
 
 #[test]
 fn mounted_keys_reach_the_store_as_its_actions() {
-    let ui = Harness::<CallStackTab>::new(focused(stack(None)));
+    let ui = Harness::<CallStackTab>::new(focused(stack(None)), tui::select::call_stack);
     ui.draw(40, 12);
     assert!(ui.press(KeyCode::Char('j')));
     assert_eq!(ui.settle(), [pick(at(0, 0))]);
@@ -622,7 +622,7 @@ fn mounted_keys_reach_the_store_as_its_actions() {
     assert_eq!(ui.settle(), [extend_to(at(0, 1))]);
     assert!(ui.press(KeyCode::Char('K')));
     assert_eq!(ui.settle(), [extend_to(at(0, 0))]);
-    let stack = ui.model().call_stack.unwrap();
+    let stack = ui.model().call_stack.clone().unwrap();
     assert_eq!(stack.anchor, Some(at(1, 0)));
     assert_eq!(stack.range(), Some(0..=2));
     assert!(ui.press(KeyCode::Char('i')));
@@ -633,7 +633,7 @@ fn mounted_keys_reach_the_store_as_its_actions() {
     assert!(ui.press(KeyCode::Char('j')));
     ui.settle();
     assert_eq!(
-        ui.model().call_stack.unwrap().anchor,
+        ui.model().call_stack.clone().unwrap().anchor,
         None,
         "a plain move drops it"
     );
@@ -642,10 +642,13 @@ fn mounted_keys_reach_the_store_as_its_actions() {
 
 #[test]
 fn mounted_it_follows_the_model_underneath() {
-    let ui = Harness::<CallStackTab>::new(app::Model {
-        focus: app::Pane::CallStack,
-        ..app::Model::default()
-    });
+    let ui = Harness::<CallStackTab>::new(
+        app::Model::new(app::ModelInner {
+            focus: app::Pane::CallStack,
+            ..app::ModelInner::default()
+        }),
+        tui::select::call_stack,
+    );
     assert!(text(&ui.draw(70, 6)).contains("Select a call"));
     assert!(!ui.press(KeyCode::Char('j')), "no call, no frames");
 
@@ -655,7 +658,7 @@ fn mounted_it_follows_the_model_underneath() {
     assert!(drawn[(5, 4)].modifier.contains(Modifier::REVERSED));
 
     let mut model = ui.model();
-    model
+    std::sync::Arc::make_mut(&mut model)
         .instrumented
         .insert_mut(demo(0x30), Probe::On(acquisition::ProbeId(1)));
     ui.set(model);
@@ -665,7 +668,7 @@ fn mounted_it_follows_the_model_underneath() {
 
 #[test]
 fn mounted_the_selection_scrolls_into_view_with_its_stacks_header() {
-    let ui = Harness::<CallStackTab>::new(focused(stack(None)));
+    let ui = Harness::<CallStackTab>::new(focused(stack(None)), tui::select::call_stack);
     // The box and the summary leave three rows of list.
     ui.draw(40, 6);
     assert!(ui.press(KeyCode::End));
@@ -684,4 +687,21 @@ fn mounted_the_selection_scrolls_into_view_with_its_stacks_header() {
     ui.settle();
     ui.draw(40, 6);
     assert_eq!(ui.view(|v| v.top), 0);
+}
+
+#[test]
+fn its_props_follow_the_stack_the_set_and_the_focus_only() {
+    let (recording, polled) = support::recording_and_polled();
+    assert_eq!(
+        support::props_changes(tui::select::call_stack, recording.clone(), [polled.clone()]),
+        0
+    );
+    let focused = app::Model::new(app::ModelInner {
+        focus: app::Pane::CallStack,
+        ..app::ModelInner::clone(&polled)
+    });
+    assert_eq!(
+        support::props_changes(tui::select::call_stack, recording, [focused]),
+        1
+    );
 }

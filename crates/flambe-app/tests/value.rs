@@ -84,13 +84,14 @@ fn full_model() -> Model {
     let (model, _) = reduce(model, Action::ToggleRecording);
     let (model, _) = reduce(model, Action::RecordingStarted(snapshot.id()));
     let (mut model, _) = reduce(model, Action::CaptureAdvanced(snapshot));
-    model.selected = Some(acquisition::CallRef {
+    let inner = std::sync::Arc::make_mut(&mut model);
+    inner.selected = Some(acquisition::CallRef {
         thread: acquisition::ThreadId(259),
         depth: 1,
         index: 2,
     });
-    model.focus = app::Pane::Timeline;
-    model.notice = Some(Notice::warning("a notice"));
+    inner.focus = app::Pane::Timeline;
+    inner.notice = Some(Notice::warning("a notice"));
     assert!(model.target.is_some());
     assert!(model.capture.is_some());
     model

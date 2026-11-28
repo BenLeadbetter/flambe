@@ -324,7 +324,7 @@ async fn tui(socket: Option<PathBuf>, initial: Vec<app::Action>) -> std::io::Res
     // A paste arrives whole, as one event, rather than as keys: a line break
     // in it would otherwise press `enter`.
     crossterm::execute!(std::io::stdout(), crossterm::event::EnableBracketedPaste)?;
-    let shell = tui::Shell::new(store.reader(), store.context());
+    let shell = tui::Shell::new(tui::select::shell(&store.reader()), store.context());
     let mut input = crossterm::event::EventStream::new();
     let mut frames = tokio::time::interval(FRAME);
     frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

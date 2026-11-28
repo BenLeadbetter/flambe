@@ -44,3 +44,20 @@ fn no_notice_draws_nothing() {
     let blank = buffer(20, 1, |f, area| NoticeLine::render(&None, &mut (), f, area));
     assert_eq!(row(&blank, 0).trim(), "");
 }
+
+#[test]
+fn its_props_are_the_notice_alone() {
+    let (recording, polled) = support::recording_and_polled();
+    assert_eq!(
+        support::props_changes(tui::select::notice, recording.clone(), [polled.clone()]),
+        0
+    );
+    let noticed = app::Model::new(app::ModelInner {
+        notice: Some(app::Notice::warning("careful")),
+        ..app::ModelInner::clone(&polled)
+    });
+    assert_eq!(
+        support::props_changes(tui::select::notice, recording, [noticed]),
+        1
+    );
+}

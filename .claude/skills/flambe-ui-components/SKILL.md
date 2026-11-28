@@ -15,8 +15,8 @@ is a marker type with four associated pieces:
 
 - **`Props`**: what it draws. A stored value, following the `flambe-architecture` skill:
   `Arc<str>` not `String`, `rpds::VectorSync` not `Vec`, cheap `PartialEq`.
-- **`props(&Model) -> Props`**: the selector. `Mounted` zooms the model's `Reader`
-  with it.
+- **Mounted on a `Reader<Props>`**: `Mounted::new(props, context)`. The component does
+  not know where its props come from.
 - **`Action`**: its own enum of what it can ask for, plus
   `impl From<Action> for Intent`. Never map straight to `flambe_app::Action`: going
   through `Intent` is what stops a UI forging a result.
@@ -30,9 +30,15 @@ is a marker type with four associated pieces:
   the data goes in the model and the component selects it.
 - **Actions name their target.** Resolve the selected row against the props in `on_key`,
   then dispatch `Instrument { address }`, not "toggle the selected row".
-- **Expensive props zoom in two stages.** Override `Component::zoom`: first a cheap
-  select of the inputs, then the costly build. Otherwise uniflow rebuilds the props on
-  every model change, about 30 times a second while recording.
+- **Props are a tree of values.** `select.rs` is the only UI code that sees the
+  model: `select::shell` builds the root's props, and a composite (`Shell`, `Tab`)
+  mounts each child on a zoom of its own (`props.zoom(uniflow::field!(Props, child))`).
+  A selector zooms into each part of the model it shows (`part!(phase)`), narrows it to
+  what is read of it, and composes with `uniflow::with`, so props are rebuilt only when
+  what they show changes. Never `model.map(..)` of the whole model: that reruns on
+  every change, about 30 times a second while recording. Test that a change a
+  component shows reaches its props and one it does not show does not
+  (`support::props_changes`).
 - **A long list is an index in the props, and rows only at the draw.** Never build a
   row per item of a list that grows with the target (functions, calls). Hold shared
   values that index it, as the browser's `Rows` does, and build the rows on screen in
@@ -42,20 +48,21 @@ is a marker type with four associated pieces:
   `key` (the props the base reads); `Mounted` replays `render`'s cells until the key or
   area changes, and draws `overlay` every time. Put the selection and other cheap,
   fast-changing marks in `overlay`. Test drawing through `draw_props`.
-- **The `Shell` composes and routes keys, nothing more.** A component that takes free
+- **Composites compose and route keys, nothing more.** A component that takes free
   text goes first in the key order while it is editing.
-- **One drawing path.** `shell::draw` and remote control's `screen` render through the
-  same `props` and `render` functions. Never special-case one of them.
+- **One drawing path.** `shell::draw` (remote control's `screen`) draws the same props
+  through the same `render` functions as the mounted UI. Never special-case one of
+  them.
 
 ## Testing
 
 Each component gets `crates/flambe-tui/tests/<component>.rs`, covering:
 
-- `props`;
+- its selector in `select`, including what it must not react to;
 - every key in `on_key`, including the ones it must ignore;
 - `render` into `TestBackend`, asserting text, colour and modifiers;
 - the `Action`-to-`Intent` mapping;
-- **mounted**, on `tests/support/harness.rs`'s `Harness<C>`: a key after a draw (a key
+- **mounted**, on `tests/support/harness.rs`'s `Harness<C>` (mounted on a selector): a key after a draw (a key
   that reads the `View`, such as a zoom), the model changing underneath, and what
   arrives at the context, asserted as the store's `Action`s.
 

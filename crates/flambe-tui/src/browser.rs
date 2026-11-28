@@ -247,45 +247,6 @@ impl Component for SymbolBrowser {
     type View = View;
     type Key = ();
 
-    /// Cheap whatever the size of the target: the rows are an index, built
-    /// from three shared values. So a recording's ~30 Hz polls, which rerun
-    /// this, cost nothing to speak of.
-    fn props(model: &app::Model) -> Props {
-        let browser = &model.browser;
-        let base = Props {
-            filter: Arc::clone(&browser.filter),
-            only_instrumented: browser.only_instrumented,
-            editing: browser.editing,
-            focused: model.focus == app::Pane::Browser,
-            selected: browser.selected,
-            anchor: browser.anchor,
-            ..Props::default()
-        };
-        match &model.functions {
-            app::Functions::NotLoaded => base,
-            app::Functions::Loading => Props {
-                status: Status::Loading,
-                ..base
-            },
-            app::Functions::Failed(message) => Props {
-                status: Status::Failed(Arc::clone(message)),
-                ..base
-            },
-            app::Functions::Loaded(list) => Props {
-                status: Status::Loaded,
-                module: Some(Arc::clone(list.module())),
-                rows: Rows::new(
-                    list.clone(),
-                    browser.shown.clone(),
-                    model.instrumented.clone(),
-                ),
-                pending: browser.pending(),
-                total: list.len(),
-                ..base
-            },
-        }
-    }
-
     fn key(_: &Self::Props) {}
 
     /// Only with the focus, or while the filter is being typed into.
@@ -409,6 +370,43 @@ impl Component for SymbolBrowser {
             return;
         }
         draw_rows(props, view, frame, list);
+    }
+}
+
+/// The browser's props, from the parts of the model it shows.
+pub fn props(
+    browser: &app::Browser,
+    focused: bool,
+    functions: &app::Functions,
+    instrumented: rpds::HashTrieMapSync<app::Function, app::Probe>,
+) -> Props {
+    let base = Props {
+        filter: Arc::clone(&browser.filter),
+        only_instrumented: browser.only_instrumented,
+        editing: browser.editing,
+        focused,
+        selected: browser.selected,
+        anchor: browser.anchor,
+        ..Props::default()
+    };
+    match functions {
+        app::Functions::NotLoaded => base,
+        app::Functions::Loading => Props {
+            status: Status::Loading,
+            ..base
+        },
+        app::Functions::Failed(message) => Props {
+            status: Status::Failed(Arc::clone(message)),
+            ..base
+        },
+        app::Functions::Loaded(list) => Props {
+            status: Status::Loaded,
+            module: Some(Arc::clone(list.module())),
+            rows: Rows::new(list.clone(), browser.shown.clone(), instrumented),
+            pending: browser.pending(),
+            total: list.len(),
+            ..base
+        },
     }
 }
 

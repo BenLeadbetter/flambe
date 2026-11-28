@@ -25,14 +25,6 @@ impl Component for StatusLine {
     type View = ();
     type Key = ();
 
-    fn props(model: &app::Model) -> Props {
-        Props {
-            phase: model.phase,
-            target: model.target.clone(),
-            capture: model.capture.clone(),
-        }
-    }
-
     fn key(_: &Self::Props) {}
 
     fn on_key(_: &Props, _: &(), _: crossterm::event::KeyEvent) -> Option<NoAction> {

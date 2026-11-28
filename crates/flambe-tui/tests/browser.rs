@@ -38,10 +38,10 @@ fn functions() -> acquisition::FunctionList {
 /// A model with [`functions`] loaded, filtered and marked, as the reducer
 /// leaves it once the filter's scan has answered.
 fn model(filter: &str, selected: Option<u64>, probes: &[(u64, Probe)]) -> app::Model {
-    let loading = app::Model {
+    let loading = app::Model::new(app::ModelInner {
         functions: app::Functions::Loading,
-        ..app::Model::default()
-    };
+        ..app::ModelInner::default()
+    });
     let mut model = support::apply(
         loading,
         [
@@ -49,9 +49,11 @@ fn model(filter: &str, selected: Option<u64>, probes: &[(u64, Probe)]) -> app::M
             Action::SetFilter(filter.into()),
         ],
     );
-    model.browser.selected = selected;
+    std::sync::Arc::make_mut(&mut model).browser.selected = selected;
     for &(address, probe) in probes {
-        model.instrumented.insert_mut(demo(address), probe);
+        std::sync::Arc::make_mut(&mut model)
+            .instrumented
+            .insert_mut(demo(address), probe);
     }
     model
 }
@@ -139,7 +141,7 @@ fn draw(props: &Props, width: u16, height: u16) -> (ratatui::buffer::Buffer, Vie
 #[test]
 fn rows_are_the_filtered_functions_marked_by_the_instrumented_set() {
     let probes = [(0x20, Probe::On(ProbeId(0))), (0x30, Probe::Adding)];
-    let props = SymbolBrowser::props(&model("update", Some(0x20), &probes));
+    let props = tui::select::read(tui::select::browser, &model("update", Some(0x20), &probes));
     assert_eq!(props.status, Status::Loaded);
     assert_eq!(props.total, 3);
     assert!(!props.pending);
@@ -182,7 +184,7 @@ fn a_function_chosen_with_no_process_is_marked_and_i_takes_it_out() {
 
 #[test]
 fn rows_are_built_only_as_asked_for() {
-    let props = SymbolBrowser::props(&model("", None, &[]));
+    let props = tui::select::read(tui::select::browser, &model("", None, &[]));
     assert_eq!(props.rows.len(), 3);
     assert_eq!(
         props.rows.get(1),
@@ -195,7 +197,7 @@ fn rows_are_built_only_as_asked_for() {
     assert_eq!(window, [row_of("update_scene", 0x20, Mark::Off)]);
     assert_eq!(props.rows.window(7, 5).count(), 0, "past the end");
 
-    let filtered = SymbolBrowser::props(&model("update", None, &[]));
+    let filtered = tui::select::read(tui::select::browser, &model("update", None, &[]));
     assert_eq!(filtered.rows.position(0x10), None, "filtered out");
     assert_eq!(filtered.rows.position(0x20), Some(1));
 }
@@ -203,10 +205,13 @@ fn rows_are_built_only_as_asked_for() {
 #[test]
 fn the_status_follows_the_functions() {
     let status = |functions| {
-        SymbolBrowser::props(&app::Model {
-            functions,
-            ..app::Model::default()
-        })
+        tui::select::read(
+            tui::select::browser,
+            &app::Model::new(app::ModelInner {
+                functions,
+                ..app::ModelInner::default()
+            }),
+        )
         .status
     };
     assert_eq!(status(app::Functions::NotLoaded), Status::NotAttached);
@@ -222,10 +227,13 @@ fn a_filter_whose_scan_has_not_answered_is_pending_over_the_old_rows() {
     let settled = model("update", Some(0x20), &[]);
     // The reducer alone, so the scan it asks for never answers.
     let (waiting, _) = app::reduce(settled.clone(), Action::SetFilter("update_n".into()));
-    let props = SymbolBrowser::props(&waiting);
+    let props = tui::select::read(tui::select::browser, &waiting);
     assert!(props.pending);
     assert_eq!(&*props.filter, "update_n");
-    assert_eq!(props.rows, SymbolBrowser::props(&settled).rows);
+    assert_eq!(
+        props.rows,
+        tui::select::read(tui::select::browser, &settled).rows
+    );
 }
 
 /// [`model`], listing only the instrumented set, as the reducer leaves it.
@@ -237,7 +245,7 @@ fn only_instrumented(filter: &str, probes: &[(u64, Probe)]) -> app::Model {
 #[test]
 fn with_only_the_instrumented_set_on_only_it_is_listed() {
     let probes = [(0x20, Probe::On(ProbeId(0))), (0x10, Probe::Adding)];
-    let props = SymbolBrowser::props(&only_instrumented("", &probes));
+    let props = tui::select::read(tui::select::browser, &only_instrumented("", &probes));
     assert!(props.only_instrumented);
     assert!(!props.pending);
     let names: Vec<_> = props.rows.window(0, 10).map(|row| row.name).collect();
@@ -247,7 +255,7 @@ fn with_only_the_instrumented_set_on_only_it_is_listed() {
     );
     assert_eq!(props.total, 3, "the count is still of every function");
 
-    let props = SymbolBrowser::props(&model("", None, &probes));
+    let props = tui::select::read(tui::select::browser, &model("", None, &probes));
     assert!(!props.only_instrumented);
     assert_eq!(props.rows.len(), 3);
 }
@@ -415,13 +423,16 @@ fn the_range_is_the_rows_from_the_anchor_to_the_selection_in_order() {
     };
     assert_eq!(unlisted.range(), None, "an anchor that is not listed");
 
-    let props = SymbolBrowser::props(&app::Model {
-        browser: app::Browser {
-            anchor: Some(0x10),
-            ..model("", Some(0x30), &[]).browser
-        },
-        ..model("", Some(0x30), &[])
-    });
+    let props = tui::select::read(
+        tui::select::browser,
+        &app::Model::new(app::ModelInner {
+            browser: app::Browser {
+                anchor: Some(0x10),
+                ..model("", Some(0x30), &[]).browser.clone()
+            },
+            ..app::ModelInner::clone(&model("", Some(0x30), &[]))
+        }),
+    );
     assert_eq!(props.anchor, Some(0x10), "selected from the model");
     assert_eq!(props.range(), Some(0..=1));
 }
@@ -590,7 +601,7 @@ fn its_actions_are_intents_that_name_their_function() {
 fn the_filter_line_says_only_the_instrumented_set_is_listed() {
     let probes = [(0x20, Probe::On(ProbeId(0)))];
     let (drawn, _) = draw(
-        &SymbolBrowser::props(&only_instrumented("upd", &probes)),
+        &tui::select::read(tui::select::browser, &only_instrumented("upd", &probes)),
         50,
         8,
     );
@@ -604,13 +615,21 @@ fn the_filter_line_says_only_the_instrumented_set_is_listed() {
         text(&drawn)
     );
 
-    let (drawn, _) = draw(&SymbolBrowser::props(&model("upd", None, &probes)), 50, 8);
+    let (drawn, _) = draw(
+        &tui::select::read(tui::select::browser, &model("upd", None, &probes)),
+        50,
+        8,
+    );
     assert!(!row(&drawn, 1).contains("instrumented"), "{}", text(&drawn));
 }
 
 #[test]
 fn an_empty_list_of_the_instrumented_set_says_why() {
-    let (drawn, _) = draw(&SymbolBrowser::props(&only_instrumented("", &[])), 50, 8);
+    let (drawn, _) = draw(
+        &tui::select::read(tui::select::browser, &only_instrumented("", &[])),
+        50,
+        8,
+    );
     assert!(
         text(&drawn).contains("Nothing is instrumented."),
         "{}",
@@ -619,7 +638,7 @@ fn an_empty_list_of_the_instrumented_set_says_why() {
 
     let probes = [(0x10, Probe::On(ProbeId(0)))];
     let (drawn, _) = draw(
-        &SymbolBrowser::props(&only_instrumented("upd", &probes)),
+        &tui::select::read(tui::select::browser, &only_instrumented("upd", &probes)),
         50,
         8,
     );
@@ -633,7 +652,7 @@ fn an_empty_list_of_the_instrumented_set_says_why() {
 #[test]
 fn rows_show_an_x_for_each_instrumented_function_and_the_selection_reversed() {
     let probes = [(0x20, Probe::On(ProbeId(0))), (0x30, Probe::Adding)];
-    let props = SymbolBrowser::props(&model("", Some(0x20), &probes));
+    let props = tui::select::read(tui::select::browser, &model("", Some(0x20), &probes));
     let (drawn, view) = draw(&props, 40, 8);
     let text = text(&drawn);
     assert!(row(&drawn, 0).contains("Symbols · demo"), "{text}");
@@ -716,7 +735,7 @@ fn each_status_says_what_is_going_on() {
         .contains("Could not read the symbols: no file")
     );
     assert!(says(listing(&[], None)).contains("Is the binary stripped?"));
-    let filtered_out = SymbolBrowser::props(&model("zzz", None, &[]));
+    let filtered_out = tui::select::read(tui::select::browser, &model("zzz", None, &[]));
     assert!(says(filtered_out.clone()).contains("No function matches \"zzz\""));
     let searching = Props {
         pending: true,
@@ -727,7 +746,7 @@ fn each_status_says_what_is_going_on() {
 
 #[test]
 fn a_pending_filter_marks_its_count_as_unsettled() {
-    let settled = SymbolBrowser::props(&model("update", None, &[]));
+    let settled = tui::select::read(tui::select::browser, &model("update", None, &[]));
     let (drawn, _) = draw(&settled, 40, 8);
     assert!(row(&drawn, 1).contains("2 of 3"), "{}", text(&drawn));
     let pending = Props {
@@ -745,7 +764,7 @@ fn only_a_filter_changes_which_functions_the_rows_hold() {
     use uniflow::{Read, Write};
 
     let state = uniflow::State::new(model("", Some(0x10), &[]));
-    let props = SymbolBrowser::zoom(&state.reader());
+    let props = tui::select::browser(&state.reader());
     let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = changes.clone();
     props.watch(move |_| {
@@ -755,14 +774,14 @@ fn only_a_filter_changes_which_functions_the_rows_hold() {
 
     // A poll's worth of change: a notice. Nothing the browser shows.
     let mut model = state.get();
-    model.notice = Some(app::Notice::warning("elsewhere"));
+    std::sync::Arc::make_mut(&mut model).notice = Some(app::Notice::warning("elsewhere"));
     state.set(model.clone());
     assert_eq!(changed(), 0);
 
     // Moving the selection and instrumenting change the props, but the rows
     // go on sharing one function list and one scan's answer.
     let before = model.browser.shown.clone();
-    model.phase = app::Phase::Idle;
+    std::sync::Arc::make_mut(&mut model).phase = app::Phase::Idle;
     let model = support::apply(
         model,
         [
@@ -786,7 +805,7 @@ fn only_a_filter_changes_which_functions_the_rows_hold() {
 
 #[test]
 fn mounted_a_page_key_reads_the_last_draw_and_typing_filters_the_list() {
-    let ui = Harness::<SymbolBrowser>::new(model("", Some(0x10), &[]));
+    let ui = Harness::<SymbolBrowser>::new(model("", Some(0x10), &[]), tui::select::browser);
     // Box, filter line and column header leave two rows of list.
     ui.draw(40, 6);
     assert!(ui.press(KeyCode::PageDown));
@@ -820,8 +839,8 @@ fn mounted_a_page_key_reads_the_last_draw_and_typing_filters_the_list() {
 #[test]
 fn mounted_a_range_is_extended_toggled_as_one_batch_and_dropped_by_a_filter() {
     let mut start = model("", Some(0x10), &[]);
-    start.phase = app::Phase::Idle;
-    let ui = Harness::<SymbolBrowser>::new(start);
+    std::sync::Arc::make_mut(&mut start).phase = app::Phase::Idle;
+    let ui = Harness::<SymbolBrowser>::new(start, tui::select::browser);
     ui.draw(40, 8);
     for _ in 0..2 {
         assert!(ui.press(KeyCode::Char('J')));
@@ -886,5 +905,14 @@ fn a_paste_goes_on_the_end_of_the_filter_while_it_is_being_typed_into() {
     assert_eq!(
         SymbolBrowser::on_paste(&editing, &View::default(), "date\r\n"),
         Some(BrowserAction::SetFilter("update".into()))
+    );
+}
+
+#[test]
+fn a_recordings_polls_do_not_reach_its_props() {
+    let (recording, polled) = support::recording_and_polled();
+    assert_eq!(
+        support::props_changes(tui::select::browser, recording, [polled]),
+        0
     );
 }

@@ -125,3 +125,47 @@ pub fn with_kind(mut key: KeyEvent, kind: crossterm::event::KeyEventKind) -> Key
     key.kind = kind;
     key
 }
+
+/// How many times `select`'s props changed as the model went from `start` through
+/// each of `then`, in turn, under `select`'s reader.
+pub fn props_changes<P: uniflow::Value>(
+    select: harness::Select<P>,
+    start: app::Model,
+    then: impl IntoIterator<Item = app::Model>,
+) -> usize {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use uniflow::{Read, Write};
+
+    let state = uniflow::State::new(start);
+    let props = select(&state.reader());
+    let changes = std::sync::Arc::new(AtomicUsize::new(0));
+    let counted = changes.clone();
+    props.watch(move |_| {
+        counted.fetch_add(1, Ordering::Relaxed);
+    });
+    for model in then {
+        state.set(model);
+    }
+    changes.load(Ordering::Relaxed)
+}
+
+/// A recording, and the same recording a poll later: only its capture has
+/// moved on, by a thread state.
+pub fn recording_and_polled() -> (app::Model, app::Model) {
+    let recording = recorded(vec![], 0, false);
+    let later = recorded(
+        vec![acquisition::testing::Scripted::ThreadState {
+            thread: 259,
+            timestamp: 1_000_000,
+            state: acquisition::RunState::Running,
+        }],
+        0,
+        false,
+    );
+    assert_ne!(recording.capture, later.capture, "the poll moved it on");
+    let polled = app::Model::new(app::ModelInner {
+        capture: later.capture.clone(),
+        ..app::ModelInner::clone(&recording)
+    });
+    (recording, polled)
+}

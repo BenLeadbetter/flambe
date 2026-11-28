@@ -2,10 +2,12 @@
 //!
 //! A component sees the application through two things only:
 //!
-//! * **its props going down**, a [`Reader`](uniflow::Reader) zoomed out of the model's
-//!   `Reader<Model>`. Props are stored values (plain data, `Arc`, `rpds`), so a
-//!   change is noticed by a cheap `==` and nothing is redrawn for a model change
-//!   the component does not show;
+//! * **its props going down**, a [`Reader`](uniflow::Reader) it is mounted
+//!   on. Props are stored values (plain data, `Arc`, `rpds`), so a change is
+//!   noticed by a cheap `==`. A component does not know where its props come
+//!   from: the root's are selected from the model ([`crate::select`]), and a
+//!   composite such as the [`Tab`](crate::tab::Tab) mounts each child on a zoom
+//!   of its own;
 //! * **its own actions going up**, through a [`Context`](uniflow::Context) mapped onto the
 //!   store's. A component action becomes an [`Intent`](flambe_app::Intent), never an arbitrary
 //!   [`Action`](flambe_app::Action), so a component can ask for nothing a remote client cannot.
@@ -55,20 +57,6 @@ pub trait Component {
     /// A component whose `render` moves by itself, such as a spinner advanced
     /// in its view, cannot be cached.
     const CACHED: bool = false;
-
-    /// The selector: the part of the model this component shows.
-    fn props(model: &app::Model) -> Self::Props;
-
-    /// The zoom: a reader of this component's props.
-    ///
-    /// uniflow recomputes a derived reader on every model change and stops
-    /// propagating when the result is `==` to the last one. A component whose
-    /// props are expensive to build overrides this to zoom in two stages: a
-    /// cheap select of its inputs, then the costly `map`, which then reruns
-    /// only when those inputs change.
-    fn zoom(model: &uniflow::Reader<app::Model>) -> uniflow::Reader<Self::Props> {
-        model.map(|m| Self::props(&m))
-    }
 
     /// The part of the props the base layer reads.
     fn key(props: &Self::Props) -> Self::Key;
@@ -129,8 +117,8 @@ impl From<NoAction> for app::Intent {
     }
 }
 
-/// A component wired to a store: its zoomed reader, its mapped context and its
-/// view. The only place a component meets uniflow.
+/// A component wired to a store: the reader of its props, its mapped context
+/// and its view. The only place a component meets uniflow.
 pub struct Mounted<C: Component, D: uniflow::Deps = ()> {
     props: uniflow::Reader<C::Props>,
     context: uniflow::Context<C::Action, D>,
@@ -148,12 +136,14 @@ struct Drawn<K> {
 }
 
 impl<C: Component, D: uniflow::Deps> Mounted<C, D> {
+    /// Mount the component on `props`, dispatching what it asks for into
+    /// `context` as the store's actions.
     pub fn new(
-        model: &uniflow::Reader<app::Model>,
+        props: uniflow::Reader<C::Props>,
         context: &uniflow::Context<app::Action, D>,
     ) -> Self {
         Mounted {
-            props: C::zoom(model),
+            props,
             context: context.map(|action: C::Action| app::Action::from(action.into())),
             view: RefCell::new(C::View::default()),
             drawn: RefCell::new(None),
@@ -225,19 +215,6 @@ impl<C: Component, D: uniflow::Deps> Mounted<C, D> {
     pub fn view<T>(&self, f: impl FnOnce(&C::View) -> T) -> T {
         f(&self.view.borrow())
     }
-}
-
-/// Draw a component straight from a model, with a fresh view, and return the
-/// view the draw left behind. What remote control's `screen` uses, and what a
-/// test of `render` can use when it starts from a model.
-pub fn render_model<C: Component>(
-    model: &app::Model,
-    frame: &mut ratatui::Frame,
-    area: Rect,
-) -> C::View {
-    let mut view = C::View::default();
-    draw_props::<C>(&C::props(model), &mut view, frame, area);
-    view
 }
 
 /// Draw both layers from props, uncached: [`render`](Component::render), then

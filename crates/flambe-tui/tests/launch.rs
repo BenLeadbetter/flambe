@@ -46,31 +46,37 @@ fn draw(props: &Props, width: u16, height: u16) -> ratatui::buffer::Buffer {
 
 #[test]
 fn props_are_the_launch_config_and_where_its_program_is() {
-    let model = app::Model {
+    let model = app::Model::new(app::ModelInner {
         launch: config(),
         focus: app::Pane::Launch,
-        ..app::Model::default()
-    };
-    let props = LaunchPanel::props(&model);
+        ..app::ModelInner::default()
+    });
+    let props = tui::select::read(tui::select::launch, &model);
     assert_eq!(props.launch, config());
     assert_eq!(props.field, LaunchField::Program);
     assert!(props.focused);
     assert_eq!(props.run, Run::Ready);
 
     assert_eq!(
-        LaunchPanel::props(&app::Model::default()).run,
+        tui::select::read(tui::select::launch, &app::Model::default()).run,
         Run::NoProgram
     );
-    let exited = app::Model {
+    let exited = app::Model::new(app::ModelInner {
         phase: app::Phase::Exited { pid: 7 },
-        ..model.clone()
-    };
-    assert_eq!(LaunchPanel::props(&exited).run, Run::Exited);
-    let launching = app::Model {
+        ..app::ModelInner::clone(&model)
+    });
+    assert_eq!(
+        tui::select::read(tui::select::launch, &exited).run,
+        Run::Exited
+    );
+    let launching = app::Model::new(app::ModelInner {
         phase: app::Phase::Launching,
-        ..model
-    };
-    assert_eq!(LaunchPanel::props(&launching).run, Run::Launching);
+        ..app::ModelInner::clone(&model)
+    });
+    assert_eq!(
+        tui::select::read(tui::select::launch, &launching).run,
+        Run::Launching
+    );
 }
 
 #[test]
@@ -270,11 +276,14 @@ fn a_paste_goes_on_the_end_of_the_draft_as_one_line() {
 
 #[test]
 fn mounted_a_pasted_path_is_kept_through_the_store() {
-    let ui = Harness::<LaunchPanel>::new(app::Model {
-        focus: app::Pane::Launch,
-        tab: app::Tab::Launch,
-        ..app::Model::default()
-    });
+    let ui = Harness::<LaunchPanel>::new(
+        app::Model::new(app::ModelInner {
+            focus: app::Pane::Launch,
+            tab: app::Tab::Launch,
+            ..app::ModelInner::default()
+        }),
+        tui::select::launch,
+    );
     assert!(!ui.paste("/bin/ls"), "not editing yet");
     assert!(ui.press(KeyCode::Enter));
     ui.settle();
@@ -290,12 +299,15 @@ fn mounted_a_pasted_path_is_kept_through_the_store() {
 
 #[test]
 fn mounted_a_field_is_edited_and_kept_through_the_store() {
-    let ui = Harness::<LaunchPanel>::new(app::Model {
-        launch: config(),
-        focus: app::Pane::Launch,
-        tab: app::Tab::Launch,
-        ..app::Model::default()
-    });
+    let ui = Harness::<LaunchPanel>::new(
+        app::Model::new(app::ModelInner {
+            launch: config(),
+            focus: app::Pane::Launch,
+            tab: app::Tab::Launch,
+            ..app::ModelInner::default()
+        }),
+        tui::select::launch,
+    );
     ui.draw(60, 9);
 
     assert!(ui.press(KeyCode::Char('j')));
@@ -345,5 +357,22 @@ fn a_field_too_long_for_the_panel_shows_its_end() {
         !row(&drawn, 2).contains("demo-target"),
         "no wrap: {}",
         text(&drawn)
+    );
+}
+
+#[test]
+fn its_props_follow_the_launch_config_and_where_its_program_is_only() {
+    let (recording, polled) = support::recording_and_polled();
+    assert_eq!(
+        support::props_changes(tui::select::launch, recording.clone(), [polled.clone()]),
+        0
+    );
+    let configured = app::Model::new(app::ModelInner {
+        launch: config(),
+        ..app::ModelInner::clone(&polled)
+    });
+    assert_eq!(
+        support::props_changes(tui::select::launch, recording, [configured]),
+        1
     );
 }

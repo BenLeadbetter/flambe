@@ -82,16 +82,6 @@ impl Component for LaunchPanel {
     type View = ();
     type Key = ();
 
-    fn props(model: &app::Model) -> Props {
-        Props {
-            launch: model.launch.clone(),
-            field: model.launch_panel.field,
-            draft: model.launch_panel.draft.clone(),
-            focused: model.focus == app::Pane::Launch,
-            run: run(model),
-        }
-    }
-
     fn key(_: &Self::Props) {}
 
     /// While a field is being typed into, every plain key is text. Otherwise
@@ -146,14 +136,15 @@ impl Component for LaunchPanel {
     }
 }
 
-/// Where the launch config's program is, from the model.
-fn run(model: &app::Model) -> Run {
-    match model.phase {
+/// Where the launch config's program is: from the phase, whether a program
+/// is set, and whether the target is one Flambé launched.
+pub fn run(phase: app::Phase, program: bool, launched: bool) -> Run {
+    match phase {
         app::Phase::Launching => Run::Launching,
         app::Phase::Exited { .. } => Run::Exited,
-        app::Phase::Detached if model.launch.program.is_empty() => Run::NoProgram,
+        app::Phase::Detached if !program => Run::NoProgram,
         app::Phase::Detached => Run::Ready,
-        _ if model.launched() => Run::Running,
+        _ if launched => Run::Running,
         _ => Run::Attached,
     }
 }

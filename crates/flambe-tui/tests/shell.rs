@@ -31,18 +31,18 @@ fn recording() -> app::Model {
 
 fn screen(model: &app::Model) -> String {
     text(&buffer(100, 10, |f, _| {
-        tui::shell::draw(f, model);
+        tui::shell::draw(f, &tui::select::shell_of(model));
     }))
 }
 
 #[test]
 fn the_shell_stacks_lanes_over_a_footer_of_notice_status_and_keys() {
-    let model = app::Model {
+    let model = app::Model::new(app::ModelInner {
         notice: Some(app::Notice::error(
             "could not attach to pid 1: no such process",
         )),
-        ..app::Model::default()
-    };
+        ..app::ModelInner::default()
+    });
     let text = screen(&model);
     let lines: Vec<&str> = text.lines().collect();
     assert!(lines[0].starts_with(" Threads"), "{text}");
@@ -98,7 +98,7 @@ fn remote_controls_screen_is_the_shells_drawing() {
 fn mounted() -> (uniflow::State<app::Model>, Sent, Shell) {
     let sent = Sent::new();
     let state = uniflow::State::new(app::Model::default());
-    let shell = Shell::new(state.reader(), sent.context());
+    let shell = Shell::new(tui::select::shell(&state.reader()), sent.context());
     (state, sent, shell)
 }
 
@@ -270,10 +270,10 @@ fn the_launch_panel_takes_the_tabs_place_and_its_typing_comes_first() {
     use uniflow::Write;
 
     let model = support::apply(
-        app::Model {
+        app::Model::new(app::ModelInner {
             launch: app::launch::spec("/bin/demo", &[] as &[&str], None, &[] as &[&str]).unwrap(),
-            ..app::Model::default()
-        },
+            ..app::ModelInner::default()
+        }),
         [Action::Focus(Pane::Launch)],
     );
     let text = tui::screen_text(&model, 100, 20);

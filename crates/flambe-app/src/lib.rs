@@ -34,7 +34,8 @@ pub use callstack::{CallStack, FrameRef};
 pub use deps::{Clipboard, Deps, FunctionSource};
 pub use intent::Intent;
 pub use model::{
-    Function, Functions, Model, Notice, Pane, Phase, Probe, Severity, Tab, Target, TargetKind,
+    Function, Functions, Model, ModelInner, Notice, Pane, Phase, Probe, Severity, Tab, Target,
+    TargetKind,
 };
 pub use reducer::{Command, POLL_INTERVAL, reduce, reducer};
 

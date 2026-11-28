@@ -181,7 +181,7 @@ fn mounted_it_lists_the_keys_of_whichever_pane_has_the_focus() {
     use app::{Action, Model};
     use support::harness::Harness;
 
-    let ui = Harness::<KeyBar>::new(Model::default());
+    let ui = Harness::<KeyBar>::new(Model::default(), tui::select::keys);
     assert!(row(&ui.draw(100, 1), 0).contains("[T] timeline"));
 
     ui.apply([Action::Focus(Pane::Timeline)]);
@@ -257,5 +257,23 @@ fn the_bar_says_space_runs_or_runs_again_and_x_kills() {
     assert!(
         typing.starts_with("typing  [enter] done  [esc] cancel"),
         "{typing}"
+    );
+}
+
+#[test]
+fn its_props_follow_what_the_bar_shows_and_not_a_recordings_polls() {
+    let (recording, polled) = support::recording_and_polled();
+    assert_eq!(
+        support::props_changes(tui::select::keys, recording.clone(), [polled.clone()]),
+        0,
+        "a poll moves the capture on, but not what the bar says"
+    );
+    let focused = app::Model::new(app::ModelInner {
+        focus: app::Pane::Timeline,
+        ..app::ModelInner::clone(&polled)
+    });
+    assert_eq!(
+        support::props_changes(tui::select::keys, recording, [focused]),
+        1
     );
 }

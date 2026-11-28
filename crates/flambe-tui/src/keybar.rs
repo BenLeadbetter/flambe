@@ -62,27 +62,6 @@ impl Component for KeyBar {
     type View = ();
     type Key = ();
 
-    fn props(model: &app::Model) -> Props {
-        let recording = model.phase.is_recording();
-        Props {
-            attached: model.target.is_some(),
-            listed: model.functions.loaded().is_some(),
-            editing: model.browser.editing,
-            editing_launch: model.launch_panel.draft.is_some(),
-            can_launch: model.phase.is_unattached() && !model.launch.program.is_empty(),
-            exited: matches!(model.phase, app::Phase::Exited { .. }),
-            can_kill: model.launched(),
-            recording,
-            frozen: !recording
-                && model
-                    .capture
-                    .as_ref()
-                    .is_some_and(|c| c.is_frozen() && !c.calls().is_empty()),
-            focus: model.focus,
-            selected: model.call_stack.is_some(),
-        }
-    }
-
     /// Only a press of `space` counts. With the kitty keyboard protocol a
     /// terminal also reports releases and repeats, and neither may freeze what
     /// the press started.

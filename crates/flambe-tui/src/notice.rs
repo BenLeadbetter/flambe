@@ -13,10 +13,6 @@ impl Component for NoticeLine {
     type View = ();
     type Key = ();
 
-    fn props(model: &app::Model) -> Option<app::Notice> {
-        model.notice.clone()
-    }
-
     fn key(_: &Self::Props) {}
 
     fn on_key(_: &Option<app::Notice>, _: &(), _: crossterm::event::KeyEvent) -> Option<NoAction> {

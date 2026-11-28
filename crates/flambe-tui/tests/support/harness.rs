@@ -71,6 +71,9 @@ impl Sent {
     }
 }
 
+/// A selector of props from the model, such as `flambe_tui::select::browser`.
+pub type Select<P> = fn(&uniflow::Reader<app::Model>) -> uniflow::Reader<P>;
+
 /// One component, mounted over a model the test controls.
 pub struct Harness<C: Component> {
     state: uniflow::State<app::Model>,
@@ -79,10 +82,11 @@ pub struct Harness<C: Component> {
 }
 
 impl<C: Component> Harness<C> {
-    pub fn new(model: app::Model) -> Harness<C> {
+    /// Mount the component on `select`'s props of `model`.
+    pub fn new(model: app::Model, select: Select<C::Props>) -> Harness<C> {
         let sent = Sent::new();
         let state = uniflow::State::new(model);
-        let mounted = Mounted::new(&state.reader(), &sent.context());
+        let mounted = Mounted::new(select(&state.reader()), &sent.context());
         Harness {
             state,
             sent,

@@ -71,18 +71,18 @@ async fn space_records_and_space_freezes_through_the_real_session() {
 
     store.dispatch(Action::Attach(4242));
     let model = wait_until(&store, "the attach", |m| m.phase == Phase::Idle).await;
-    assert_eq!(model.target.map(|t| t.pid), Some(4242));
+    assert_eq!(model.target.clone().map(|t| t.pid), Some(4242));
 
     store.dispatch(Action::ToggleRecording);
     let model = wait_until(&store, "two snapshots", |m| {
         m.phase.is_recording() && m.capture.as_ref().is_some_and(|c| c.generation() >= 2)
     })
     .await;
-    let recording = model.capture.unwrap().id();
+    let recording = model.capture.clone().unwrap().id();
 
     store.dispatch(Action::ToggleRecording);
     let model = wait_until(&store, "the freeze", |m| m.phase == Phase::Idle).await;
-    let frozen = model.capture.expect("a frozen capture");
+    let frozen = model.capture.clone().expect("a frozen capture");
     assert_eq!(frozen.id(), recording);
     assert!(frozen.is_frozen());
     assert_eq!(
@@ -120,7 +120,7 @@ async fn recording_again_makes_a_new_capture() {
         .await;
         store.dispatch(Action::ToggleRecording);
         let model = wait_until(&store, "the freeze", |m| m.phase == Phase::Idle).await;
-        ids.push(model.capture.unwrap().id());
+        ids.push(model.capture.clone().unwrap().id());
     }
     assert_ne!(ids[0], ids[1]);
 }
@@ -140,7 +140,7 @@ async fn a_failed_attach_is_a_notice_not_a_crash() {
     store.dispatch(Action::Attach(1));
     let model = wait_until(&store, "the failure", |m| m.notice.is_some()).await;
     assert_eq!(model.phase, Phase::Detached);
-    let notice = model.notice.unwrap();
+    let notice = model.notice.clone().unwrap();
     assert_eq!(notice.severity, Severity::Error);
     assert!(
         notice.message.contains("no such process"),
@@ -158,7 +158,7 @@ async fn quitting_mid_recording_detaches_and_finishes() {
     wait_until(&store, "recording", |m| m.phase.is_recording()).await;
 
     store.dispatch(Action::Quit);
-    wait_until(&store, "the detach", Model::finished).await;
+    wait_until(&store, "the detach", |m: &Model| m.finished()).await;
 }
 
 /// Issue #1: the target exiting mid-recording ends the session, keeps what was
@@ -180,15 +180,15 @@ async fn the_target_exiting_mid_recording_ends_the_session_and_keeps_the_capture
     let model = wait_until(&store, "the session to end", |m| m.phase == Phase::Detached).await;
 
     assert!(model.target.is_none());
-    let notice = model.notice.expect("a notice");
+    let notice = model.notice.clone().expect("a notice");
     assert_eq!(notice.severity, Severity::Error);
     assert!(notice.message.contains("has exited"), "{}", notice.message);
-    let capture = model.capture.expect("the capture is kept");
+    let capture = model.capture.clone().expect("the capture is kept");
     assert!(capture.is_frozen());
     assert_eq!(capture.counts().thread_switches, 3);
 
     store.dispatch(Action::Quit);
-    wait_until(&store, "the quit", Model::finished).await;
+    wait_until(&store, "the quit", |m: &Model| m.finished()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -236,7 +236,7 @@ async fn attaching_reads_the_functions_and_i_instruments_one_on_the_session() {
     .await;
 
     store.dispatch(Action::Quit);
-    wait_until(&store, "the quit", Model::finished).await;
+    wait_until(&store, "the quit", |m: &Model| m.finished()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -289,7 +289,7 @@ async fn a_batch_puts_a_probe_on_each_function_and_takes_them_all_off() {
     .await;
 
     store.dispatch(Action::Quit);
-    wait_until(&store, "the quit", Model::finished).await;
+    wait_until(&store, "the quit", |m: &Model| m.finished()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -356,7 +356,7 @@ async fn a_filter_is_scanned_off_the_store_and_its_answer_arrives_in_two_parts()
     assert_eq!(model.browser.selected, Some(BASE + 12_300));
 
     store.dispatch(Action::Quit);
-    wait_until(&store, "the quit", Model::finished).await;
+    wait_until(&store, "the quit", |m: &Model| m.finished()).await;
 }
 
 /// The function `offset` into the fake target's module.
@@ -504,13 +504,13 @@ async fn a_launched_program_is_recorded_until_it_exits() {
     })
     .await;
     assert_eq!(model.notice, None);
-    let capture = model.capture.expect("the run's capture");
+    let capture = model.capture.clone().expect("the run's capture");
     assert!(capture.is_frozen());
     assert_eq!(capture.counts().thread_switches, 3);
     assert!(model.instrumented.values().all(|p| *p == Probe::Chosen));
 
     store.dispatch(Action::Quit);
-    wait_until(&store, "the quit", Model::finished).await;
+    wait_until(&store, "the quit", |m: &Model| m.finished()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -541,7 +541,7 @@ async fn a_launched_program_is_killed_with_its_capture_kept() {
     })
     .await;
     assert_eq!(model.notice, None);
-    assert!(model.capture.expect("its capture").is_frozen());
+    assert!(model.capture.clone().expect("its capture").is_frozen());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -565,7 +565,10 @@ async fn a_launch_that_fails_says_why() {
     store.dispatch(Action::Launch);
     let model = wait_until(&store, "the failure", |m| m.notice.is_some()).await;
     assert_eq!(model.phase, Phase::Detached);
-    assert_eq!(model.notice.map(|n| n.severity), Some(Severity::Error));
+    assert_eq!(
+        model.notice.clone().map(|n| n.severity),
+        Some(Severity::Error)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -620,7 +623,7 @@ async fn copy_puts_the_text_on_the_clipboard_through_the_effect() {
     store.dispatch(Action::Copy("update_scene".into()));
     let model = wait_until(&store, "the copy", |m| m.notice.is_some()).await;
     assert_eq!(*copied.lock().unwrap(), ["update_scene"]);
-    let notice = model.notice.expect("a notice");
+    let notice = model.notice.clone().expect("a notice");
     assert_eq!(notice.severity, Severity::Info);
     assert_eq!(&*notice.message, "Copied update_scene");
 }

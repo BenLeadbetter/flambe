@@ -95,15 +95,6 @@ impl Component for CallStackTab {
     type View = View;
     type Key = ();
 
-    /// Cheap: the stack was built when the call was selected, and is shared.
-    fn props(model: &app::Model) -> Props {
-        Props {
-            stack: model.call_stack.clone(),
-            instrumented: model.instrumented.clone(),
-            focused: model.focus == app::Pane::CallStack,
-        }
-    }
-
     fn key(_: &Props) {}
 
     /// Only with the focus.
