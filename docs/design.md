@@ -341,18 +341,22 @@ convention was not a tax here; it removed a real leak.
 ### UI components
 
 Every piece of the TUI is a **component** (`flambe_tui::Component`, policy in
-[crates/flambe-tui/README.md](../crates/flambe-tui/README.md)). It meets the store at two
-uniflow types only:
+[crates/flambe-tui/README.md](../crates/flambe-tui/README.md)). It meets the rest of the
+program at two uniflow types only, and `flambe-tui` never sees the model or the store:
 
 - **props going down**: the `Reader` of its props it is mounted on, holding stored
-  values (`Arc`, `rpds`). The props form a tree: the root's are selected from the
-  model, and a composite (the shell, the tab area) mounts each child on a zoom of its
-  own;
-- **its own action enum going up**: mapped through `Intent` onto the store's `Action`
-  with `Context::map`, so a component can ask for nothing a remote client cannot.
+  values (`Arc`, `rpds`). The props form a tree: the binary selects the root's from
+  the model (`crates/flambe/src/select.rs`, the one place that knows both the app and
+  the UI; `flambe-app` knows no UI), and a composite (the shell, the tab area) mounts
+  each child on a zoom of its own;
+- **its own action enum going up**: mapped onto an `Intent` with `Context::map`, so a
+  component can ask for nothing a remote client cannot. The binary maps intents onto
+  the store's actions.
 
 Key handling and drawing are pure functions of the props. So every component is
-tested exhaustively from a props value, with no store or backend. E2E tests over the
+tested exhaustively from a props value, mounted on a `uniflow::State` of props with its
+intents recorded, with no store or backend, and benchmarked the same way
+(`crates/flambe-tui/benches/components.rs`). E2E tests over the
 socket then assert on the model, not the screen. Props are rebuilt only when a part of
 the model they are built from changes, so a 30 Hz recording poll rebuilds only the
 props that show the capture. The model is a shared value (`Model = Arc<ModelInner>`):

@@ -931,6 +931,7 @@ dependencies = [
 name = "flambe-tui"
 version = "0.1.0"
 dependencies = [
+ "criterion",
  "crossterm",
  "flambe-acquisition",
  "flambe-app",

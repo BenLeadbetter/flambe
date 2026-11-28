@@ -1,6 +1,6 @@
 [package]
 name = "flambe-tui"
-description = "Flambé's terminal frontend: ratatui widgets over the flambe-app model."
+description = "Flambé's terminal frontend: ratatui components, each mounted on a reader of its props."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -21,3 +21,8 @@ crossterm = { workspace = true }
 
 [dev-dependencies]
 flambe-acquisition = { workspace = true, features = ["testing"] }
+criterion = { workspace = true }
+
+[[bench]]
+name = "components"
+harness = false

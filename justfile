@@ -19,6 +19,10 @@ test:
 bench *args:
     cargo bench -p flambe-acquisition --bench host {{args}}
 
+# Run the UI components' benchmarks; e.g. `just bench-tui -- timeline`, or `-- --save-baseline main` then `-- --baseline main`
+bench-tui *args:
+    cargo bench -p flambe-tui --bench components {{args}}
+
 # Stream Flambé's own logs from the macOS unified log
 log:
     log stream --level debug --predicate 'subsystem == "dev.flambe"'

@@ -1,22 +1,29 @@
 # flambe-tui
 
-Flambé's terminal frontend: ratatui components over the `flambe-app` model.
+Flambé's terminal frontend: ratatui components, each mounted on a reader of its props.
+
+This file is the policy and why. How to add a component, test it and benchmark it is in
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## The component policy
 
 Every piece of the UI is a **component**: a type implementing
-[`Component`](src/component.rs). A component meets the application at exactly two
-points, both uniflow types:
+[`Component`](src/component.rs). A component meets the rest of the program at exactly
+two points, both uniflow types:
 
 ```text
-   store                                          component
-  ┌──────────────┐   Reader<Model>.map(props)   ┌─────────────────────────┐
-  │ Model        │ ───────────────────────────▶ │ Props   (a stored value)│
-  │              │                              │   on_key(props, key)    │
-  │ Action ◀─────┼── Intent ◀── Context.map ◀── │   render(props, frame)  │
-  └──────────────┘                              │ Action  (its own enum)  │
-                                                └─────────────────────────┘
+   its parent (or the binary)                       component
+  ┌────────────────────────┐   Reader<Props>     ┌─────────────────────────┐
+  │ props, as a value      │ ──────────────────▶ │ Props   (a stored value)│
+  │                        │                     │   on_key(props, key)    │
+  │ Intent ◀───────────────┼── Context.map ◀──── │   render(props, frame)  │
+  └────────────────────────┘                     │ Action  (its own enum)  │
+                                                 └─────────────────────────┘
 ```
+
+This crate never sees the model, the reducer or the store. The binary maps the model to
+the root's props (`crates/flambe/src/select.rs`) and the intents onto the store's
+actions; `flambe-app` knows nothing of any UI.
 
 - **Data goes down as props.** A component declares a `Props` type and is mounted
   on a `Reader<Props>` (`Mounted::new(props, context)`). It does not know where its
@@ -32,10 +39,9 @@ points, both uniflow types:
   on screen, and finding the selected row is a binary search.
 - **Actions go up as the component's own enum.** Each component declares an `Action`
   enum of what it can ask for, and `impl From<ItsAction> for Intent`. `Mounted` maps a
-  component action through `Intent` onto the store's `Action` with uniflow's
-  `Context::map`. Going through `Intent` means a component can ask for nothing a remote
-  client cannot, and can never forge a result such as `Attached`. A component that asks
-  for nothing uses `NoAction`.
+  component action onto an `Intent` with uniflow's `Context::map`. An intent is all a
+  component can send, so it can ask for nothing a remote client cannot, and can never
+  forge a result such as `Attached`. A component that asks for nothing uses `NoAction`.
 - **Actions are explicit.** A component resolves a key against its props before it
   dispatches, so its action names its target, such as "instrument the function at
   `0x1000`" rather than "instrument the selected row". Actions then replay exactly and
@@ -45,25 +51,19 @@ points, both uniflow types:
 - **`View` is layout only.** It holds what the last draw learned that a key needs, such
   as how many columns the lanes were drawn across. It is never model state.
 
-**Props are a tree of values.** `select` maps the model to the root's props
-(`select::shell`), and a composite mounts each child on a zoom of its own:
+**Props are a tree of values.** The binary's `select::shell` maps the model to the
+root's props, and a composite mounts each child on a zoom of its own:
 `Model → shell::Props → tab::Props → (launch::Props, browser::Props,
-callstack::Props)`. `select` is the only code in the UI that sees the model. Each
-selector zooms into the parts of the model it shows with a lens
-(`part!(phase)`, `uniflow::field!` through the model's `Arc`), narrows a part to what
-it reads of it (`.map(|t| t.is_some())`), and composes the props with `uniflow::with`.
-uniflow rebuilds a derived reader only when a reader it is built from changed, and
-stops when the result is `==` to the last one: while recording the model changes at
-about 30 Hz, and a poll that moves the capture on never reaches the key bar's props.
-Never `model.map(..)` of the whole model: that reruns on every change.
-`select::read(select::browser, &model)` reads a selector's props once from a plain
-model, as remote control's `screen` (`select::shell_of`) and the tests do.
+callstack::Props)`. A selector zooms into each part of the model it shows with a lens,
+narrows it to what it reads of it, and composes the props with `uniflow::with`. uniflow
+rebuilds a derived reader only when a reader it is built from changed, and stops when
+the result is `==` to the last one: while recording the model changes at about 30 Hz,
+and a poll that moves the capture on never reaches the key bar's props.
 
 A parent's props hold each child's in an `Arc` (unless they are as small as one), and
 the child is mounted with `Mounted::shared` on a zoom of that `Arc`: every child's zoom
 is handed a copy of its parent's props, which then costs a reference per child, and a
-child's props are never copied to hand them over. `select` zooms each part of the
-model once (`Parts`) and every selector reads those.
+child's props are never copied to hand them over.
 
 **A costly draw is cached, under a cheap overlay.** A draw has two layers: `render`
 draws the base and `overlay` draws over it. A component whose base is costly sets
@@ -83,38 +83,12 @@ remote client sees exactly what the terminal shows.
 
 ## Testing
 
-A component is tested completely at its own boundary, with no store, no backend and no
-process. Each component has a file in `tests/` covering:
-
-1. **Its selector**, against models built by the real reducer (see `tests/support`):
-   what it selects, and that a change it shows reaches its props and one it does not
-   show does not (`support::props_changes`).
-2. **`on_key`**, for every key it takes, every key it must ignore, and every
-   props-dependent case.
-3. **`render`**, into ratatui's `TestBackend`, asserting on text, colour and modifiers.
-4. **`From<Action> for Intent`**, mapping each action to the intent it becomes.
-5. **Mounted**, on [`Harness`](tests/support/harness.rs): the component mounted on its
-   selector's props of a `uniflow::State<Model>` the test changes underneath it, and
-   dispatching into a context that records what it is sent. This covers what the pure
-   tests cannot: a key that reads the layout of the last draw (a zoom works out where
-   to go from what was drawn), the reader updating with no key pressed, and the exact
-   store `Action` a key ends as, after the mapping through `Intent`.
-
-uniflow's `Context` is made only by a store, so the recording context (`Sent`) is a
-store that reduces nothing and writes each action down. `tests/shell.rs` and
-`tests/tab.rs` use it too, for the layout and the key routing of the composites.
+A component is tested completely at its own boundary: it is given props and its intents
+are checked, with no store, no backend and no process. The how is in
+[CONTRIBUTING.md](CONTRIBUTING.md#testing-a-component).
 
 **This is why E2E tests do not test the UI.** The tests in `crates/flambe/tests/` drive
 the real binary over its socket and assert on the **model**. The UI is covered here,
-exhaustively, across the props and action boundary. Some older E2E tests still read the
-`screen` as a smoke check. Don't add new ones.
-
-## Adding a component
-
-1. Add a module with a marker type, `Props`, an `Action` enum (or `NoAction`) and a
-   `View` (or `()`), and implement `Component`.
-2. Add a `tests/<component>.rs` covering the four points above.
-3. Add its selector to `select`, its props to its parent's, and mount it in its
-   parent (the `Shell` or a composite such as the `Tab`) on a zoom of the parent's
-   props. Give it an area, and decide where it comes in the key order. A component
-   that takes free text, such as a filter being edited, goes first.
+exhaustively, across the props and intent boundary, and what each selector selects is
+tested beside it in the binary. Some older E2E tests still read the `screen` as a smoke
+check. Don't add new ones.
