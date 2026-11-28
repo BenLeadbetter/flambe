@@ -35,9 +35,9 @@ fn model(pane: app::Pane) -> app::Model {
 }
 
 /// The tab area mounted on a props state the test controls.
-fn mounted(props: Props) -> (uniflow::State<Props>, Sent, Tab) {
+fn mounted(props: Props) -> (uniflow::State<Arc<Props>>, Sent, Tab) {
     let sent = Sent::new();
-    let state = uniflow::State::new(props);
+    let state = uniflow::State::new(Arc::new(props));
     let tab = Tab::new(&state.reader(), &sent.context());
     (state, sent, tab)
 }
@@ -64,7 +64,7 @@ fn it_draws_the_child_shown_and_follows_its_props() {
     let launch = drawn(&tab);
     assert!(row(&launch, 0).contains("Launch"), "{}", text(&launch));
 
-    state.set(props(&model(app::Pane::Browser)));
+    state.set(Arc::new(props(&model(app::Pane::Browser))));
     let symbols = drawn(&tab);
     assert!(row(&symbols, 0).contains("Symbols"), "{}", text(&symbols));
 }
@@ -92,7 +92,7 @@ fn keys_reach_the_focused_child_and_a_field_being_typed_into_first() {
         model(app::Pane::Launch),
         [Action::EditLaunch(LaunchField::Program)],
     );
-    state.set(props(&editing));
+    state.set(Arc::new(props(&editing)));
     assert!(tab.handle_key(press(KeyCode::Char('j'), KeyModifiers::NONE)));
     assert!(tab.handle_paste("x"));
     assert_eq!(
@@ -104,7 +104,7 @@ fn keys_reach_the_focused_child_and_a_field_being_typed_into_first() {
     );
 
     // With the focus elsewhere and nothing typed into, the tab takes nothing.
-    state.set(props(&model(app::Pane::Timeline)));
+    state.set(Arc::new(props(&model(app::Pane::Timeline))));
     assert!(!tab.handle_key(press(KeyCode::Char('j'), KeyModifiers::NONE)));
     assert!(!tab.handle_paste("x"));
     assert!(sent.take().is_empty());
@@ -125,7 +125,7 @@ fn a_child_is_told_only_of_changes_to_its_own_props() {
 
     // The launch panel's field moves: news to the launch panel only.
     let mut moved = state.get();
-    moved.launch.field = LaunchField::Env;
+    Arc::make_mut(&mut moved.launch).field = LaunchField::Env;
     state.set(moved);
     assert_eq!(changes.load(Ordering::Relaxed), 0);
 

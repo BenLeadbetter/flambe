@@ -26,6 +26,7 @@
 //! overlay, and the costly part is redrawn only when what it shows changed.
 
 use std::cell::RefCell;
+use std::sync::Arc;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -120,7 +121,8 @@ impl From<NoAction> for app::Intent {
 /// A component wired to a store: the reader of its props, its mapped context
 /// and its view. The only place a component meets uniflow.
 pub struct Mounted<C: Component, D: uniflow::Deps = ()> {
-    props: uniflow::Reader<C::Props>,
+    /// Shared, so reading the props for a key or a draw copies one reference.
+    props: uniflow::Reader<Arc<C::Props>>,
     context: uniflow::Context<C::Action, D>,
     view: RefCell<C::View>,
     /// The base layer from the last draw, for a [cached](Component::CACHED)
@@ -142,6 +144,16 @@ impl<C: Component, D: uniflow::Deps> Mounted<C, D> {
         props: uniflow::Reader<C::Props>,
         context: &uniflow::Context<app::Action, D>,
     ) -> Self {
+        Self::shared(props.map(Arc::new), context)
+    }
+
+    /// [`new`](Mounted::new), on props a parent holds shared: a parent's props
+    /// hold each child's in an `Arc`, so copying the parent's to zoom out a
+    /// child's copies a reference per child.
+    pub fn shared(
+        props: uniflow::Reader<Arc<C::Props>>,
+        context: &uniflow::Context<app::Action, D>,
+    ) -> Self {
         Mounted {
             props,
             context: context.map(|action: C::Action| app::Action::from(action.into())),
@@ -150,7 +162,7 @@ impl<C: Component, D: uniflow::Deps> Mounted<C, D> {
         }
     }
 
-    pub fn props(&self) -> C::Props {
+    pub fn props(&self) -> Arc<C::Props> {
         use uniflow::Read;
 
         self.props.get()

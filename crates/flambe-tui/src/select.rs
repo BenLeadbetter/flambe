@@ -122,9 +122,9 @@ selector!(
 
 fn shell_from(parts: &Parts) -> Reader<shell::Props> {
     with((
-        timeline_of(parts),
-        with((inspector_of(parts), tab_of(parts))),
-        with((notice_of(parts), status_of(parts), keys_of(parts))),
+        shared(timeline_of(parts)),
+        with((shared(inspector_of(parts)), shared(tab_of(parts)))),
+        with((notice_of(parts), shared(status_of(parts)), keys_of(parts))),
     ))
     .map(
         |(timeline, (inspector, tab), (notice, status, keys))| shell::Props {
@@ -136,6 +136,12 @@ fn shell_from(parts: &Parts) -> Reader<shell::Props> {
             keys,
         },
     )
+}
+
+/// A child's props as its parent holds them: shared, so copying the parent's
+/// copies a reference.
+fn shared<P: uniflow::Value>(props: Reader<P>) -> Reader<std::sync::Arc<P>> {
+    props.map(std::sync::Arc::new)
 }
 
 /// The [`shell`]'s props for `model`, read once: what remote control's
@@ -189,9 +195,9 @@ fn inspector_of(parts: &Parts) -> Reader<inspector::Props> {
 fn tab_of(parts: &Parts) -> Reader<tab::Props> {
     with((
         parts.tab.clone(),
-        launch_of(parts),
-        browser_of(parts),
-        call_stack_of(parts),
+        shared(launch_of(parts)),
+        shared(browser_of(parts)),
+        shared(call_stack_of(parts)),
     ))
     .map(|(shown, launch, browser, call_stack)| tab::Props {
         shown,

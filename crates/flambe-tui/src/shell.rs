@@ -5,6 +5,8 @@
 //! model state: a pane without it ignores its keys, so the shell need not
 //! know.
 
+use std::sync::Arc;
+
 use ratatui::layout::{Constraint, Rect};
 
 use flambe_app as app;
@@ -20,13 +22,17 @@ use crate::{
 };
 
 /// What the whole UI shows: each part's props.
+///
+/// A part's props are held in an `Arc` unless they are as small as one, so a
+/// copy of these, which each part's zoom is handed, copies a reference per
+/// part.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Props {
-    pub timeline: timeline::Props,
-    pub inspector: inspector::Props,
-    pub tab: tab::Props,
+    pub timeline: Arc<timeline::Props>,
+    pub inspector: Arc<inspector::Props>,
+    pub tab: Arc<tab::Props>,
     pub notice: Option<app::Notice>,
-    pub status: status::Props,
+    pub status: Arc<status::Props>,
     pub keys: keybar::Props,
 }
 
@@ -52,11 +58,11 @@ impl<D: uniflow::Deps> Shell<D> {
         use uniflow::field;
 
         Shell {
-            timeline: Mounted::new(props.zoom(field!(Props, timeline)), &context),
-            inspector: Mounted::new(props.zoom(field!(Props, inspector)), &context),
+            timeline: Mounted::shared(props.zoom(field!(Props, timeline)), &context),
+            inspector: Mounted::shared(props.zoom(field!(Props, inspector)), &context),
             tab: Tab::new(&props.zoom(field!(Props, tab)), &context),
             notice: Mounted::new(props.zoom(field!(Props, notice)), &context),
-            status: Mounted::new(props.zoom(field!(Props, status)), &context),
+            status: Mounted::shared(props.zoom(field!(Props, status)), &context),
             keys: Mounted::new(props.zoom(field!(Props, keys)), &context),
         }
     }

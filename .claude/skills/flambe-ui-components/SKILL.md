@@ -32,7 +32,8 @@ is a marker type with four associated pieces:
   then dispatch `Instrument { address }`, not "toggle the selected row".
 - **Props are a tree of values.** `select.rs` is the only UI code that sees the
   model: `select::shell` builds the root's props, and a composite (`Shell`, `Tab`)
-  mounts each child on a zoom of its own (`props.zoom(uniflow::field!(Props, child))`).
+  mounts each child on a zoom of its own (`props.zoom(uniflow::field!(Props, child))`),
+  holding each child's props in an `Arc` and mounting it with `Mounted::shared`.
   A selector zooms into each part of the model it shows (`part!(phase)`), narrows it to
   what is read of it, and composes with `uniflow::with`, so props are rebuilt only when
   what they show changes. Never `model.map(..)` of the whole model: that reruns on

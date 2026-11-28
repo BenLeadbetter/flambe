@@ -6,6 +6,8 @@
 //! zoom of them, and has no behaviour of its own. It routes keys and pastes to
 //! its children and draws the one shown.
 
+use std::sync::Arc;
+
 use ratatui::layout::Rect;
 
 use flambe_app as app;
@@ -17,13 +19,14 @@ use crate::{
     launch::{self, LaunchPanel},
 };
 
-/// Which child is shown, and each child's props.
+/// Which child is shown, and each child's props, shared (see
+/// [`shell::Props`](crate::shell::Props)).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Props {
     pub shown: app::Tab,
-    pub launch: launch::Props,
-    pub browser: browser::Props,
-    pub call_stack: callstack::Props,
+    pub launch: Arc<launch::Props>,
+    pub browser: Arc<browser::Props>,
+    pub call_stack: Arc<callstack::Props>,
 }
 
 pub struct Tab<D: uniflow::Deps = ()> {
@@ -34,15 +37,19 @@ pub struct Tab<D: uniflow::Deps = ()> {
 }
 
 impl<D: uniflow::Deps> Tab<D> {
-    /// Mount the tab area on `props`, and each child on its part of them.
-    pub fn new(props: &uniflow::Reader<Props>, context: &uniflow::Context<app::Action, D>) -> Self {
-        use uniflow::field;
+    /// Mount the tab area on `props`, which its parent holds shared, and each
+    /// child on its part of them.
+    pub fn new(
+        props: &uniflow::Reader<Arc<Props>>,
+        context: &uniflow::Context<app::Action, D>,
+    ) -> Self {
+        use uniflow::{field, lens::arc};
 
         Tab {
-            shown: props.zoom(field!(Props, shown)),
-            launch: Mounted::new(props.zoom(field!(Props, launch)), context),
-            browser: Mounted::new(props.zoom(field!(Props, browser)), context),
-            call_stack: Mounted::new(props.zoom(field!(Props, call_stack)), context),
+            shown: props.zoom(arc(field!(Props, shown))),
+            launch: Mounted::shared(props.zoom(arc(field!(Props, launch))), context),
+            browser: Mounted::shared(props.zoom(arc(field!(Props, browser))), context),
+            call_stack: Mounted::shared(props.zoom(arc(field!(Props, call_stack))), context),
         }
     }
 

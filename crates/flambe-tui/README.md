@@ -59,6 +59,12 @@ Never `model.map(..)` of the whole model: that reruns on every change.
 `select::read(select::browser, &model)` reads a selector's props once from a plain
 model, as remote control's `screen` (`select::shell_of`) and the tests do.
 
+A parent's props hold each child's in an `Arc` (unless they are as small as one), and
+the child is mounted with `Mounted::shared` on a zoom of that `Arc`: every child's zoom
+is handed a copy of its parent's props, which then costs a reference per child, and a
+child's props are never copied to hand them over. `select` zooms each part of the
+model once (`Parts`) and every selector reads those.
+
 **A costly draw is cached, under a cheap overlay.** A draw has two layers: `render`
 draws the base and `overlay` draws over it. A component whose base is costly sets
 `Component::CACHED` and a `key`, the part of its props the base reads. `Mounted` then

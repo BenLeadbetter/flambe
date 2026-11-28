@@ -126,7 +126,7 @@ impl<C: Component> Harness<C> {
     }
 
     pub fn props(&self) -> C::Props {
-        self.mounted.props()
+        C::Props::clone(&self.mounted.props())
     }
 
     pub fn view<T>(&self, f: impl FnOnce(&C::View) -> T) -> T {
