@@ -29,12 +29,102 @@ macro_rules! part {
     };
 }
 
-/// The props of the whole UI.
-pub fn shell(model: &Reader<app::Model>) -> Reader<shell::Props> {
+/// One reader of each part of the model the UI shows, zoomed once and shared
+/// by every selector: a model change runs one zoom per part, however many
+/// props read it.
+struct Parts {
+    phase: Reader<app::Phase>,
+    target: Reader<Option<app::Target>>,
+    capture: Reader<Option<std::sync::Arc<flambe_acquisition::Capture>>>,
+    selected: Reader<Option<flambe_acquisition::CallRef>>,
+    call_stack: Reader<Option<app::CallStack>>,
+    focus: Reader<app::Pane>,
+    tab: Reader<app::Tab>,
+    viewport: Reader<app::viewport::Viewport>,
+    notice: Reader<Option<app::Notice>>,
+    functions: Reader<app::Functions>,
+    browser: Reader<app::Browser>,
+    launch: Reader<flambe_acquisition::LaunchSpec>,
+    launch_panel: Reader<app::model::LaunchPanel>,
+    instrumented: Reader<rpds::HashTrieMapSync<app::Function, app::Probe>>,
+    /// Whether the process attached to is one Flambé launched.
+    launched: Reader<bool>,
+}
+
+impl Parts {
+    fn new(model: &Reader<app::Model>) -> Parts {
+        let target = model.zoom(part!(target));
+        Parts {
+            phase: model.zoom(part!(phase)),
+            launched: target
+                .map(|target| target.is_some_and(|t| t.kind == app::TargetKind::Launched)),
+            target,
+            capture: model.zoom(part!(capture)),
+            selected: model.zoom(part!(selected)),
+            call_stack: model.zoom(part!(call_stack)),
+            focus: model.zoom(part!(focus)),
+            tab: model.zoom(part!(tab)),
+            viewport: model.zoom(part!(viewport)),
+            notice: model.zoom(part!(notice)),
+            functions: model.zoom(part!(functions)),
+            browser: model.zoom(part!(browser)),
+            launch: model.zoom(part!(launch)),
+            launch_panel: model.zoom(part!(launch_panel)),
+            instrumented: model.zoom(part!(instrumented)),
+        }
+    }
+
+    /// Whether the pane with the focus is `pane`.
+    fn focused(&self, pane: app::Pane) -> Reader<bool> {
+        self.focus.map(move |focus| focus == pane)
+    }
+}
+
+/// A public selector from the model, over a [`Parts`] of its own, and the one
+/// over shared `Parts` that [`shell`] uses.
+macro_rules! selector {
+    ($(#[$doc:meta])* $name:ident, $of:ident -> $props:ty) => {
+        $(#[$doc])*
+        pub fn $name(model: &Reader<app::Model>) -> Reader<$props> {
+            $of(&Parts::new(model))
+        }
+    };
+}
+
+selector!(
+    /// The props of the whole UI.
+    shell, shell_from -> shell::Props
+);
+selector!(timeline, timeline_of -> timeline::Props);
+selector!(inspector, inspector_of -> inspector::Props);
+selector!(
+    /// The tab area's props: which of its children is shown, and each child's.
+    tab, tab_of -> tab::Props
+);
+selector!(launch, launch_of -> launch::Props);
+selector!(
+    /// Cheap whatever the size of the target: the rows are an index, built
+    /// from three shared values.
+    browser, browser_of -> browser::Props
+);
+selector!(
+    /// Cheap: the stack was built when the call was selected, and is shared.
+    call_stack, call_stack_of -> callstack::Props
+);
+selector!(notice, notice_of -> Option<app::Notice>);
+selector!(status, status_of -> status::Props);
+selector!(
+    /// Each input narrowed to what the bar reads of it first, so a capture's
+    /// polls (which change `capture`, but not whether it is a frozen one with
+    /// calls) never reach the bar.
+    keys, keys_of -> keybar::Props
+);
+
+fn shell_from(parts: &Parts) -> Reader<shell::Props> {
     with((
-        timeline(model),
-        with((inspector(model), tab(model))),
-        with((notice(model), status(model), keys(model))),
+        timeline_of(parts),
+        with((inspector_of(parts), tab_of(parts))),
+        with((notice_of(parts), status_of(parts), keys_of(parts))),
     ))
     .map(
         |(timeline, (inspector, tab), (notice, status, keys))| shell::Props {
@@ -65,18 +155,16 @@ pub fn read<P: uniflow::Value>(
     select(&state.reader()).get()
 }
 
-pub fn timeline(model: &Reader<app::Model>) -> Reader<timeline::Props> {
+fn timeline_of(parts: &Parts) -> Reader<timeline::Props> {
     let shown = with((
-        model.zoom(part!(phase)),
-        model.zoom(part!(capture)),
-        model.zoom(part!(selected)),
+        parts.phase.clone(),
+        parts.capture.clone(),
+        parts.selected.clone(),
     ));
     let around = with((
-        focused(model, app::Pane::Timeline),
-        model.zoom(part!(viewport)),
-        model
-            .zoom(part!(instrumented))
-            .map(|set| timeline::counts(&set)),
+        parts.focused(app::Pane::Timeline),
+        parts.viewport.clone(),
+        parts.instrumented.clone().map(|set| timeline::counts(&set)),
     ));
     with((shown, around)).map(
         |((phase, capture, selected), (focused, viewport, (instrumented, pending)))| {
@@ -93,18 +181,17 @@ pub fn timeline(model: &Reader<app::Model>) -> Reader<timeline::Props> {
     )
 }
 
-pub fn inspector(model: &Reader<app::Model>) -> Reader<inspector::Props> {
-    with((model.zoom(part!(capture)), model.zoom(part!(selected))))
+fn inspector_of(parts: &Parts) -> Reader<inspector::Props> {
+    with((parts.capture.clone(), parts.selected.clone()))
         .map(|(capture, selected)| inspector::Props { capture, selected })
 }
 
-/// The tab area's props: which of its children is shown, and each child's.
-pub fn tab(model: &Reader<app::Model>) -> Reader<tab::Props> {
+fn tab_of(parts: &Parts) -> Reader<tab::Props> {
     with((
-        model.zoom(part!(tab)),
-        launch(model),
-        browser(model),
-        call_stack(model),
+        parts.tab.clone(),
+        launch_of(parts),
+        browser_of(parts),
+        call_stack_of(parts),
     ))
     .map(|(shown, launch, browser, call_stack)| tab::Props {
         shown,
@@ -114,18 +201,18 @@ pub fn tab(model: &Reader<app::Model>) -> Reader<tab::Props> {
     })
 }
 
-pub fn launch(model: &Reader<app::Model>) -> Reader<launch::Props> {
-    let config = model.zoom(part!(launch));
+fn launch_of(parts: &Parts) -> Reader<launch::Props> {
+    let config = parts.launch.clone();
     let run = with((
-        model.zoom(part!(phase)),
+        parts.phase.clone(),
         config.map(|config| !config.program.is_empty()),
-        launched(model),
+        parts.launched.clone(),
     ))
     .map(|(phase, program, launched)| launch::run(phase, program, launched));
     with((
         config,
-        model.zoom(part!(launch_panel)),
-        focused(model, app::Pane::Launch),
+        parts.launch_panel.clone(),
+        parts.focused(app::Pane::Launch),
         run,
     ))
     .map(|(launch, panel, focused, run)| launch::Props {
@@ -137,26 +224,23 @@ pub fn launch(model: &Reader<app::Model>) -> Reader<launch::Props> {
     })
 }
 
-/// Cheap whatever the size of the target: the rows are an index, built from
-/// three shared values.
-pub fn browser(model: &Reader<app::Model>) -> Reader<browser::Props> {
+fn browser_of(parts: &Parts) -> Reader<browser::Props> {
     with((
-        model.zoom(part!(browser)),
-        focused(model, app::Pane::Browser),
-        model.zoom(part!(functions)),
-        model.zoom(part!(instrumented)),
+        parts.browser.clone(),
+        parts.focused(app::Pane::Browser),
+        parts.functions.clone(),
+        parts.instrumented.clone(),
     ))
     .map(|(browser, focused, functions, instrumented)| {
         browser::props(&browser, focused, &functions, instrumented)
     })
 }
 
-/// Cheap: the stack was built when the call was selected, and is shared.
-pub fn call_stack(model: &Reader<app::Model>) -> Reader<callstack::Props> {
+fn call_stack_of(parts: &Parts) -> Reader<callstack::Props> {
     with((
-        model.zoom(part!(call_stack)),
-        model.zoom(part!(instrumented)),
-        focused(model, app::Pane::CallStack),
+        parts.call_stack.clone(),
+        parts.instrumented.clone(),
+        parts.focused(app::Pane::CallStack),
     ))
     .map(|(stack, instrumented, focused)| callstack::Props {
         stack,
@@ -165,15 +249,15 @@ pub fn call_stack(model: &Reader<app::Model>) -> Reader<callstack::Props> {
     })
 }
 
-pub fn notice(model: &Reader<app::Model>) -> Reader<Option<app::Notice>> {
-    model.zoom(part!(notice))
+fn notice_of(parts: &Parts) -> Reader<Option<app::Notice>> {
+    parts.notice.clone()
 }
 
-pub fn status(model: &Reader<app::Model>) -> Reader<status::Props> {
+fn status_of(parts: &Parts) -> Reader<status::Props> {
     with((
-        model.zoom(part!(phase)),
-        model.zoom(part!(target)),
-        model.zoom(part!(capture)),
+        parts.phase.clone(),
+        parts.target.clone(),
+        parts.capture.clone(),
     ))
     .map(|(phase, target, capture)| status::Props {
         phase,
@@ -182,25 +266,29 @@ pub fn status(model: &Reader<app::Model>) -> Reader<status::Props> {
     })
 }
 
-/// Each input narrowed to what the bar reads of it first, so a capture's
-/// polls (which change `capture`, but not whether it is a frozen one with
-/// calls) never reach the bar.
-pub fn keys(model: &Reader<app::Model>) -> Reader<keybar::Props> {
+fn keys_of(parts: &Parts) -> Reader<keybar::Props> {
     let inputs = with((
-        model.zoom(part!(target)).map(|t| t.is_some()),
-        model.zoom(part!(functions)).map(|f| f.loaded().is_some()),
-        model.zoom(part!(browser.editing)),
-        model.zoom(part!(launch_panel.draft)).map(|d| d.is_some()),
-        model.zoom(part!(launch.program)).map(|p| !p.is_empty()),
+        parts.target.clone().map(|t| t.is_some()),
+        parts.functions.clone().map(|f| f.loaded().is_some()),
+        parts.browser.zoom(uniflow::field!(app::Browser, editing)),
+        parts
+            .launch_panel
+            .zoom(uniflow::field!(app::model::LaunchPanel, draft))
+            .map(|d| d.is_some()),
+        parts
+            .launch
+            .zoom(uniflow::field!(flambe_acquisition::LaunchSpec, program))
+            .map(|p| !p.is_empty()),
     ));
     let state = with((
-        model.zoom(part!(phase)),
-        launched(model),
-        model
-            .zoom(part!(capture))
+        parts.phase.clone(),
+        parts.launched.clone(),
+        parts
+            .capture
+            .clone()
             .map(|c| c.is_some_and(|c| c.is_frozen() && !c.calls().is_empty())),
-        model.zoom(part!(focus)),
-        model.zoom(part!(call_stack)).map(|s| s.is_some()),
+        parts.focus.clone(),
+        parts.call_stack.clone().map(|s| s.is_some()),
     ));
     with((inputs, state)).map(
         |(
@@ -223,16 +311,4 @@ pub fn keys(model: &Reader<app::Model>) -> Reader<keybar::Props> {
             }
         },
     )
-}
-
-/// Whether the pane with the focus is `pane`.
-fn focused(model: &Reader<app::Model>, pane: app::Pane) -> Reader<bool> {
-    model.zoom(part!(focus)).map(move |focus| focus == pane)
-}
-
-/// Whether the process attached to is one Flambé launched.
-fn launched(model: &Reader<app::Model>) -> Reader<bool> {
-    model
-        .zoom(part!(target))
-        .map(|target| target.is_some_and(|t| t.kind == app::TargetKind::Launched))
 }
