@@ -13,7 +13,7 @@ use flambe_app as app;
 use flambe_tui as tui;
 
 use acquisition::testing::Scripted;
-use app::{Model, ModelInner};
+use app::Model;
 use tui::component::NoAction;
 use tui::timeline::Timeline;
 use tui::{Component, Mounted};
@@ -69,28 +69,11 @@ impl<const CACHED: bool> Component for Counted<CACHED> {
     }
 }
 
-/// `Counted`'s props: the phase and the selected call's index.
-fn counted(model: &uniflow::Reader<Model>) -> uniflow::Reader<(app::Phase, Option<usize>)> {
-    use uniflow::{field, lens::arc};
-
-    uniflow::with((
-        model.zoom(arc(field!(ModelInner, phase))),
-        model.zoom(arc(field!(ModelInner, selected))),
-    ))
-    .map(|(phase, selected)| (phase, selected.map(|c| c.index)))
-}
-
-fn mount<C: Component>(
-    select: support::harness::Select<C::Props>,
-) -> (uniflow::State<Model>, Mounted<C>) {
-    // NOTE: the executor is process-global; see `tests/shell.rs`.
-    static INIT: std::sync::Once = std::sync::Once::new();
-    INIT.call_once(|| {
-        let _ = uniflow::manual_spawner::init();
-    });
-    let state = uniflow::State::new(Model::default());
-    let sent = uniflow::Store::new((), |(), _: app::Action| ());
-    let mounted = Mounted::new(select(&state.reader()), &sent.context());
+/// `Counted` mounted on `props`, which the test then changes underneath it.
+fn mount<C: Component>(props: C::Props) -> (uniflow::State<C::Props>, Mounted<C>) {
+    let sent = support::harness::Sent::new();
+    let state = uniflow::State::new(props);
+    let mounted = Mounted::new(state.reader(), &sent.context());
     (state, mounted)
 }
 
@@ -113,7 +96,7 @@ const AREA: Rect = Rect::new(0, 0, 40, 4);
 fn a_cached_base_is_drawn_again_only_when_its_key_or_area_changes() {
     use uniflow::Write;
 
-    let (state, mounted) = mount::<Counted<true>>(counted);
+    let (state, mounted) = mount::<Counted<true>>((app::Phase::Detached, None));
     let mut terminal = terminal();
     let (renders, overlays) = counts();
     let at = |n: (usize, usize)| (n.0 - renders, n.1 - overlays);
@@ -128,30 +111,14 @@ fn a_cached_base_is_drawn_again_only_when_its_key_or_area_changes() {
     assert_eq!(first, again, "the replayed base is what was drawn");
 
     // A change outside the key: the overlay shows it over the kept base.
-    state.set(Model::new(ModelInner {
-        selected: Some(fifth()),
-        ..ModelInner::default()
-    }));
+    state.set((app::Phase::Detached, Some(5)));
     let moved = draw(&mut terminal, &mounted, AREA);
     assert_eq!(at(counts()), (1, 3));
     assert!(row(&moved, 0).starts_with("Detached"), "{moved:?}");
     assert!(row(&moved, 1).starts_with("Some(5)"), "{moved:?}");
 
-    // A change to a part of the model it does not show at all.
-    state.set(Model::new(ModelInner {
-        selected: Some(fifth()),
-        notice: Some(app::Notice::error("elsewhere")),
-        ..ModelInner::default()
-    }));
-    draw(&mut terminal, &mounted, AREA);
-    assert_eq!(at(counts()).0, 1);
-
     // The key changes.
-    state.set(Model::new(ModelInner {
-        phase: app::Phase::Idle,
-        selected: Some(fifth()),
-        ..ModelInner::default()
-    }));
+    state.set((app::Phase::Idle, Some(5)));
     let idle = draw(&mut terminal, &mounted, AREA);
     assert_eq!(at(counts()).0, 2);
     assert!(row(&idle, 0).starts_with("Idle"), "{idle:?}");
@@ -163,22 +130,13 @@ fn a_cached_base_is_drawn_again_only_when_its_key_or_area_changes() {
 
 #[test]
 fn an_uncached_base_is_drawn_every_time() {
-    let (_state, mounted) = mount::<Counted<false>>(counted);
+    let (_state, mounted) = mount::<Counted<false>>((app::Phase::Detached, None));
     let mut terminal = terminal();
     let (renders, _) = counts();
     for _ in 0..3 {
         draw(&mut terminal, &mounted, AREA);
     }
     assert_eq!(counts().0 - renders, 3);
-}
-
-/// A call that need not exist: `Counted` shows only its index.
-fn fifth() -> acquisition::CallRef {
-    acquisition::CallRef {
-        thread: acquisition::ThreadId(259),
-        depth: 0,
-        index: 5,
-    }
 }
 
 /// Frozen, with thread 259 calling 0x20 three times.
@@ -219,7 +177,7 @@ fn select(model: &Model, index: usize) -> Model {
 #[test]
 fn the_selection_and_the_focus_are_outside_the_timelines_key() {
     let model = called();
-    let key = |m: &Model| Timeline::key(&tui::select::read(tui::select::timeline, m));
+    let key = |m: &Model| Timeline::key(&support::props::timeline(m));
     let selected = select(&model, 1);
     assert!(selected.selected.is_some());
     assert_eq!(key(&model), key(&selected));
@@ -238,22 +196,22 @@ fn the_selection_and_the_focus_are_outside_the_timelines_key() {
 fn a_call_selected_over_the_kept_timeline_draws_what_a_fresh_draw_does() {
     use uniflow::Write;
 
-    let (state, mounted) = mount::<Timeline>(tui::select::timeline);
+    let (state, mounted) = mount::<Timeline>(Default::default());
     let mut terminal = ratatui::Terminal::new(TestBackend::new(60, 16)).unwrap();
     let area = Rect::new(0, 0, 60, 16);
     let model = apply(called(), [app::Action::Focus(app::Pane::Timeline)]);
-    state.set(model.clone());
+    state.set(support::props::timeline(&model));
     draw(&mut terminal, &mounted, area);
 
     for index in 0..3 {
         let moved = select(&model, index);
-        state.set(moved.clone());
+        state.set(support::props::timeline(&moved));
         let kept = draw(&mut terminal, &mounted, area);
         let mut fresh = ratatui::Terminal::new(TestBackend::new(60, 16)).unwrap();
         fresh
             .draw(|f| {
                 tui::draw_props::<Timeline>(
-                    &tui::select::read(tui::select::timeline, &moved),
+                    &support::props::timeline(&moved),
                     &mut Default::default(),
                     f,
                     area,

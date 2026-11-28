@@ -1,8 +1,10 @@
 //! `flambe`: the binary. CLI parsing, logging, and wiring the store to the
-//! terminal. Everything with behaviour lives in `flambe-app` and `flambe-tui`.
+//! terminal. Everything with behaviour lives in `flambe-app` and `flambe-tui`,
+//! and [`select`] is where they meet: it maps the model to the UI's props.
 
 mod logging;
 mod mcp;
+mod select;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -253,7 +255,7 @@ fn remote_control(store: &app::Store, socket: &Path) -> std::io::Result<remote::
         store.reader(),
         store.context().map(app::Action::from),
         Arc::new(|model, width, height| remote::Screen {
-            text: tui::screen_text(model, width, height),
+            text: tui::screen_text(&select::shell_of(model), width, height),
         }),
     )
 }
@@ -324,7 +326,10 @@ async fn tui(socket: Option<PathBuf>, initial: Vec<app::Action>) -> std::io::Res
     // A paste arrives whole, as one event, rather than as keys: a line break
     // in it would otherwise press `enter`.
     crossterm::execute!(std::io::stdout(), crossterm::event::EnableBracketedPaste)?;
-    let shell = tui::Shell::new(tui::select::shell(&store.reader()), store.context());
+    let shell = tui::Shell::new(
+        select::shell(&store.reader()),
+        store.context().map(app::Action::from),
+    );
     let mut input = crossterm::event::EventStream::new();
     let mut frames = tokio::time::interval(FRAME);
     frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

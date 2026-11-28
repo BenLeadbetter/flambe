@@ -1,18 +1,17 @@
-//! A component mounted on uniflow as the app mounts it: a reader of a model the
-//! test changes underneath it, and a context that records what it dispatches.
+//! A component mounted exactly as its parent mounts it: on a reader of props
+//! the test holds in a `uniflow::State`, with a context that records the
+//! intents it dispatches.
 //!
-//! [`Harness`] covers what only a mounted component shows. Its view keeps the
-//! layout of the last draw for the next key, as in the app. A change to the
-//! model reaches it through its reader. Its actions arrive at the context as
-//! the store's [`Action`]s, after the mapping through `Intent` that every
-//! component goes through. A component's pure behaviour, `on_key` and
-//! `render` from props, is still tested from props alone.
+//! This is the whole of a component's boundary. It sees nothing but its props,
+//! and asks for nothing but intents, so a test gives it props and checks what
+//! it asks for. Its view keeps the layout of the last draw for the next key, as
+//! in the app, and a change to the props reaches it through its reader.
 //!
 //! ```ignore
 //! let ui = Harness::<Timeline>::new(frozen());
 //! ui.draw(67, 12);
 //! assert!(ui.press(KeyCode::Char('+')));
-//! assert_eq!(ui.sent(), [Action::SetViewport(expected)]);
+//! assert_eq!(ui.sent(), [Intent::SetViewport { viewport: expected }]);
 //! ```
 
 use std::sync::{Arc, Mutex, Once};
@@ -20,10 +19,10 @@ use std::sync::{Arc, Mutex, Once};
 use flambe_app as app;
 use flambe_tui as tui;
 
-use app::Action;
+use app::Intent;
 use tui::{Component, Mounted};
 
-use super::{apply, press};
+use super::press;
 
 /// Install uniflow's manual executor, once for the whole test binary.
 ///
@@ -38,14 +37,14 @@ pub fn init() {
     });
 }
 
-/// A context that keeps everything dispatched into it, in order.
+/// A context that keeps every intent dispatched into it, in order.
 ///
 /// uniflow's `Context` is made only by a store, so this is a store that
-/// reduces nothing and writes each action down.
+/// reduces nothing and writes each intent down.
 pub struct Sent {
     // NOTE: held so its channel stays open: the context sends into it.
-    store: uniflow::Store<(), Action>,
-    log: Arc<Mutex<Vec<Action>>>,
+    store: uniflow::Store<(), Intent>,
+    log: Arc<Mutex<Vec<Intent>>>,
 }
 
 impl Sent {
@@ -53,40 +52,37 @@ impl Sent {
         init();
         let log = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&log);
-        let store = uniflow::Store::new((), move |(), action: Action| {
-            sink.lock().expect("log").push(action);
+        let store = uniflow::Store::new((), move |(), intent: Intent| {
+            sink.lock().expect("log").push(intent);
         });
         Sent { store, log }
     }
 
-    pub fn context(&self) -> uniflow::Context<Action> {
+    pub fn context(&self) -> uniflow::Context<Intent> {
         self.store.context()
     }
 
     /// Everything dispatched since the last call. Runs the executor first, so
     /// what was sent has arrived.
-    pub fn take(&self) -> Vec<Action> {
+    pub fn take(&self) -> Vec<Intent> {
         uniflow::manual_spawner::step();
         std::mem::take(&mut *self.log.lock().expect("log"))
     }
 }
 
-/// A selector of props from the model, such as `flambe_tui::select::browser`.
-pub type Select<P> = fn(&uniflow::Reader<app::Model>) -> uniflow::Reader<P>;
-
-/// One component, mounted over a model the test controls.
+/// One component, mounted on props the test controls.
 pub struct Harness<C: Component> {
-    state: uniflow::State<app::Model>,
+    state: uniflow::State<C::Props>,
     sent: Sent,
     mounted: Mounted<C>,
 }
 
 impl<C: Component> Harness<C> {
-    /// Mount the component on `select`'s props of `model`.
-    pub fn new(model: app::Model, select: Select<C::Props>) -> Harness<C> {
+    /// Mount the component on `props`.
+    pub fn new(props: C::Props) -> Harness<C> {
         let sent = Sent::new();
-        let state = uniflow::State::new(model);
-        let mounted = Mounted::new(select(&state.reader()), &sent.context());
+        let state = uniflow::State::new(props);
+        let mounted = Mounted::new(state.reader(), &sent.context());
         Harness {
             state,
             sent,
@@ -94,39 +90,21 @@ impl<C: Component> Harness<C> {
         }
     }
 
-    pub fn model(&self) -> app::Model {
-        use uniflow::Read;
-
-        self.state.get()
-    }
-
-    /// Change the model underneath the component.
-    pub fn set(&self, model: app::Model) {
+    /// Change the props underneath the component.
+    pub fn set(&self, props: C::Props) {
         use uniflow::Write;
 
-        self.state.set(model);
+        self.state.set(props);
     }
 
-    /// Change the model by running `actions` through the real reducer.
-    pub fn apply(&self, actions: impl IntoIterator<Item = Action>) {
-        self.set(apply(self.model(), actions));
-    }
-
-    /// What was dispatched since the last call.
-    pub fn sent(&self) -> Vec<Action> {
-        self.sent.take()
-    }
-
-    /// What was dispatched, then run through the reducer as the store would
-    /// run it. Returns what was dispatched.
-    pub fn settle(&self) -> Vec<Action> {
-        let sent = self.sent();
-        self.apply(sent.clone());
-        sent
-    }
-
+    /// The props the component is mounted on now.
     pub fn props(&self) -> C::Props {
         C::Props::clone(&self.mounted.props())
+    }
+
+    /// The intents dispatched since the last call.
+    pub fn sent(&self) -> Vec<Intent> {
+        self.sent.take()
     }
 
     pub fn view<T>(&self, f: impl FnOnce(&C::View) -> T) -> T {

@@ -77,18 +77,18 @@ fn screen(props: &Props, width: u16, height: u16) -> String {
 #[test]
 fn props_are_the_capture_and_the_selection() {
     let model = selecting(call(259, 1, 0));
-    let props = tui::select::read(tui::select::inspector, &model);
+    let props = support::props::inspector(&model);
     assert_eq!(props.selected, Some(call(259, 1, 0)));
     assert!(props.capture.is_some());
     assert_eq!(
-        tui::select::read(tui::select::inspector, &app::Model::default()),
+        support::props::inspector(&app::Model::default()),
         Props::default()
     );
 }
 
 #[test]
 fn with_no_call_selected_it_says_so() {
-    let drawn = screen(&tui::select::read(tui::select::inspector, &called()), 40, 6);
+    let drawn = screen(&support::props::inspector(&called()), 40, 6);
     assert!(drawn.starts_with("┌ Inspector "), "{drawn}");
     assert!(drawn.contains("No call selected."), "{drawn}");
     assert!(
@@ -101,7 +101,7 @@ fn with_no_call_selected_it_says_so() {
 fn a_call_says_what_it_is_when_it_ran_and_its_thread_by_name_and_id() {
     let drawn = buffer(50, 12, |f, area| {
         Inspector::render(
-            &tui::select::read(tui::select::inspector, &selecting(call(259, 1, 0))),
+            &support::props::inspector(&selecting(call(259, 1, 0))),
             &mut (),
             f,
             area,
@@ -148,7 +148,7 @@ fn a_call_says_what_it_is_when_it_ran_and_its_thread_by_name_and_id() {
 #[test]
 fn a_long_name_wraps_rather_than_being_cut() {
     let drawn = screen(
-        &tui::select::read(tui::select::inspector, &selecting(call(259, 0, 0))),
+        &support::props::inspector(&selecting(call(259, 0, 0))),
         20,
         14,
     );
@@ -167,7 +167,7 @@ fn a_long_name_wraps_rather_than_being_cut() {
 #[test]
 fn an_unnamed_thread_is_its_id_and_a_half_seen_call_runs_to_the_capture_edge() {
     let drawn = screen(
-        &tui::select::read(tui::select::inspector, &selecting(call(515, 0, 0))),
+        &support::props::inspector(&selecting(call(515, 0, 0))),
         50,
         12,
     );
@@ -187,7 +187,7 @@ fn it_takes_no_keys() {
         selecting(call(259, 1, 0)),
         [app::Action::Focus(app::Pane::Timeline)],
     );
-    let props = tui::select::read(tui::select::inspector, &model);
+    let props = support::props::inspector(&model);
     for code in [
         KeyCode::Char('j'),
         KeyCode::Enter,
@@ -206,41 +206,22 @@ fn it_takes_no_keys() {
 }
 
 #[test]
-fn mounted_it_follows_the_selection_as_the_model_changes() {
-    let ui = Harness::<Inspector>::new(called(), tui::select::inspector);
+fn mounted_it_follows_the_selection_as_its_props_change() {
+    let ui = Harness::<Inspector>::new(support::props::inspector(&called()));
     assert!(text(&ui.draw(50, 12)).contains("No call selected."));
 
-    ui.apply([app::Action::SelectCall {
-        call: Some(call(259, 0, 0)),
-        viewport: None,
-    }]);
+    ui.set(support::props::inspector(&support::apply(
+        called(),
+        [app::Action::SelectCall {
+            call: Some(call(259, 0, 0)),
+            viewport: None,
+        }],
+    )));
     let drawn = text(&ui.draw(50, 12));
     assert!(drawn.contains("fake+0x20"), "{drawn}");
     assert!(drawn.contains(NAME), "{drawn}");
 
-    ui.apply([app::Action::SelectCall {
-        call: None,
-        viewport: None,
-    }]);
+    ui.set(support::props::inspector(&called()));
     assert!(text(&ui.draw(50, 12)).contains("No call selected."));
     assert!(ui.sent().is_empty(), "it asks for nothing");
-}
-
-#[test]
-fn its_props_follow_the_capture_and_the_selection_only() {
-    let model = called();
-    let elsewhere = app::Model::new(app::ModelInner {
-        notice: Some(app::Notice::warning("careful")),
-        focus: app::Pane::Browser,
-        ..app::ModelInner::clone(&model)
-    });
-    assert_eq!(
-        support::props_changes(tui::select::inspector, model.clone(), [elsewhere]),
-        0
-    );
-    let selected = selecting(call(259, 1, 0));
-    assert_eq!(
-        support::props_changes(tui::select::inspector, model, [selected]),
-        1
-    );
 }

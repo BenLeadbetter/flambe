@@ -41,7 +41,7 @@ impl<D: uniflow::Deps> Tab<D> {
     /// child on its part of them.
     pub fn new(
         props: &uniflow::Reader<Arc<Props>>,
-        context: &uniflow::Context<app::Action, D>,
+        context: &uniflow::Context<app::Intent, D>,
     ) -> Self {
         use uniflow::{field, lens::arc};
 

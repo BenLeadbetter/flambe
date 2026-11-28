@@ -21,12 +21,11 @@ use flambe_tui as tui;
 use acquisition::testing::Scripted;
 use acquisition::{CallRef, RunState};
 use app::viewport::Viewport;
-use app::{Action, Model, Pane};
+use app::{Action, Intent, Model, Pane};
 use tui::timeline::flame::{DENSE, TITLE, color_of};
 use tui::timeline::{FOCUS, GUTTER_MAX, GUTTER_MIN, Props, RAMP, Timeline, TimelineAction, View};
 use tui::{Component, draw_props};
 
-use support::harness::Harness;
 use support::{apply, buffer, press, recorded, recorded_with, row, text};
 
 const MS: u64 = 1_000_000;
@@ -78,7 +77,7 @@ fn lane(label: &str, track: &str) -> String {
 
 fn draw_at(model: &Model, width: u16, height: u16) -> (Buffer, View) {
     let mut view = View::default();
-    let props = tui::select::read(tui::select::timeline, model);
+    let props = support::props::timeline(model);
     let drawn = buffer(width, height, |f, area| {
         draw_props::<Timeline>(&props, &mut view, f, area)
     });
@@ -217,7 +216,7 @@ fn with_nothing_instrumented_the_flame_chart_says_where_to_choose() {
 
 #[test]
 fn without_calls_the_flame_chart_counts_the_instrumented_set() {
-    let props = tui::select::read(tui::select::timeline, &recorded(vec![], 0, true));
+    let props = support::props::timeline(&recorded(vec![], 0, true));
     let text = flame_text(Props {
         instrumented: 2,
         pending: 1,
@@ -252,7 +251,7 @@ fn props_count_only_probes_on_the_target_as_instrumented() {
     std::sync::Arc::make_mut(&mut model)
         .instrumented
         .insert_mut(function(2), app::Probe::Adding);
-    let props = tui::select::read(tui::select::timeline, &model);
+    let props = support::props::timeline(&model);
     assert_eq!((props.instrumented, props.pending), (1, 1));
     assert!(props.attached());
 }
@@ -595,7 +594,7 @@ fn a_selected_call_too_short_for_a_column_reverses_the_one_it_is_in() {
 fn on(model: &Model, code: KeyCode) -> Option<TimelineAction> {
     let model = apply(model.clone(), [Action::Focus(Pane::Timeline)]);
     Timeline::on_key(
-        &tui::select::read(tui::select::timeline, &model),
+        &support::props::timeline(&model),
         &View::default(),
         press(code, crossterm::event::KeyModifiers::NONE),
     )
@@ -660,7 +659,7 @@ fn esc_selects_no_call_and_other_keys_are_not_taken() {
 #[test]
 fn without_the_focus_or_a_frozen_capture_no_key_is_taken() {
     let selected = select(called(), call(259, 0, 0));
-    let props = tui::select::read(tui::select::timeline, &selected);
+    let props = support::props::timeline(&selected);
     assert!(!props.focused, "the browser has the focus to begin with");
     for code in [KeyCode::Char('l'), KeyCode::Char('j'), KeyCode::Esc] {
         let key = press(code, crossterm::event::KeyModifiers::NONE);
@@ -691,10 +690,10 @@ fn at_ms(start: u64, per_column: u64) -> Viewport {
 
 /// [`called`] with the timeline focused and a call selected, mounted and drawn
 /// at [`WIDE`]: the whole second at 20 ms a column.
-fn mounted(selected: CallRef) -> Harness<Timeline> {
-    let ui = Harness::<Timeline>::new(
+fn mounted(selected: CallRef) -> support::Driven<Timeline> {
+    let ui = support::Driven::<Timeline>::new(
         select(apply(called(), [Action::Focus(Pane::Timeline)]), selected),
-        tui::select::timeline,
+        support::props::timeline,
     );
     ui.draw(WIDE, 12);
     assert_eq!(
@@ -711,7 +710,12 @@ fn plus_zooms_in_about_the_selected_call_and_names_what_was_too_short() {
     // the view starts 10 columns earlier, at 100 ms.
     let ui = mounted(call(259, 1, 0));
     assert!(ui.press(KeyCode::Char('+')));
-    assert_eq!(ui.settle(), [Action::SetViewport(at_ms(100, 10))]);
+    assert_eq!(
+        ui.settle(),
+        [Intent::SetViewport {
+            viewport: at_ms(100, 10)
+        }]
+    );
 
     let buffer = ui.draw(WIDE, 12);
     let all = text(&buffer);
@@ -732,7 +736,12 @@ fn plus_zooms_in_about_the_selected_call_and_names_what_was_too_short() {
     assert_eq!(bar.chars().filter(|&c| c == '━').count(), 37, "{bar}");
 
     assert!(ui.press(KeyCode::Char('-')));
-    assert_eq!(ui.sent(), [Action::SetViewport(at_ms(0, 20))]);
+    assert_eq!(
+        ui.sent(),
+        [Intent::SetViewport {
+            viewport: at_ms(0, 20)
+        }]
+    );
 }
 
 #[test]
@@ -744,7 +753,7 @@ fn z_fits_the_view_to_a_call_too_short_to_see() {
         start: Duration::from_micros(701_300),
         per_column: Duration::from_micros(50),
     };
-    assert_eq!(ui.settle(), [Action::SetViewport(fitted)]);
+    assert_eq!(ui.settle(), [Intent::SetViewport { viewport: fitted }]);
 
     let buffer = ui.draw(WIDE, 12);
     let all = text(&buffer);
@@ -769,15 +778,27 @@ fn capital_h_and_l_scroll_half_a_view_and_0_shows_the_whole_capture() {
     ui.draw(WIDE, 12);
 
     assert!(ui.press(KeyCode::Char('L')));
-    assert_eq!(ui.sent(), [Action::SetViewport(at_ms(350, 10))]);
+    assert_eq!(
+        ui.sent(),
+        [Intent::SetViewport {
+            viewport: at_ms(350, 10)
+        }]
+    );
     assert!(ui.press(KeyCode::Char('H')));
     assert_eq!(
         ui.sent(),
-        [Action::SetViewport(at_ms(0, 10))],
+        [Intent::SetViewport {
+            viewport: at_ms(0, 10)
+        }],
         "no further back than the start"
     );
     assert!(ui.press(KeyCode::Char('0')));
-    assert_eq!(ui.sent(), [Action::SetViewport(Viewport::Fit)]);
+    assert_eq!(
+        ui.sent(),
+        [Intent::SetViewport {
+            viewport: Viewport::Fit
+        }]
+    );
     assert!(
         !ui.press(KeyCode::Char('G')),
         "nothing to follow in a frozen capture"
@@ -794,32 +815,20 @@ fn walking_onto_a_call_off_screen_scrolls_to_it() {
     // Down from 0x40 is thread 515's first call, at 700 ms: past the view's
     // 100–599 ms, so the view moves to put it four columns from the right.
     assert!(ui.press(KeyCode::Char('j')));
-    assert_eq!(
-        ui.sent(),
-        [Action::SelectCall {
-            call: Some(call(515, 0, 0)),
-            viewport: Some(at_ms(250, 10)),
-        }]
-    );
+    assert_eq!(ui.sent(), [picked(call(515, 0, 0), Some(at_ms(250, 10)))]);
     // Up to its caller, which is in view: no scroll.
     assert!(ui.press(KeyCode::Char('k')));
-    assert_eq!(
-        ui.sent(),
-        [Action::SelectCall {
-            call: Some(call(259, 0, 0)),
-            viewport: None,
-        }]
-    );
+    assert_eq!(ui.sent(), [picked(call(259, 0, 0), None)]);
 }
 
 /// [`called`] with the timeline focused, a call selected and the view at
 /// `viewport`, mounted and drawn at [`WIDE`]: 50 columns of track.
-fn mounted_at(selected: CallRef, viewport: Viewport) -> Harness<Timeline> {
+fn mounted_at(selected: CallRef, viewport: Viewport) -> support::Driven<Timeline> {
     let model = apply(
         called(),
         [Action::Focus(Pane::Timeline), Action::SetViewport(viewport)],
     );
-    let ui = Harness::<Timeline>::new(select(model, selected), tui::select::timeline);
+    let ui = support::Driven::<Timeline>::new(select(model, selected), support::props::timeline);
     ui.draw(WIDE, 12);
     ui
 }
@@ -833,13 +842,7 @@ fn selecting_a_call_that_runs_off_the_edge_scrolls_it_whole_into_view() {
     // Its 41 columns fit in the 50 with four to spare either side, so
     // its end lands four short of the right edge: the view starts at column
     // 35, 175 ms.
-    assert_eq!(
-        ui.sent(),
-        [Action::SelectCall {
-            call: Some(call(259, 1, 0)),
-            viewport: Some(at_ms(175, 5)),
-        }]
-    );
+    assert_eq!(ui.sent(), [picked(call(259, 1, 0), Some(at_ms(175, 5)))]);
 }
 
 #[test]
@@ -848,13 +851,7 @@ fn selecting_a_call_wider_than_the_view_scrolls_its_start_to_the_left_edge() {
     // columns, one more than the track holds.
     let ui = mounted_at(call(259, 1, 0), at_ms(0, 10));
     assert!(ui.press(KeyCode::Char('k')));
-    assert_eq!(
-        ui.sent(),
-        [Action::SelectCall {
-            call: Some(call(259, 0, 0)),
-            viewport: Some(at_ms(100, 10)),
-        }]
-    );
+    assert_eq!(ui.sent(), [picked(call(259, 0, 0), Some(at_ms(100, 10)))]);
 }
 
 /// Recording, focused on the timeline, with thread states up to `last` ms.
@@ -866,7 +863,8 @@ fn recording_to(last: u64) -> Model {
 
 #[test]
 fn while_recording_the_view_follows_the_newest_time_as_it_arrives() {
-    let ui = Harness::<Timeline>::new(recording_to(999), tui::select::timeline);
+    let mut model = recording_to(999);
+    let ui = support::Driven::<Timeline>::new(model.clone(), support::props::timeline);
     let buffer = ui.draw(WIDE, 12);
     // 10 ms a column, the last instant in column 99, so columns 50 to 99,
     // and the 18 before them where the gutter has given way.
@@ -879,7 +877,7 @@ fn while_recording_the_view_follows_the_newest_time_as_it_arrives() {
     assert!(row(&buffer, INFO).contains("[follow]"), "{}", text(&buffer));
 
     // A second later, with no key pressed, the view has moved with it.
-    ui.set(recording_to(1_999));
+    ui.set(support::props::timeline(&recording_to(1_999)));
     let buffer = ui.draw(WIDE, 12);
     assert_eq!(ui.view(|v| v.resolved.map(|r| r.start)), Some(ms(1_500)));
     assert!(
@@ -890,7 +888,12 @@ fn while_recording_the_view_follows_the_newest_time_as_it_arrives() {
 
     // Scrolling by hand leaves follow mode; `G` goes back to it.
     assert!(ui.press(KeyCode::Char('H')));
-    assert_eq!(ui.settle(), [Action::SetViewport(at_ms(1_250, 10))]);
+    assert_eq!(
+        support::follow(&ui, &mut model, support::props::timeline),
+        [Intent::SetViewport {
+            viewport: at_ms(1_250, 10)
+        }]
+    );
     let buffer = ui.draw(WIDE, 12);
     assert!(
         !row(&buffer, INFO).contains("[follow]"),
@@ -900,7 +903,9 @@ fn while_recording_the_view_follows_the_newest_time_as_it_arrives() {
     assert!(ui.press(KeyCode::Char('G')));
     assert_eq!(
         ui.sent(),
-        [Action::SetViewport(Viewport::Follow { per_column: ms(10) })]
+        [Intent::SetViewport {
+            viewport: Viewport::Follow { per_column: ms(10) }
+        }]
     );
 }
 
@@ -909,9 +914,9 @@ fn a_view_cut_through_a_call_runs_its_name_to_the_edge() {
     // From 400 ms at 10 ms a column, drawn from 220 ms with the gutter given
     // way: 0x20 (100–600 ms) began before the view and 0x40 (200–400 ms) too,
     // so neither has an opening bracket.
-    let ui = Harness::<Timeline>::new(
+    let ui = support::Driven::<Timeline>::new(
         apply(called(), [Action::SetViewport(at_ms(400, 10))]),
-        tui::select::timeline,
+        support::props::timeline,
     );
     let buffer = ui.draw(WIDE, 12);
     let left = ui.view(|v| v.track.x);
@@ -945,17 +950,29 @@ fn dense() -> Model {
     )
 }
 
-fn selects(ui: &Harness<Timeline>, code: KeyCode) -> CallRef {
+fn selects(ui: &support::Driven<Timeline>, code: KeyCode) -> CallRef {
     assert!(ui.press(code), "{code:?} was not taken");
     match ui.sent().as_slice() {
-        [Action::SelectCall { call: Some(c), .. }] => *c,
+        [
+            Intent::SelectCall {
+                thread,
+                depth,
+                index,
+                ..
+            },
+        ] => CallRef {
+            thread: acquisition::ThreadId(*thread),
+            depth: *depth,
+            index: *index,
+        },
         sent => panic!("{code:?} sent {sent:?}"),
     }
 }
 
 #[test]
 fn the_first_key_selects_in_the_middle_of_the_view_not_at_the_start() {
-    let ui = Harness::<Timeline>::new(dense(), tui::select::timeline);
+    let mut model = dense();
+    let ui = support::Driven::<Timeline>::new(model.clone(), support::props::timeline);
     ui.draw(WIDE, 12);
     // Fifty columns of 20 ms show 0–1000 ms. Just short of 500 ms, the
     // middle is nearer the call from 500 ms than the one ending at 499 ms.
@@ -963,35 +980,42 @@ fn the_first_key_selects_in_the_middle_of_the_view_not_at_the_start() {
 
     // Scrolled to 800–849 ms at 1 ms a column, drawn from 782 ms with the
     // gutter given way, with that call out of view.
-    ui.apply([
-        Action::SelectCall {
-            call: Some(call(259, 0, 249)),
-            viewport: None,
-        },
-        Action::SetViewport(at_ms(800, 1)),
-    ]);
+    model = support::apply(
+        model.clone(),
+        [
+            Action::SelectCall {
+                call: Some(call(259, 0, 249)),
+                viewport: None,
+            },
+            Action::SetViewport(at_ms(800, 1)),
+        ],
+    );
+    ui.set(support::props::timeline(&model));
     ui.draw(WIDE, 12);
     assert!(ui.press(KeyCode::Char('l')));
     assert_eq!(
         ui.sent(),
-        [Action::SelectCall {
-            call: Some(call(259, 0, 408)),
-            viewport: None,
-        }],
+        [picked(call(259, 0, 408), None)],
         "the call at 816 ms, the middle of 782–849 ms, in view, so no scroll"
     );
 }
 
 #[test]
 fn h_and_l_step_a_column_at_a_time_and_one_call_once_each_has_its_own() {
-    let ui = Harness::<Timeline>::new(select(dense(), call(259, 0, 249)), tui::select::timeline);
+    let ui = support::Driven::<Timeline>::new(
+        select(dense(), call(259, 0, 249)),
+        support::props::timeline,
+    );
     ui.draw(WIDE, 12);
     // 498 ms is in the column from 480 ms: right is the first call of the
     // column from 500 ms, left the first of the column from 460 ms.
     assert_eq!(selects(&ui, KeyCode::Char('l')), call(259, 0, 250));
     assert_eq!(selects(&ui, KeyCode::Char('h')), call(259, 0, 230));
 
-    let ui = Harness::<Timeline>::new(select(dense(), call(259, 0, 250)), tui::select::timeline);
+    let ui = support::Driven::<Timeline>::new(
+        select(dense(), call(259, 0, 250)),
+        support::props::timeline,
+    );
     ui.draw(WIDE, 12);
     assert_eq!(
         selects(&ui, KeyCode::Char('l')),
@@ -1047,17 +1071,17 @@ fn along(p: u64) -> Viewport {
 }
 
 /// [`ramped`] with the view `p` columns along, mounted and drawn at [`WIDE`].
-fn ramped_along(p: u64) -> (Harness<Timeline>, Buffer) {
-    let ui = Harness::<Timeline>::new(
+fn ramped_along(p: u64) -> (support::Driven<Timeline>, Buffer) {
+    let ui = support::Driven::<Timeline>::new(
         apply(ramped(), [Action::SetViewport(along(p))]),
-        tui::select::timeline,
+        support::props::timeline,
     );
     let buffer = ui.draw(WIDE, 12);
     (ui, buffer)
 }
 
 /// The gutter's width as drawn: where the track begins.
-fn gutter_of(ui: &Harness<Timeline>) -> u16 {
+fn gutter_of(ui: &support::Driven<Timeline>) -> u16 {
     ui.view(|v| v.track.x)
 }
 
@@ -1144,7 +1168,11 @@ fn scrolling_there_and_back_gives_back_the_same_screen() {
         ui.settle();
         ui.draw(WIDE, 12);
         assert!(ui.press(KeyCode::Char('H')), "{p}");
-        assert_eq!(ui.settle(), [Action::SetViewport(along(p))], "{p}");
+        assert_eq!(
+            ui.settle(),
+            [Intent::SetViewport { viewport: along(p) }],
+            "{p}"
+        );
         assert_eq!(ui.draw(WIDE, 12), before, "{p} along");
     }
 }
@@ -1154,7 +1182,12 @@ fn half_a_view_across_the_end_of_the_ramp_lands_where_single_steps_would() {
     // Five along, `L` is 25 columns: 13 more of the ramp, then 12 of time.
     let (ui, _) = ramped_along(5);
     assert!(ui.press(KeyCode::Char('L')));
-    assert_eq!(ui.settle(), [Action::SetViewport(along(30))]);
+    assert_eq!(
+        ui.settle(),
+        [Intent::SetViewport {
+            viewport: along(30)
+        }]
+    );
     let scrolled = ui.draw(WIDE, 12);
     let (stepped_ui, stepped) = ramped_along(30);
     // Below the title, which names a capture of its own.
@@ -1204,12 +1237,12 @@ fn a_label_is_cut_to_the_gutter_with_its_id_whole() {
 fn every_part_of_the_timeline_draws_on_the_one_track_part_way_down_the_ramp() {
     // Nine along: the gutter is 20 wide and the track begins at the capture's
     // start, so 0x20, from 100 ms, begins ten columns into it.
-    let ui = Harness::<Timeline>::new(
+    let ui = support::Driven::<Timeline>::new(
         apply(
             select(ramped(), call(259, 0, 0)),
             [Action::SetViewport(along(9))],
         ),
-        tui::select::timeline,
+        support::props::timeline,
     );
     let buffer = ui.draw(WIDE, 12);
     let all = text(&buffer);
@@ -1241,17 +1274,20 @@ fn ruler_at(buffer: &Buffer) -> Option<u16> {
 fn zooming_on_the_ramp_keeps_the_selected_call_in_its_screen_column() {
     // Five along, 0x40 at 200 ms is in column 44. Zoomed to 5 ms it is
     // column 40 of the grid, and the view 25 along puts it in column 44.
-    let ui = Harness::<Timeline>::new(
-        apply(
-            select(ramped(), call(259, 1, 0)),
-            [Action::SetViewport(along(5))],
-        ),
-        tui::select::timeline,
+    let mut model = apply(
+        select(ramped(), call(259, 1, 0)),
+        [Action::SetViewport(along(5))],
     );
+    let ui = support::Driven::<Timeline>::new(model.clone(), support::props::timeline);
     let before = ui.draw(WIDE, 12);
     assert_eq!(ruler_at(&before), Some(44));
     assert!(ui.press(KeyCode::Char('+')));
-    assert_eq!(ui.settle(), [Action::SetViewport(at_ms(125, 5))]);
+    assert_eq!(
+        support::follow(&ui, &mut model, support::props::timeline),
+        [Intent::SetViewport {
+            viewport: at_ms(125, 5)
+        }]
+    );
     let after = ui.draw(WIDE, 12);
     assert_eq!(ruler_at(&after), Some(44), "{}", text(&after));
     assert_eq!(gutter_of(&ui), GUTTER_MIN, "the zoom took it past the ramp");
@@ -1261,18 +1297,21 @@ fn zooming_on_the_ramp_keeps_the_selected_call_in_its_screen_column() {
 fn zooming_about_a_call_where_the_gutter_gave_way_keeps_it_there() {
     // Fifteen along, the gutter has given way 15 columns, and 0x20 at 100 ms
     // is in the lead, before `start`: column 24.
-    let ui = Harness::<Timeline>::new(
-        apply(
-            select(ramped(), call(259, 0, 0)),
-            [Action::SetViewport(along(15))],
-        ),
-        tui::select::timeline,
+    let mut model = apply(
+        select(ramped(), call(259, 0, 0)),
+        [Action::SetViewport(along(15))],
     );
+    let ui = support::Driven::<Timeline>::new(model.clone(), support::props::timeline);
     let before = ui.draw(WIDE, 12);
     assert!(ruler_at(&before).is_some_and(|x| x < GUTTER_MAX));
     assert_eq!(ruler_at(&before), Some(24));
     assert!(ui.press(KeyCode::Char('+')));
-    assert_eq!(ui.settle(), [Action::SetViewport(at_ms(125, 5))]);
+    assert_eq!(
+        support::follow(&ui, &mut model, support::props::timeline),
+        [Intent::SetViewport {
+            viewport: at_ms(125, 5)
+        }]
+    );
     let after = ui.draw(WIDE, 12);
     assert_eq!(ruler_at(&after), Some(24), "{}", text(&after));
 }
@@ -1292,9 +1331,9 @@ fn while_following_the_gutter_gives_way_before_time_starts_to_scroll() {
     // At 10 ms a column, fifty columns of time fit beside the widest gutter.
     // Each column the capture grows past that takes one from the gutter, and
     // only once it is at its narrowest does time move.
-    let ui = Harness::<Timeline>::new(recording_to(400), tui::select::timeline);
+    let ui = support::Driven::<Timeline>::new(recording_to(400), support::props::timeline);
     for last in (400..=800).step_by(10) {
-        ui.set(recording_to(last));
+        ui.set(support::props::timeline(&recording_to(last)));
         ui.draw(WIDE, 12);
         let past = (last / 10 + 1).saturating_sub(50);
         let given = past.min(u64::from(RAMP)) as u16;
@@ -1313,9 +1352,9 @@ fn a_timeline_too_narrow_for_its_gutter_draws_without_time() {
     for width in [0, 1, GUTTER_MIN - 1, GUTTER_MIN, GUTTER_MAX - 1, GUTTER_MAX] {
         for p in [0, 100] {
             let (ui, _) = {
-                let ui = Harness::<Timeline>::new(
+                let ui = support::Driven::<Timeline>::new(
                     apply(ramped(), [Action::SetViewport(along(p))]),
-                    tui::select::timeline,
+                    support::props::timeline,
                 );
                 let buffer = ui.draw(width, 12);
                 (ui, buffer)
@@ -1323,7 +1362,7 @@ fn a_timeline_too_narrow_for_its_gutter_draws_without_time() {
             assert_eq!(ui.view(|v| v.resolved), None, "{width} wide, {p} along");
         }
     }
-    let ui = Harness::<Timeline>::new(ramped(), tui::select::timeline);
+    let ui = support::Driven::<Timeline>::new(ramped(), support::props::timeline);
     ui.draw(GUTTER_MAX + 1, 12);
     assert_eq!(ui.view(|v| v.scale.map(|s| s.columns())), Some(1));
 }
@@ -1334,12 +1373,13 @@ fn zooming_out_and_back_in_with_no_call_selected_keeps_the_capture_in_view() {
     // capture fills the left of the view; zooming back in must not keep the
     // empty middle of the view and leave nothing of the capture on screen.
     let model = apply(frozen(), [Action::Focus(Pane::Timeline)]);
-    let length = tui::select::read(tui::select::timeline, &model)
+    let length = support::props::timeline(&model)
         .length()
         .expect("a capture");
-    let ui = Harness::<Timeline>::new(model, tui::select::timeline);
+    let mut model = model;
+    let ui = support::Driven::<Timeline>::new(model.clone(), support::props::timeline);
     // How much of the capture is drawn, and how much it could fill.
-    let covered = |ui: &Harness<Timeline>| {
+    let covered = |ui: &support::Driven<Timeline>| {
         let buffer = ui.draw(WIDE, 12);
         let r = ui.view(|v| v.resolved).expect("drawn");
         let shown = r.end().min(length).saturating_sub(r.first().min(length));
@@ -1349,7 +1389,7 @@ fn zooming_out_and_back_in_with_no_call_selected_keeps_the_capture_in_view() {
     covered(&ui);
     let mut out = 0;
     while ui.press(KeyCode::Char('-')) {
-        ui.settle();
+        support::follow(&ui, &mut model, support::props::timeline);
         out += 1;
         let (shown, room, all) = covered(&ui);
         assert_eq!(shown, room, "zoomed out {out}, all of it:\n{all}");
@@ -1357,7 +1397,7 @@ fn zooming_out_and_back_in_with_no_call_selected_keeps_the_capture_in_view() {
     assert!(out > 3, "zoomed well out, {out} steps");
     let mut step = 0;
     while ui.press(KeyCode::Char('+')) {
-        ui.settle();
+        support::follow(&ui, &mut model, support::props::timeline);
         step += 1;
         let (shown, room, all) = covered(&ui);
         assert!(
@@ -1368,20 +1408,12 @@ fn zooming_out_and_back_in_with_no_call_selected_keeps_the_capture_in_view() {
     assert!(step > out, "back in past where it started");
 }
 
-#[test]
-fn its_props_follow_the_capture_and_not_the_side_panes() {
-    let (recording, polled) = support::recording_and_polled();
-    let elsewhere = app::Model::new(app::ModelInner {
-        notice: Some(app::Notice::warning("careful")),
-        tab: app::Tab::Launch,
-        ..app::ModelInner::clone(&recording)
-    });
-    assert_eq!(
-        support::props_changes(tui::select::timeline, recording.clone(), [elsewhere]),
-        0
-    );
-    assert_eq!(
-        support::props_changes(tui::select::timeline, recording, [polled]),
-        1
-    );
+/// The intent that selects `call`, scrolling to `viewport` if it has one.
+fn picked(call: CallRef, viewport: Option<Viewport>) -> Intent {
+    Intent::SelectCall {
+        thread: call.thread.0,
+        depth: call.depth,
+        index: call.index,
+        viewport,
+    }
 }

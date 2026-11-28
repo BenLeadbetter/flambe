@@ -13,8 +13,10 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+flambe-acquisition = { workspace = true }
 flambe-app = { workspace = true }
 flambe-tui = { workspace = true }
+rpds = { workspace = true }
 flambe-remote = { workspace = true }
 rmcp = { workspace = true }
 schemars = { workspace = true }
@@ -35,7 +37,7 @@ tracing-oslog = { workspace = true }
 
 [dev-dependencies]
 flambe-app = { workspace = true }
-flambe-acquisition = { workspace = true }
+flambe-acquisition = { workspace = true, features = ["testing"] }
 flambe-remote = { workspace = true }
 tokio = { workspace = true }
 serde_json = { workspace = true }

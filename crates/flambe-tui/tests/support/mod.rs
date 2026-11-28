@@ -1,9 +1,15 @@
-//! Shared test scaffolding: models built by the real reducer over the scripted
-//! backend, drawing into ratatui's `TestBackend`, and a [`harness`] that
-//! mounts a component on uniflow.
+//! Shared test scaffolding: fixture models built by the real reducer over the
+//! scripted backend, and each component's props of them ([`props`]); drawing
+//! into ratatui's `TestBackend`; and a [`harness`] that mounts a component on
+//! props the test holds.
+//!
+//! A component is tested at its boundary only: it is given props and its
+//! intents are checked. The reducer here only makes realistic fixtures (a
+//! capture, a call stack, a filter's answer) to take props from.
 #![allow(dead_code)]
 
 pub mod harness;
+pub mod props;
 
 use crossterm::event::KeyEvent;
 use std::ops::ControlFlow;
@@ -126,29 +132,6 @@ pub fn with_kind(mut key: KeyEvent, kind: crossterm::event::KeyEventKind) -> Key
     key
 }
 
-/// How many times `select`'s props changed as the model went from `start` through
-/// each of `then`, in turn, under `select`'s reader.
-pub fn props_changes<P: uniflow::Value>(
-    select: harness::Select<P>,
-    start: app::Model,
-    then: impl IntoIterator<Item = app::Model>,
-) -> usize {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use uniflow::{Read, Write};
-
-    let state = uniflow::State::new(start);
-    let props = select(&state.reader());
-    let changes = std::sync::Arc::new(AtomicUsize::new(0));
-    let counted = changes.clone();
-    props.watch(move |_| {
-        counted.fetch_add(1, Ordering::Relaxed);
-    });
-    for model in then {
-        state.set(model);
-    }
-    changes.load(Ordering::Relaxed)
-}
-
 /// A recording, and the same recording a poll later: only its capture has
 /// moved on, by a thread state.
 pub fn recording_and_polled() -> (app::Model, app::Model) {
@@ -168,4 +151,68 @@ pub fn recording_and_polled() -> (app::Model, app::Model) {
         ..app::ModelInner::clone(&recording)
     });
     (recording, polled)
+}
+
+/// `model` after the reducer has run `intents`, as the store would: the next
+/// fixture, when a test follows a component's intents to the props they lead
+/// to.
+pub fn then(model: app::Model, intents: impl IntoIterator<Item = app::Intent>) -> app::Model {
+    apply(model, intents.into_iter().map(Action::from))
+}
+
+/// The intents `ui` sent since the last call, followed: `model` becomes what
+/// the reducer makes of them, and `ui` is set to `props` of it. For a test
+/// that walks a component through several steps, each depending on the last.
+pub fn follow<C: flambe_tui::Component>(
+    ui: &harness::Harness<C>,
+    model: &mut app::Model,
+    props: fn(&app::Model) -> C::Props,
+) -> Vec<app::Intent> {
+    let sent = ui.sent();
+    *model = then(model.clone(), sent.clone());
+    ui.set(props(model));
+    sent
+}
+
+/// A [`harness::Harness`] that follows its component's intents through the
+/// reducer, for a test that walks it through many steps: [`Driven::settle`]
+/// is [`follow`] on the model it keeps.
+pub struct Driven<C: flambe_tui::Component> {
+    ui: harness::Harness<C>,
+    model: std::cell::RefCell<app::Model>,
+    props: fn(&app::Model) -> C::Props,
+}
+
+impl<C: flambe_tui::Component> Driven<C> {
+    pub fn new(model: app::Model, props: fn(&app::Model) -> C::Props) -> Driven<C> {
+        Driven {
+            ui: harness::Harness::new(props(&model)),
+            model: std::cell::RefCell::new(model),
+            props,
+        }
+    }
+
+    /// The intents sent since the last call, and the props they lead to set.
+    pub fn settle(&self) -> Vec<app::Intent> {
+        follow(&self.ui, &mut self.model.borrow_mut(), self.props)
+    }
+
+    /// Change the model by `actions`, and the props with it.
+    pub fn apply(&self, actions: impl IntoIterator<Item = Action>) {
+        let model = apply(self.model.borrow().clone(), actions);
+        self.ui.set((self.props)(&model));
+        *self.model.borrow_mut() = model;
+    }
+
+    pub fn model(&self) -> app::Model {
+        self.model.borrow().clone()
+    }
+}
+
+impl<C: flambe_tui::Component> std::ops::Deref for Driven<C> {
+    type Target = harness::Harness<C>;
+
+    fn deref(&self) -> &harness::Harness<C> {
+        &self.ui
+    }
 }

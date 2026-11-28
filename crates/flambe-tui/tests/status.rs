@@ -31,7 +31,7 @@ fn screen(props: &Props) -> String {
 
 #[test]
 fn the_status_says_what_is_being_recorded() {
-    let text = screen(&tui::select::read(tui::select::status, &recording()));
+    let text = screen(&support::props::status(&recording()));
     assert!(text.contains("Process: 4242 (fake)"), "{text}");
     assert!(text.contains("Recording: ON"), "{text}");
     assert!(text.contains("1.00s capture"), "{text}");
@@ -69,29 +69,9 @@ fn the_status_says_a_program_was_launched_and_has_exited() {
     assert!(says(app::Phase::Exited { pid: 7 }).contains("Process: 7 exited"));
     assert!(says(app::Phase::Killing).contains("Killing"));
 
-    let mut launched = tui::select::read(tui::select::status, &recording());
+    let mut launched = support::props::status(&recording());
     if let Some(target) = &mut launched.target {
         target.kind = app::TargetKind::Launched;
     }
     assert!(screen(&launched).contains("Process: 4242 (fake, launched)"));
-}
-
-#[test]
-fn its_props_follow_the_process_and_the_capture_only() {
-    let model = recording();
-    let elsewhere = app::Model::new(app::ModelInner {
-        notice: Some(app::Notice::warning("careful")),
-        focus: app::Pane::Timeline,
-        ..app::ModelInner::clone(&model)
-    });
-    assert_eq!(
-        support::props_changes(tui::select::status, model.clone(), [elsewhere]),
-        0
-    );
-    // It counts the capture's events, so a poll is news to it.
-    let (recording, polled) = support::recording_and_polled();
-    assert_eq!(
-        support::props_changes(tui::select::status, recording, [polled]),
-        1
-    );
 }

@@ -10,8 +10,8 @@ use crossterm::event::{KeyCode, KeyModifiers};
 use flambe_app as app;
 use flambe_tui as tui;
 
-use app::Action;
 use app::launch::LaunchField;
+use app::{Action, Intent};
 use tui::tab::{Props, Tab};
 
 use support::harness::Sent;
@@ -19,7 +19,7 @@ use support::{buffer, press, row, text};
 
 /// The tab area's props for `model`, read once.
 fn props(model: &app::Model) -> Props {
-    tui::select::read(tui::select::tab, model)
+    support::props::tab(model)
 }
 
 /// A program set to launch, with `pane` focused and `tab` shown.
@@ -85,7 +85,12 @@ fn keys_reach_the_focused_child_and_a_field_being_typed_into_first() {
 
     let (state, sent, tab) = mounted(props(&model(app::Pane::Launch)));
     assert!(tab.handle_key(press(KeyCode::Char('j'), KeyModifiers::NONE)));
-    assert_eq!(sent.take(), [Action::SelectLaunchField(LaunchField::Args)]);
+    assert_eq!(
+        sent.take(),
+        [Intent::SelectLaunchField {
+            field: LaunchField::Args
+        }]
+    );
 
     // While a field is typed into, `j` is text, not the next field.
     let editing = support::apply(
@@ -98,8 +103,12 @@ fn keys_reach_the_focused_child_and_a_field_being_typed_into_first() {
     assert_eq!(
         sent.take(),
         [
-            Action::SetLaunchDraft("/bin/demoj".into()),
-            Action::SetLaunchDraft("/bin/demox".into())
+            Intent::SetLaunchDraft {
+                text: "/bin/demoj".into()
+            },
+            Intent::SetLaunchDraft {
+                text: "/bin/demox".into()
+            }
         ]
     );
 

@@ -11,8 +11,8 @@ use flambe_acquisition as acquisition;
 use flambe_app as app;
 use flambe_tui as tui;
 
+use app::Intent;
 use app::launch::LaunchField;
-use app::{Action, Intent};
 use tui::Component;
 use tui::launch::{LaunchAction, LaunchPanel, Props, Run};
 
@@ -51,32 +51,26 @@ fn props_are_the_launch_config_and_where_its_program_is() {
         focus: app::Pane::Launch,
         ..app::ModelInner::default()
     });
-    let props = tui::select::read(tui::select::launch, &model);
+    let props = support::props::launch(&model);
     assert_eq!(props.launch, config());
     assert_eq!(props.field, LaunchField::Program);
     assert!(props.focused);
     assert_eq!(props.run, Run::Ready);
 
     assert_eq!(
-        tui::select::read(tui::select::launch, &app::Model::default()).run,
+        support::props::launch(&app::Model::default()).run,
         Run::NoProgram
     );
     let exited = app::Model::new(app::ModelInner {
         phase: app::Phase::Exited { pid: 7 },
         ..app::ModelInner::clone(&model)
     });
-    assert_eq!(
-        tui::select::read(tui::select::launch, &exited).run,
-        Run::Exited
-    );
+    assert_eq!(support::props::launch(&exited).run, Run::Exited);
     let launching = app::Model::new(app::ModelInner {
         phase: app::Phase::Launching,
         ..app::ModelInner::clone(&model)
     });
-    assert_eq!(
-        tui::select::read(tui::select::launch, &launching).run,
-        Run::Launching
-    );
+    assert_eq!(support::props::launch(&launching).run, Run::Launching);
 }
 
 #[test]
@@ -275,66 +269,91 @@ fn a_paste_goes_on_the_end_of_the_draft_as_one_line() {
 }
 
 #[test]
-fn mounted_a_pasted_path_is_kept_through_the_store() {
-    let ui = Harness::<LaunchPanel>::new(
-        app::Model::new(app::ModelInner {
-            focus: app::Pane::Launch,
-            tab: app::Tab::Launch,
-            ..app::ModelInner::default()
-        }),
-        tui::select::launch,
-    );
+fn mounted_a_pasted_path_is_typed_kept_and_copied() {
+    let empty = Props {
+        launch: acquisition::LaunchSpec::default(),
+        ..props(LaunchField::Program, None)
+    };
+    let ui = Harness::<LaunchPanel>::new(empty.clone());
     assert!(!ui.paste("/bin/ls"), "not editing yet");
     assert!(ui.press(KeyCode::Enter));
-    ui.settle();
-    assert!(ui.paste("/bin/ls\n"));
-    assert_eq!(ui.settle(), [Action::SetLaunchDraft("/bin/ls".into())]);
-    assert!(ui.press(KeyCode::Enter));
-    ui.settle();
-    assert_eq!(&*ui.model().launch.program, "/bin/ls");
+    assert_eq!(
+        ui.sent(),
+        [Intent::EditLaunch {
+            field: LaunchField::Program
+        }]
+    );
 
+    ui.set(Props {
+        draft: Some("".into()),
+        ..empty.clone()
+    });
+    assert!(ui.paste("/bin/ls\n"));
+    assert_eq!(
+        ui.sent(),
+        [Intent::SetLaunchDraft {
+            text: "/bin/ls".into()
+        }]
+    );
+
+    ui.set(Props {
+        draft: Some("/bin/ls".into()),
+        ..empty.clone()
+    });
+    assert!(ui.press(KeyCode::Enter));
+    assert_eq!(ui.sent(), [Intent::FinishLaunchEdit { keep: true }]);
+
+    ui.set(Props {
+        launch: app::launch::spec("/bin/ls", &[] as &[&str], None, &[] as &[&str]).unwrap(),
+        ..empty
+    });
     assert!(ui.press(KeyCode::Char('y')));
-    assert_eq!(ui.sent(), [Action::Copy("/bin/ls".into())]);
+    assert_eq!(
+        ui.sent(),
+        [Intent::Copy {
+            text: "/bin/ls".into()
+        }]
+    );
 }
 
 #[test]
-fn mounted_a_field_is_edited_and_kept_through_the_store() {
-    let ui = Harness::<LaunchPanel>::new(
-        app::Model::new(app::ModelInner {
-            launch: config(),
-            focus: app::Pane::Launch,
-            tab: app::Tab::Launch,
-            ..app::ModelInner::default()
-        }),
-        tui::select::launch,
-    );
+fn mounted_a_field_is_selected_edited_and_kept() {
+    let ui = Harness::<LaunchPanel>::new(props(LaunchField::Program, None));
     ui.draw(60, 9);
 
     assert!(ui.press(KeyCode::Char('j')));
-    assert_eq!(ui.settle(), [Action::SelectLaunchField(LaunchField::Args)]);
+    assert_eq!(
+        ui.sent(),
+        [Intent::SelectLaunchField {
+            field: LaunchField::Args
+        }]
+    );
+    ui.set(props(LaunchField::Args, None));
     assert!(ui.press(KeyCode::Enter));
-    assert_eq!(ui.settle(), [Action::EditLaunch(LaunchField::Args)]);
-    assert_eq!(ui.props().draft.as_deref(), Some("'two words' -v"));
+    assert_eq!(
+        ui.sent(),
+        [Intent::EditLaunch {
+            field: LaunchField::Args
+        }]
+    );
 
-    for _ in 0.."'two words' -v".len() {
-        assert!(ui.press(KeyCode::Backspace));
-        ui.settle();
+    // Each key sends the whole text so far, from the draft in the props.
+    let mut draft = String::from("'two words' -v");
+    ui.set(props(LaunchField::Args, Some(&draft)));
+    let type_key = |code, now: &str| {
+        assert!(ui.press(code));
+        assert_eq!(ui.sent(), [Intent::SetLaunchDraft { text: now.into() }]);
+        ui.set(props(LaunchField::Args, Some(now)));
+    };
+    while draft.pop().is_some() {
+        type_key(KeyCode::Backspace, &draft.clone());
     }
     for c in "--calls 3".chars() {
-        assert!(ui.press(KeyCode::Char(c)));
-        ui.settle();
+        draft.push(c);
+        type_key(KeyCode::Char(c), &draft.clone());
     }
     assert!(ui.press(KeyCode::Enter));
-    assert_eq!(ui.settle(), [Action::FinishLaunchEdit { keep: true }]);
-    let args: Vec<String> = ui
-        .model()
-        .launch
-        .args
-        .iter()
-        .map(|a| a.to_string())
-        .collect();
-    assert_eq!(args, ["--calls", "3"]);
-    assert_eq!(ui.props().draft, None);
+    assert_eq!(ui.sent(), [Intent::FinishLaunchEdit { keep: true }]);
 }
 
 #[test]
@@ -357,22 +376,5 @@ fn a_field_too_long_for_the_panel_shows_its_end() {
         !row(&drawn, 2).contains("demo-target"),
         "no wrap: {}",
         text(&drawn)
-    );
-}
-
-#[test]
-fn its_props_follow_the_launch_config_and_where_its_program_is_only() {
-    let (recording, polled) = support::recording_and_polled();
-    assert_eq!(
-        support::props_changes(tui::select::launch, recording.clone(), [polled.clone()]),
-        0
-    );
-    let configured = app::Model::new(app::ModelInner {
-        launch: config(),
-        ..app::ModelInner::clone(&polled)
-    });
-    assert_eq!(
-        support::props_changes(tui::select::launch, recording, [configured]),
-        1
     );
 }

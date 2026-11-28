@@ -12,7 +12,7 @@ use flambe_app as app;
 use flambe_tui as tui;
 
 use acquisition::testing::Scripted;
-use app::{Action, Pane};
+use app::{Action, Intent, Pane};
 use tui::Shell;
 
 use support::harness::Sent;
@@ -31,7 +31,7 @@ fn recording() -> app::Model {
 
 fn screen(model: &app::Model) -> String {
     text(&buffer(100, 10, |f, _| {
-        tui::shell::draw(f, &tui::select::shell_of(model));
+        tui::shell::draw(f, &support::props::shell(model));
     }))
 }
 
@@ -54,7 +54,7 @@ fn the_shell_stacks_lanes_over_a_footer_of_notice_status_and_keys() {
 
 #[test]
 fn the_timeline_runs_beside_the_browser_and_both_close_on_one_row() {
-    let text = tui::screen_text(&recording(), 100, 20);
+    let text = tui::screen_text(&support::props::shell(&recording()), 100, 20);
     let lines: Vec<Vec<char>> = text.lines().map(|l| l.chars().collect()).collect();
     let at = |y: usize, x: usize| lines[y].get(x).copied().unwrap_or(' ');
     assert!(
@@ -72,7 +72,7 @@ fn the_timeline_runs_beside_the_browser_and_both_close_on_one_row() {
 fn the_inspector_sits_over_the_browser_at_the_golden_section() {
     // 17 rows over the footer: the inspector takes 38.2% of them, 6, and the
     // browser the other 11.
-    let text = tui::screen_text(&recording(), 100, 20);
+    let text = tui::screen_text(&support::props::shell(&recording()), 100, 20);
     let lines: Vec<&str> = text.lines().collect();
     let right = |y: usize| lines[y].chars().skip(65).collect::<String>();
     assert!(right(0).starts_with("┌ Inspector "), "{text}");
@@ -84,7 +84,7 @@ fn the_inspector_sits_over_the_browser_at_the_golden_section() {
 #[test]
 fn remote_controls_screen_is_the_shells_drawing() {
     let model = recording();
-    let text = tui::screen_text(&model, 100, 10);
+    let text = tui::screen_text(&support::props::shell(&model), 100, 10);
     let drawn: Vec<String> = screen(&model)
         .lines()
         .map(|l| l.trim_end().to_string())
@@ -92,13 +92,13 @@ fn remote_controls_screen_is_the_shells_drawing() {
     assert_eq!(text, drawn.join("\n"));
 }
 
-/// A plain `State` stands in for the app store going down, and a context that
-/// only records what it is sent stands in for it going up. No component can
-/// tell either from the real thing.
-fn mounted() -> (uniflow::State<app::Model>, Sent, Shell) {
+/// A plain `State` of props stands in for the binary's selected props going
+/// down, and a context that only records the intents it is sent stands in for
+/// the store going up. No component can tell either from the real thing.
+fn mounted() -> (uniflow::State<tui::shell::Props>, Sent, Shell) {
     let sent = Sent::new();
-    let state = uniflow::State::new(app::Model::default());
-    let shell = Shell::new(tui::select::shell(&state.reader()), sent.context());
+    let state = uniflow::State::new(support::props::shell(&app::Model::default()));
+    let shell = Shell::new(state.reader(), sent.context());
     (state, sent, shell)
 }
 
@@ -108,7 +108,7 @@ fn the_shell_reads_down_and_dispatches_up() {
 
     let (state, sent, shell) = mounted();
 
-    state.set(recording());
+    state.set(support::props::shell(&recording()));
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 10)).unwrap();
     terminal.draw(|f| shell.draw(f)).unwrap();
     let drawn = format!("{:?}", terminal.backend().buffer());
@@ -123,9 +123,11 @@ fn the_shell_reads_down_and_dispatches_up() {
     assert_eq!(
         sent.take(),
         [
-            Action::ToggleRecording,
-            Action::Focus(Pane::Timeline),
-            Action::EditFilter(true)
+            Intent::ToggleRecording,
+            Intent::Focus {
+                pane: Pane::Timeline
+            },
+            Intent::EditFilter { on: true }
         ]
     );
 }
@@ -157,12 +159,15 @@ fn keys_go_to_the_pane_with_the_focus() {
         ),
         [Action::Focus(Pane::Timeline)],
     );
-    state.set(frozen.clone());
+    state.set(support::props::shell(&frozen.clone()));
     // The timeline takes `l` and `/` is not its key, so it is no one's.
     assert!(shell.handle_key(press(KeyCode::Char('l'), KeyModifiers::NONE)));
     assert!(!shell.handle_key(press(KeyCode::Char('/'), KeyModifiers::NONE)));
 
-    state.set(support::apply(frozen, [Action::Focus(Pane::Browser)]));
+    state.set(support::props::shell(&support::apply(
+        frozen,
+        [Action::Focus(Pane::Browser)],
+    )));
     // Now the browser takes `/`, and the timeline does not take `l`.
     assert!(shell.handle_key(press(KeyCode::Char('/'), KeyModifiers::NONE)));
     assert!(!shell.handle_key(press(KeyCode::Char('l'), KeyModifiers::NONE)));
@@ -174,11 +179,13 @@ fn keys_go_to_the_pane_with_the_focus() {
     assert_eq!(
         sent.take(),
         [
-            Action::SelectCall {
-                call: Some(first),
+            Intent::SelectCall {
+                thread: first.thread.0,
+                depth: first.depth,
+                index: first.index,
                 viewport: None
             },
-            Action::EditFilter(true)
+            Intent::EditFilter { on: true }
         ]
     );
 }
@@ -187,7 +194,7 @@ fn keys_go_to_the_pane_with_the_focus() {
 fn the_call_stack_tab_takes_the_browsers_place_until_the_browser_has_the_focus() {
     let model = recording();
     let right = |model: &app::Model| {
-        let text = tui::screen_text(model, 100, 20);
+        let text = tui::screen_text(&support::props::shell(model), 100, 20);
         text.lines()
             .nth(6)
             .map(|l| l.chars().skip(65).collect::<String>())
@@ -251,15 +258,16 @@ fn the_call_stack_tab_takes_its_keys_before_the_timeline() {
             Action::Focus(Pane::CallStack),
         ],
     );
-    state.set(selected);
+    state.set(support::props::shell(&selected));
     // `j` selects the stack's frame, and the timeline, without the focus,
     // does not move its call for `l`.
     assert!(shell.handle_key(press(KeyCode::Char('j'), KeyModifiers::NONE)));
     assert!(!shell.handle_key(press(KeyCode::Char('l'), KeyModifiers::NONE)));
     assert_eq!(
         sent.take(),
-        [Action::SelectFrame {
-            frame: Some(app::FrameRef { stack: 0, frame: 0 }),
+        [Intent::SelectFrame {
+            stack: 0,
+            frame: 0,
             extend: false
         }]
     );
@@ -276,23 +284,23 @@ fn the_launch_panel_takes_the_tabs_place_and_its_typing_comes_first() {
         }),
         [Action::Focus(Pane::Launch)],
     );
-    let text = tui::screen_text(&model, 100, 20);
+    let text = tui::screen_text(&support::props::shell(&model), 100, 20);
     assert!(text.contains("Launch"), "{text}");
     assert!(text.contains("/bin/demo"), "{text}");
 
     let (state, sent, shell) = mounted();
-    state.set(support::apply(
+    state.set(support::props::shell(&support::apply(
         model,
         [Action::EditLaunch(app::launch::LaunchField::Args)],
-    ));
+    )));
     // While a field is typed into, `q` and space are text.
     assert!(shell.handle_key(press(KeyCode::Char('q'), KeyModifiers::NONE)));
     assert!(shell.handle_key(press(KeyCode::Char(' '), KeyModifiers::NONE)));
     assert_eq!(
         sent.take(),
         [
-            Action::SetLaunchDraft("q".into()),
-            Action::SetLaunchDraft(" ".into())
+            Intent::SetLaunchDraft { text: "q".into() },
+            Intent::SetLaunchDraft { text: " ".into() }
         ]
     );
 }
@@ -304,20 +312,30 @@ fn a_paste_reaches_the_field_or_filter_being_typed_into_and_nothing_else() {
     let (state, sent, shell) = mounted();
     assert!(!shell.handle_paste("ls"), "nothing is being typed into");
 
-    state.set(support::apply(
+    state.set(support::props::shell(&support::apply(
         app::Model::default(),
         [
             Action::Focus(Pane::Launch),
             Action::EditLaunch(app::launch::LaunchField::Program),
         ],
-    ));
+    )));
     assert!(shell.handle_paste("/bin/ls"));
-    assert_eq!(sent.take(), [Action::SetLaunchDraft("/bin/ls".into())]);
+    assert_eq!(
+        sent.take(),
+        [Intent::SetLaunchDraft {
+            text: "/bin/ls".into()
+        }]
+    );
 
-    state.set(support::apply(
+    state.set(support::props::shell(&support::apply(
         app::Model::default(),
         [Action::Focus(Pane::Browser), Action::EditFilter(true)],
-    ));
+    )));
     assert!(shell.handle_paste("main"));
-    assert_eq!(sent.take(), [Action::SetFilter("main".into())]);
+    assert_eq!(
+        sent.take(),
+        [Intent::SetFilter {
+            text: "main".into()
+        }]
+    );
 }

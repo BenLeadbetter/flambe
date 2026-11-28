@@ -5,12 +5,13 @@
 //! * **its props going down**, a [`Reader`](uniflow::Reader) it is mounted
 //!   on. Props are stored values (plain data, `Arc`, `rpds`), so a change is
 //!   noticed by a cheap `==`. A component does not know where its props come
-//!   from: the root's are selected from the model ([`crate::select`]), and a
+//!   from: the root's are selected from the model by the binary, and a
 //!   composite such as the [`Tab`](crate::tab::Tab) mounts each child on a zoom
 //!   of its own;
-//! * **its own actions going up**, through a [`Context`](uniflow::Context) mapped onto the
-//!   store's. A component action becomes an [`Intent`](flambe_app::Intent), never an arbitrary
-//!   [`Action`](flambe_app::Action), so a component can ask for nothing a remote client cannot.
+//! * **its own actions going up**, through a [`Context`](uniflow::Context) of
+//!   [`Intent`](flambe_app::Intent)s. A component action becomes an intent, never
+//!   an arbitrary [`Action`](flambe_app::Action), so a component can ask for
+//!   nothing a remote client cannot, and never sees the store.
 //!
 //! Everything a component decides is a pure function of its props: which
 //! action a key means ([`Component::on_key`]) and what is drawn
@@ -139,10 +140,10 @@ struct Drawn<K> {
 
 impl<C: Component, D: uniflow::Deps> Mounted<C, D> {
     /// Mount the component on `props`, dispatching what it asks for into
-    /// `context` as the store's actions.
+    /// `context` as intents.
     pub fn new(
         props: uniflow::Reader<C::Props>,
-        context: &uniflow::Context<app::Action, D>,
+        context: &uniflow::Context<app::Intent, D>,
     ) -> Self {
         Self::shared(props.map(Arc::new), context)
     }
@@ -152,11 +153,11 @@ impl<C: Component, D: uniflow::Deps> Mounted<C, D> {
     /// child's copies a reference per child.
     pub fn shared(
         props: uniflow::Reader<Arc<C::Props>>,
-        context: &uniflow::Context<app::Action, D>,
+        context: &uniflow::Context<app::Intent, D>,
     ) -> Self {
         Mounted {
             props,
-            context: context.map(|action: C::Action| app::Action::from(action.into())),
+            context: context.map(|action: C::Action| action.into()),
             view: RefCell::new(C::View::default()),
             drawn: RefCell::new(None),
         }

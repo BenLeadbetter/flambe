@@ -39,11 +39,9 @@ pub struct Props {
 /// The timeline, the inspector over the tab area down the right, then a
 /// footer: the notice line, the status line and the key bar.
 ///
-/// Its whole contract is a reader of its props ([`select::shell`] makes one
-/// from the model) and a context to dispatch into: each part is mounted on a
+/// Its whole contract is a reader of its props (the binary makes one from the
+/// model) and a context of intents to dispatch into: each part is mounted on a
 /// zoom of the one, and maps the other.
-///
-/// [`select::shell`]: crate::select::shell
 pub struct Shell<D: uniflow::Deps = ()> {
     timeline: Mounted<Timeline, D>,
     inspector: Mounted<Inspector, D>,
@@ -54,7 +52,7 @@ pub struct Shell<D: uniflow::Deps = ()> {
 }
 
 impl<D: uniflow::Deps> Shell<D> {
-    pub fn new(props: uniflow::Reader<Props>, context: uniflow::Context<app::Action, D>) -> Self {
+    pub fn new(props: uniflow::Reader<Props>, context: uniflow::Context<app::Intent, D>) -> Self {
         use uniflow::field;
 
         Shell {
@@ -167,19 +165,18 @@ pub fn draw(frame: &mut ratatui::Frame, props: &Props) {
     draw_props::<KeyBar>(&props.keys, &mut (), frame, areas.keys);
 }
 
-/// Draw a model off-screen at a size, as text: what a user at a terminal that
+/// Draw `props` off-screen at a size, as text: what a user at a terminal that
 /// size would see. Remote control's `screen` request.
 ///
 /// Returns the screen, one line per row.
-pub fn screen_text(model: &app::Model, width: u16, height: u16) -> String {
+pub fn screen_text(props: &Props, width: u16, height: u16) -> String {
     // A `TestBackend` cannot fail to draw; the error type is `Infallible`.
     let mut terminal =
         match ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)) {
             Ok(terminal) => terminal,
             Err(never) => match never {},
         };
-    let props = crate::select::shell_of(model);
-    if let Err(never) = terminal.draw(|f| draw(f, &props)) {
+    if let Err(never) = terminal.draw(|f| draw(f, props)) {
         match never {}
     }
     let buffer = terminal.backend().buffer();

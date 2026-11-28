@@ -174,27 +174,35 @@ fn the_bar_lists_what_the_keys_do_now() {
     );
 }
 
-/// Mounted, the bar follows the model as it changes underneath it, and its
-/// keys reach the context as the store's actions.
+/// Mounted, the bar follows its props as they change underneath it, and its
+/// keys reach the context as intents.
 #[test]
 fn mounted_it_lists_the_keys_of_whichever_pane_has_the_focus() {
-    use app::{Action, Model};
+    use app::{Action, Intent, Model};
     use support::harness::Harness;
 
-    let ui = Harness::<KeyBar>::new(Model::default(), tui::select::keys);
+    let ui = Harness::<KeyBar>::new(support::props::keys(&Model::default()));
     assert!(row(&ui.draw(100, 1), 0).contains("[T] timeline"));
 
-    ui.apply([Action::Focus(Pane::Timeline)]);
+    let model = support::apply(Model::default(), [Action::Focus(Pane::Timeline)]);
+    ui.set(support::props::keys(&model));
     let drawn = row(&ui.draw(100, 1), 0);
     assert!(drawn.contains("[B] symbols"), "{drawn}");
     assert!(!drawn.contains("[T] timeline"), "{drawn}");
 
     assert!(ui.press(KeyCode::Char('B')));
     assert!(ui.press(KeyCode::Char(' ')));
+    let sent = ui.sent();
     assert_eq!(
-        ui.settle(),
-        [Action::Focus(Pane::Browser), Action::ToggleRecording]
+        sent,
+        [
+            Intent::Focus {
+                pane: Pane::Browser
+            },
+            Intent::ToggleRecording
+        ]
     );
+    ui.set(support::props::keys(&support::then(model, sent)));
     assert_eq!(ui.props().focus, Pane::Browser, "the dispatched focus took");
 }
 
@@ -257,23 +265,5 @@ fn the_bar_says_space_runs_or_runs_again_and_x_kills() {
     assert!(
         typing.starts_with("typing  [enter] done  [esc] cancel"),
         "{typing}"
-    );
-}
-
-#[test]
-fn its_props_follow_what_the_bar_shows_and_not_a_recordings_polls() {
-    let (recording, polled) = support::recording_and_polled();
-    assert_eq!(
-        support::props_changes(tui::select::keys, recording.clone(), [polled.clone()]),
-        0,
-        "a poll moves the capture on, but not what the bar says"
-    );
-    let focused = app::Model::new(app::ModelInner {
-        focus: app::Pane::Timeline,
-        ..app::ModelInner::clone(&polled)
-    });
-    assert_eq!(
-        support::props_changes(tui::select::keys, recording, [focused]),
-        1
     );
 }
