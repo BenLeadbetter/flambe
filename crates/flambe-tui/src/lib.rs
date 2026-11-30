@@ -14,7 +14,8 @@
 //! [`Intent`](flambe_app::Intent)s.
 //! The [`Shell`] lays out the [`timeline`] (thread lanes over the flame graph
 //! over the time axis), with the [`inspector`] over the [`tab`] down the right
-//! (the [`launch`] panel, the symbol [`browser`] or the [`callstack`] tab), and
+//! (the [`tabbar`] over the [`launch`] panel, the symbol [`browser`] or the
+//! [`callstack`] tab), and
 //! a footer of the [`notice`] line, the [`status`] line and the [`keybar`], and
 //! routes keys to them.
 
@@ -28,6 +29,7 @@ pub mod notice;
 pub mod shell;
 pub mod status;
 pub mod tab;
+pub mod tabbar;
 pub mod timeline;
 
 pub use component::{Component, Mounted, draw_props};

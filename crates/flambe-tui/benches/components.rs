@@ -31,6 +31,7 @@ use tui::keybar::KeyBar;
 use tui::launch::LaunchPanel;
 use tui::notice::NoticeLine;
 use tui::status::StatusLine;
+use tui::tabbar::TabBar;
 use tui::timeline::Timeline;
 use tui::{Component, Mounted, Shell};
 
@@ -206,6 +207,20 @@ fn components(c: &mut Criterion) {
         LINE,
         Some(app::Notice::warning("could not instrument 2 functions")),
         Some(app::Notice::info("Copied demo::module_3::function_3")),
+    );
+
+    change::<TabBar>(
+        c,
+        "tabbar/show another tab",
+        (SIDE.0, 1),
+        tui::tabbar::Props {
+            shown: app::Tab::Symbols,
+            focused: true,
+        },
+        tui::tabbar::Props {
+            shown: app::Tab::CallStack,
+            focused: true,
+        },
     );
 
     change::<SymbolBrowser>(

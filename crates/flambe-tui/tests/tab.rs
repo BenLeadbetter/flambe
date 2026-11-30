@@ -62,11 +62,54 @@ fn it_draws_the_child_shown_and_follows_its_props() {
 
     let (state, _sent, tab) = mounted(props(&model(app::Pane::Launch)));
     let launch = drawn(&tab);
-    assert!(row(&launch, 0).contains("Launch"), "{}", text(&launch));
+    assert!(row(&launch, 1).contains("┌ Launch"), "{}", text(&launch));
 
     state.set(Arc::new(props(&model(app::Pane::Browser))));
     let symbols = drawn(&tab);
-    assert!(row(&symbols, 0).contains("Symbols"), "{}", text(&symbols));
+    assert!(row(&symbols, 1).contains("┌ Symbols"), "{}", text(&symbols));
+}
+
+#[test]
+fn the_tab_bar_over_the_child_lists_every_tab() {
+    let (_state, _sent, tab) = mounted(props(&model(app::Pane::CallStack)));
+    let drawn = drawn(&tab);
+    let bar = row(&drawn, 0);
+    for title in ["[P] Launch", "[B] Symbols", "[C] Call stack"] {
+        assert!(bar.contains(title), "{bar}");
+    }
+}
+
+#[test]
+fn the_tab_bar_highlights_the_tab_shown_in_the_focus_colour_while_it_has_the_keys() {
+    use uniflow::Write;
+
+    // NOTE: the bar's dividers are wider than a byte, so a title's column is
+    // the characters before it.
+    let at = |buffer: &ratatui::buffer::Buffer, title: &str| {
+        let bar = row(buffer, 0);
+        let x = bar[..bar.find(title).expect(title)].chars().count();
+        buffer[(x as u16, 0)].style()
+    };
+    let (state, _sent, tab) = mounted(props(&model(app::Pane::CallStack)));
+    let focused = drawn(&tab);
+    assert_eq!(
+        at(&focused, "[C] Call stack").fg,
+        Some(tui::timeline::FOCUS)
+    );
+
+    let timeline = support::apply(
+        model(app::Pane::CallStack),
+        [Action::Focus(app::Pane::Timeline)],
+    );
+    state.set(Arc::new(props(&timeline)));
+    let unfocused = drawn(&tab);
+    let shown = at(&unfocused, "[C] Call stack");
+    assert_ne!(
+        shown.fg,
+        Some(tui::timeline::FOCUS),
+        "the timeline has the keys"
+    );
+    assert!(shown.add_modifier.contains(ratatui::style::Modifier::BOLD));
 }
 
 #[test]

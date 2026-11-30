@@ -1,10 +1,10 @@
-//! The tab area down the right, under the inspector: the launch panel, the
-//! symbol browser or the call-stack tab, whichever the model's
-//! [`Tab`](flambe_app::Tab) says is shown.
+//! The tab area down the right, under the inspector: the tab bar, over the
+//! launch panel, the symbol browser or the call-stack tab, whichever the
+//! model's [`Tab`](flambe_app::Tab) says is shown.
 //!
 //! A composite: mounted on a reader of its props, it mounts each child on a
 //! zoom of them, and has no behaviour of its own. It routes keys and pastes to
-//! its children and draws the one shown.
+//! its children and draws the bar over the one shown.
 
 use std::sync::Arc;
 
@@ -17,6 +17,7 @@ use crate::{
     callstack::{self, CallStackTab},
     component::{Mounted, draw_props},
     launch::{self, LaunchPanel},
+    tabbar::{self, TabBar},
 };
 
 /// Which child is shown, and each child's props, shared (see
@@ -31,6 +32,7 @@ pub struct Props {
 
 pub struct Tab<D: uniflow::Deps = ()> {
     shown: uniflow::Reader<app::Tab>,
+    bar: Mounted<TabBar, D>,
     launch: Mounted<LaunchPanel, D>,
     browser: Mounted<SymbolBrowser, D>,
     call_stack: Mounted<CallStackTab, D>,
@@ -47,6 +49,7 @@ impl<D: uniflow::Deps> Tab<D> {
 
         Tab {
             shown: props.zoom(arc(field!(Props, shown))),
+            bar: Mounted::new(props.map(|props| bar(&props)), context),
             launch: Mounted::shared(props.zoom(arc(field!(Props, launch))), context),
             browser: Mounted::shared(props.zoom(arc(field!(Props, browser))), context),
             call_stack: Mounted::shared(props.zoom(arc(field!(Props, call_stack))), context),
@@ -71,10 +74,12 @@ impl<D: uniflow::Deps> Tab<D> {
         self.launch.handle_paste(text) || self.browser.handle_paste(text)
     }
 
-    /// Draw the child shown.
+    /// Draw the tab bar over the child shown.
     pub fn draw(&self, frame: &mut ratatui::Frame, area: Rect) {
         use uniflow::Read;
 
+        let [bar_area, area] = areas(area);
+        self.bar.draw(frame, bar_area);
         match self.shown.get() {
             app::Tab::Symbols => self.browser.draw(frame, area),
             app::Tab::CallStack => self.call_stack.draw(frame, area),
@@ -92,6 +97,8 @@ impl<D: uniflow::Deps> Tab<D> {
 /// Draw `props` from scratch, as [`Tab::draw`] would with them: what remote
 /// control's `screen` draws.
 pub fn draw(frame: &mut ratatui::Frame, props: &Props, area: Rect) {
+    let [bar_area, area] = areas(area);
+    draw_props::<TabBar>(&bar(props), &mut (), frame, bar_area);
     match props.shown {
         app::Tab::Symbols => {
             draw_props::<SymbolBrowser>(&props.browser, &mut Default::default(), frame, area)
@@ -102,5 +109,25 @@ pub fn draw(frame: &mut ratatui::Frame, props: &Props, area: Rect) {
         app::Tab::Launch => {
             draw_props::<LaunchPanel>(&props.launch, &mut Default::default(), frame, area)
         }
+    }
+}
+
+/// The tab bar's row, and the shown child's area under it.
+fn areas(area: Rect) -> [Rect; 2] {
+    use ratatui::layout::Constraint;
+
+    ratatui::layout::Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area)
+}
+
+/// The tab bar's props: the tab shown, and whether it has the focus.
+fn bar(props: &Props) -> tabbar::Props {
+    let focused = match props.shown {
+        app::Tab::Symbols => props.browser.focused,
+        app::Tab::CallStack => props.call_stack.focused,
+        app::Tab::Launch => props.launch.focused,
+    };
+    tabbar::Props {
+        shown: props.shown,
+        focused,
     }
 }

@@ -71,14 +71,18 @@ fn the_timeline_runs_beside_the_browser_and_both_close_on_one_row() {
 #[test]
 fn the_inspector_sits_over_the_browser_at_the_golden_section() {
     // 17 rows over the footer: the inspector takes 38.2% of them, 6, and the
-    // browser the other 11.
+    // tab area the other 11, the tab bar's row over the browser's ten.
     let text = tui::screen_text(&support::props::shell(&recording()), 100, 20);
     let lines: Vec<&str> = text.lines().collect();
     let right = |y: usize| lines[y].chars().skip(65).collect::<String>();
     assert!(right(0).starts_with("┌ Inspector "), "{text}");
     assert!(right(1).contains("No call selected."), "{text}");
     assert!(right(5).starts_with('└'), "{text}");
-    assert!(right(6).starts_with('┌'), "the browser below it:\n{text}");
+    assert!(
+        right(6).contains("[B] Symbols"),
+        "the tab bar below it:\n{text}"
+    );
+    assert!(right(7).starts_with('┌'), "the browser below that:\n{text}");
 }
 
 #[test]
@@ -196,7 +200,7 @@ fn the_call_stack_tab_takes_the_browsers_place_until_the_browser_has_the_focus()
     let right = |model: &app::Model| {
         let text = tui::screen_text(&support::props::shell(model), 100, 20);
         text.lines()
-            .nth(6)
+            .nth(7)
             .map(|l| l.chars().skip(65).collect::<String>())
             .unwrap_or_default()
     };
