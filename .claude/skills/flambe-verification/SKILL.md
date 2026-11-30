@@ -7,7 +7,7 @@ description: How to prove a change to Flambé works. Use this before you report 
 
 ## Pick the cheapest test that covers the change
 
-The order of preference is **unit (or doctest) > integration > E2E > manual**. Use the
+The order of preference is **unit > integration > E2E > manual**. Use the
 first one that covers the behaviour, and stop there. A lower rung is faster, more deterministic and
 stays in the suite, so it guards against regressions. A manual check proves something
 once.
@@ -21,13 +21,15 @@ once.
 
 `flambe_acquisition::testing` has `Scripted` backends and `session_with` for building sessions without a process.
 
-**Doctests** are for what the docs promise. When a doc comment states behaviour (a wire
-format, an error case, a guarantee such as a socket's mode), show it as an example on
-the item that makes the claim, and assert in the example. `cargo test` runs it, so the
-docs cannot drift from the code. Don't write a separate test that re-checks a doc's
-claim: put the claim's example in the doc. `flambe-remote`'s crate docs and
-`Server::bind` show the pattern. Hide setup lines with `# `, and give each doctest its
-own socket name: edition 2024 runs a crate's doctests in one process.
+**Doctests are not tests.** A doctest is a live code example: it shows how to use an
+item, and `cargo test` keeps it compiling. Write one only where an example explains the
+item better than prose does, and use them sparingly, as they are slow to build and run
+and slow `just test` down. Keep an example short and typical, with an assert or two
+that show what the call returns. Edge cases, error cases, regression tests and tests of
+a bug fix go in unit tests, never in an example. When an item needs both, show the
+common case in the docs and test the rest in its module's `#[cfg(test)] mod tests`.
+Hide setup lines with `# `, and give each doctest that binds a socket its own name:
+edition 2024 runs a crate's doctests in one process.
 
 **Integration tests** are for behaviour that needs a real process. The tests in
 `crates/flambe-acquisition/tests/` build a small C target and attach to it. They need `cc`
@@ -76,7 +78,7 @@ before you fix it. An E2E test over the socket counts.
 Run both of these from the repo root:
 
 ```sh
-just test              # cargo test --workspace --all-features
+just test              # cargo test --workspace --all-features; `--lib` while iterating
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 ```
 

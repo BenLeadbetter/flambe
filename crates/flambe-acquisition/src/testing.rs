@@ -421,16 +421,6 @@ pub fn session_with(script: Vec<Scripted>, dropped: u64) -> Session {
 
 /// A session over a [`FakeBackend::launched`], as [`PID`]: what
 /// [`Session::launch`] gives, suspended until resumed.
-///
-/// ```
-/// use flambe_acquisition::testing::{Scripted, launched_with};
-///
-/// let mut session = launched_with(vec![Scripted::TargetExits], 0);
-/// session.resume()?;
-/// assert!(session.resume().is_err(), "it runs already");
-/// assert!(session.alive().unwrap_err().ends_session(), "it has exited");
-/// # Ok::<_, flambe_acquisition::AcquisitionError>(())
-/// ```
 pub fn launched_with(script: Vec<Scripted>, dropped: u64) -> Session {
     Session::with_backend(PID, Box::new(FakeBackend::launched(script, dropped))).expect("session")
 }

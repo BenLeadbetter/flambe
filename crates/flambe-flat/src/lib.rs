@@ -292,26 +292,6 @@ impl<'a, K: Ord, V> Entry<'a, K, V> {
     /// default before it looks at the entry, so an occupied entry builds one
     /// and drops it. For a value whose default allocates, that is an
     /// allocation per call; on Flambé's event path it cost a fifth of ingest.
-    ///
-    /// ```
-    /// use std::sync::atomic::{AtomicU32, Ordering};
-    ///
-    /// use flambe_flat::FlatMap;
-    ///
-    /// static DEFAULTS: AtomicU32 = AtomicU32::new(0);
-    /// struct Counted;
-    /// impl Default for Counted {
-    ///     fn default() -> Counted {
-    ///         DEFAULTS.fetch_add(1, Ordering::Relaxed);
-    ///         Counted
-    ///     }
-    /// }
-    ///
-    /// let mut map: FlatMap<u32, Counted> = FlatMap::new();
-    /// map.entry(1).or_default();
-    /// map.entry(1).or_default();
-    /// assert_eq!(DEFAULTS.load(Ordering::Relaxed), 1, "built once, for the vacant entry");
-    /// ```
     pub fn or_default(self) -> &'a mut V
     where
         V: Default,
@@ -421,5 +401,28 @@ impl<T: Ord> FromIterator<T> for FlatSet<T> {
 impl<T: Ord> Extend<T> for FlatSet<T> {
     fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
         self.0.extend(iter.into_iter().map(|item| (item, ())));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn or_default_builds_a_default_only_for_a_vacant_entry() {
+        thread_local!(static DEFAULTS: Cell<u32> = const { Cell::new(0) });
+        struct Counted;
+        impl Default for Counted {
+            fn default() -> Counted {
+                DEFAULTS.set(DEFAULTS.get() + 1);
+                Counted
+            }
+        }
+
+        let mut map: FlatMap<u32, Counted> = FlatMap::new();
+        map.entry(1).or_default();
+        map.entry(1).or_default();
+        assert_eq!(DEFAULTS.get(), 1);
     }
 }

@@ -40,9 +40,9 @@ each reply is one line, in order.
 | `screen` | `width`, `height` | `{ "text": … }`                              |
 
 A failure replies `{"error": "…"}`, and the connection stays open. The request lines
-and replies are shown, and run, as doctests: the wire in `flambe-remote`'s crate docs, the
-socket's privacy on `Server::bind`, the intent forms in `flambe_app::intent`, and the
-capture summary on `Capture`'s `Serialize`.
+and replies are shown, and run, as examples in `flambe-remote`'s crate docs and in
+`flambe_app::intent`. The socket's privacy is tested in `flambe-remote/tests/roundtrip.rs`,
+and the capture summary in `flambe-acquisition/tests/session_model.rs`.
 
 A length of time, such as the timeline's zoom, is serde's form of a `Duration`: whole
 seconds and the nanoseconds past them. So 10 ms a column, from 1.5 s into the capture,
@@ -80,7 +80,7 @@ echo '{"op":"screen","width":120,"height":40}'         | socat - UNIX-CONNECT:/t
 model field shows up in `state`. Neither change touches `flambe-remote`. The one written
 choice is `Capture`'s `Serialize`. It sends a summary (id, generation, frozen, duration,
 span, thread count, the threads' names by id, event counts, dropped) and never the
-events. Its doctest holds a 50,000-sample capture under 1 KB.
+events. A test holds a 50,000-sample capture under 1 KB.
 
 **This is not a stable API.** The format changes whenever the model changes. It is meant
 for tests and agents that work from this repository.

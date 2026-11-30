@@ -31,38 +31,6 @@ impl Server {
     /// A socket file nothing listens on, as a crashed Flambé leaves behind, is
     /// replaced. One that something does listen on is refused with
     /// `AddrInUse`. Dropping the server removes the socket.
-    ///
-    /// ```
-    /// # use std::{os::unix::fs::PermissionsExt, sync::Arc};
-    /// # use flambe_app::{Acquisition, Action, Deps, store};
-    /// # use flambe_acquisition::testing::session_with;
-    /// # use flambe_remote::{Renderer, Screen, Server};
-    /// # #[tokio::main]
-    /// # async fn main() -> std::io::Result<()> {
-    /// # let _ = uniflow::any_spawner::Executor::init_tokio();
-    /// # let connect = Arc::new(|_| Ok(session_with(vec![], 0)));
-    /// # let store = store(Deps::new(Acquisition::spawn(connect)?));
-    /// # let render: Renderer = Arc::new(|_, _, _| Screen { text: String::new() });
-    /// # let path = std::env::temp_dir().join(format!("fl-doc-bind-{}.sock", std::process::id()));
-    /// let bind = || {
-    ///     let intents = store.context().map(Action::from);
-    ///     Server::bind(&path, store.reader(), intents, render.clone())
-    /// };
-    /// // A stale socket file.
-    /// drop(std::os::unix::net::UnixListener::bind(&path)?);
-    ///
-    /// let server = bind()?;
-    /// let mode = std::fs::metadata(&path)?.permissions().mode();
-    /// assert_eq!(mode & 0o777, 0o600);
-    ///
-    /// let in_use = bind().err().expect("a second server");
-    /// assert_eq!(in_use.kind(), std::io::ErrorKind::AddrInUse);
-    ///
-    /// drop(server);
-    /// assert!(!path.exists());
-    /// # Ok(())
-    /// # }
-    /// ```
     pub fn bind<D: uniflow::Deps>(
         path: &Path,
         model: uniflow::Reader<app::Model>,

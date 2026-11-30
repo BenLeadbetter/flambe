@@ -49,24 +49,6 @@ pub struct Browser {
 impl Browser {
     /// A scan for the filter is still running, so what is listed is not yet
     /// what the filter shows.
-    ///
-    /// ```
-    /// use flambe_app::Browser;
-    ///
-    /// let mut browser = Browser::default();
-    /// assert!(!browser.pending());
-    /// browser.filter = "upd".into();
-    /// assert!(browser.pending(), "the list still answers the old filter");
-    /// browser.shown_for = "upd".into();
-    /// browser.partial = true;
-    /// assert!(browser.pending(), "only the first matches have arrived");
-    ///
-    /// browser.partial = false;
-    /// browser.only_instrumented = true;
-    /// assert!(browser.pending(), "the list is not yet only the instrumented");
-    /// browser.shown_only_instrumented = true;
-    /// assert!(!browser.pending());
-    /// ```
     pub fn pending(&self) -> bool {
         self.partial
             || self.shown_for != self.filter
@@ -84,23 +66,11 @@ impl Browser {
 /// ```
 /// use flambe_app::browser::Shown;
 ///
-/// let all = Shown::All;
-/// assert_eq!(all.len(5), 5);
-/// assert_eq!(all.entry(3, 5), Some(3));
-/// assert_eq!(all.entry(5, 5), None);
-///
 /// // Entries 1 and 4 of the five match.
 /// let some = Shown::from(vec![1, 4]);
 /// assert_eq!(some.len(5), 2);
 /// assert_eq!(some.entry(1, 5), Some(4), "the second row is entry 4");
 /// assert_eq!(some.row(4), Some(1), "and entry 4 is the second row");
-/// assert_eq!(some.row(2), None, "entry 2 is not listed");
-///
-/// assert_eq!(some, some.clone(), "a clone is the same scan");
-/// assert_ne!(some, Shown::from(vec![1, 4]));
-/// assert_eq!(serde_json::to_value(&some)?, serde_json::json!(2));
-/// assert_eq!(serde_json::to_value(&all)?, serde_json::json!("all"));
-/// # Ok::<_, serde_json::Error>(())
 /// ```
 #[derive(Debug, Clone, Default)]
 pub enum Shown {
@@ -197,13 +167,6 @@ pub const SCAN_STEP: usize = 4_096;
 /// let update = scan(&list, "UPDATE", &Shown::All, on).unwrap();
 /// assert_eq!(update.len(list.len()), 2);
 /// assert_eq!(update.entry(0, list.len()), Some(1), "updateScene");
-///
-/// // Narrowing searches only what `update` showed, and finds the same.
-/// let nodes = scan(&list, "update_n", &update, on).unwrap();
-/// assert_eq!(nodes.entry(0, list.len()), Some(2), "update_nodes");
-/// assert_eq!(nodes.len(list.len()), 1);
-///
-/// assert_eq!(scan(&list, "", &Shown::All, on), Some(Shown::All));
 /// ```
 pub fn scan(
     functions: &acquisition::FunctionList,
@@ -298,8 +261,6 @@ pub fn narrows(new: &str, old: &str) -> bool {
 ///
 /// assert_eq!(rows(instrumented(&list, [3, 1], "")), [0, 2], "in list order");
 /// assert_eq!(rows(instrumented(&list, [3, 1], "UPDATE")), [2], "and filtered");
-/// assert_eq!(rows(instrumented(&list, [9], "")), [] as [usize; 0], "not listed");
-/// assert!(instrumented(&list, [], "").is_empty(list.len()));
 /// ```
 pub fn instrumented(
     functions: &acquisition::FunctionList,
@@ -336,8 +297,6 @@ pub fn shows(entry: &acquisition::FunctionEntry, filter: &str) -> bool {
 /// );
 /// let names = |filter| visible(&list, filter).map(|e| &*e.name).collect::<Vec<_>>();
 /// assert_eq!(names("UPDATE"), ["updateScene", "update_nodes"]);
-/// assert_eq!(names("").len(), 3, "no filter shows everything");
-/// assert!(names("nothing").is_empty());
 /// ```
 pub fn visible<'a>(
     functions: &'a acquisition::FunctionList,
@@ -373,6 +332,99 @@ fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::contains_ignore_ascii_case as contains;
+    use super::*;
+    use acquisition::{FunctionEntry, FunctionList};
+
+    fn list() -> FunctionList {
+        let entry = |name: &str, address| FunctionEntry {
+            name: name.into(),
+            address,
+        };
+        FunctionList::new(
+            "demo".into(),
+            vec![
+                entry("renderFrame", 1),
+                entry("updateScene", 2),
+                entry("update_nodes", 3),
+            ],
+        )
+    }
+
+    fn go_on(_: &[u32]) -> ControlFlow<()> {
+        ControlFlow::Continue(())
+    }
+
+    #[test]
+    fn the_browser_is_pending_until_the_list_answers_the_filter() {
+        let mut browser = Browser::default();
+        assert!(!browser.pending());
+        browser.filter = "upd".into();
+        assert!(browser.pending(), "the list still answers the old filter");
+        browser.shown_for = "upd".into();
+        browser.partial = true;
+        assert!(browser.pending(), "only the first matches have arrived");
+
+        browser.partial = false;
+        browser.only_instrumented = true;
+        assert!(
+            browser.pending(),
+            "the list is not yet only the instrumented"
+        );
+        browser.shown_only_instrumented = true;
+        assert!(!browser.pending());
+    }
+
+    #[test]
+    fn all_shown_lists_every_entry() {
+        assert_eq!(Shown::All.len(5), 5);
+        assert_eq!(Shown::All.entry(3, 5), Some(3));
+        assert_eq!(Shown::All.entry(5, 5), None);
+    }
+
+    #[test]
+    fn an_entry_not_shown_has_no_row() {
+        assert_eq!(Shown::from(vec![1, 4]).row(2), None);
+    }
+
+    #[test]
+    fn shown_compares_by_identity_and_serialises_as_a_count() {
+        let some = Shown::from(vec![1, 4]);
+        assert_eq!(some, some.clone(), "a clone is the same scan");
+        assert_ne!(some, Shown::from(vec![1, 4]));
+        assert_eq!(serde_json::to_value(&some).unwrap(), serde_json::json!(2));
+        assert_eq!(
+            serde_json::to_value(&Shown::All).unwrap(),
+            serde_json::json!("all")
+        );
+    }
+
+    #[test]
+    fn a_narrowing_scan_searches_only_what_was_shown() {
+        let list = list();
+        let update = scan(&list, "UPDATE", &Shown::All, go_on).unwrap();
+        let nodes = scan(&list, "update_n", &update, go_on).unwrap();
+        assert_eq!(nodes.entry(0, list.len()), Some(2), "update_nodes");
+        assert_eq!(nodes.len(list.len()), 1);
+    }
+
+    #[test]
+    fn a_scan_with_no_filter_shows_all() {
+        assert_eq!(scan(&list(), "", &Shown::All, go_on), Some(Shown::All));
+    }
+
+    #[test]
+    fn an_instrumented_address_not_in_the_list_is_skipped() {
+        let list = list();
+        assert!(instrumented(&list, [9], "").is_empty(list.len()));
+        assert!(instrumented(&list, [], "").is_empty(list.len()));
+    }
+
+    #[test]
+    fn no_filter_shows_every_function() {
+        let list = list();
+        assert_eq!(visible(&list, "").count(), 3);
+        assert_eq!(visible(&list, "nothing").count(), 0);
+    }
 
     #[test]
     fn a_needle_is_found_anywhere_in_either_case() {

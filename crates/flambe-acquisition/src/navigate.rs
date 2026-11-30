@@ -129,115 +129,11 @@ impl CallIndex {
     /// let at = |thread, depth, index| CallRef { thread: ThreadId(thread), depth, index };
     /// let step = |from, step| calls.step(&bands, from, step, Grid::EXACT);
     ///
-    /// // Nothing selected: any step starts at the first call of the first band.
-    /// assert_eq!(step(None, Step::Right), Some(at(1, 0, 0)));
-    /// // So does one from a call this capture does not hold.
-    /// assert_eq!(step(Some(at(9, 0, 0)), Step::Up), Some(at(1, 0, 0)));
-    /// // Along the row, and no further than its ends.
+    /// // Along the row, down to the callee B, and down again into the next
+    /// // band: C, which ran at the time.
     /// assert_eq!(step(Some(at(1, 0, 0)), Step::Right), Some(at(1, 0, 1)));
-    /// assert_eq!(step(Some(at(1, 0, 1)), Step::Right), None);
-    /// assert_eq!(step(Some(at(1, 0, 0)), Step::Left), None);
-    /// // Down to the callee B, and back up to its caller.
     /// assert_eq!(step(Some(at(1, 0, 0)), Step::Down), Some(at(1, 1, 0)));
-    /// assert_eq!(step(Some(at(1, 1, 0)), Step::Up), Some(at(1, 0, 0)));
-    /// // B calls nothing, so down is the next band: C, which ran at the time.
     /// assert_eq!(step(Some(at(1, 1, 0)), Step::Down), Some(at(2, 0, 0)));
-    /// // Up from C lands on the deepest call running when C began: B.
-    /// assert_eq!(step(Some(at(2, 0, 0)), Step::Up), Some(at(1, 1, 0)));
-    /// // Nothing above the first band or below the last.
-    /// assert_eq!(step(Some(at(1, 0, 0)), Step::Up), None);
-    /// assert_eq!(step(Some(at(2, 0, 0)), Step::Down), None);
-    /// ```
-    ///
-    /// On a coarser grid, the calls that share a column are passed over:
-    ///
-    /// ```
-    /// # use std::sync::Arc;
-    /// # use rpds::VectorSync;
-    /// # use flambe_acquisition::{CaptureMeta, Event, EventKind, Function, ProbeCost, Recorder};
-    /// use flambe_acquisition::{CallRef, Grid, Step, ThreadId};
-    ///
-    /// # let mut r = Recorder::new(CaptureMeta {
-    /// #     pid: 1, backend: Arc::from("test"), started_at: 0, frozen_at: None,
-    /// #     wall_clock_unix_nanos: None, probe_cost: ProbeCost::UNKNOWN,
-    /// #     instrumented: VectorSync::new_sync(),
-    /// # });
-    /// # let a = {
-    /// #     let t = r.tables_mut();
-    /// #     let (module, name) = (t.strings.intern("target"), t.strings.intern("A"));
-    /// #     t.functions.intern(Function {
-    /// #         name, raw_name: None, module, address: Some(0x10), module_offset: Some(0x10),
-    /// #     })
-    /// # };
-    /// # let on = |timestamp, kind| Event { timestamp, thread: ThreadId(1), cpu: None, kind };
-    /// // Calls of A starting at 100, 110, 120 (one column of 100 ns), then 250,
-    /// // then 400 and 420: the columns from 100, 200 and 400. The one from
-    /// // 300 has none.
-    /// for start in [100, 110, 120, 250, 400, 420] {
-    ///     r.push(on(start, EventKind::FunctionEnter(a)));
-    ///     r.push(on(start + 5, EventKind::FunctionExit(a)));
-    /// }
-    /// let capture = r.freeze(1000);
-    /// let calls = capture.calls();
-    /// let grid = Grid { origin: 0, width: 100 };
-    /// let at = |index| CallRef { thread: ThreadId(1), depth: 0, index };
-    /// let step = |from, step| calls.step(&[ThreadId(1)], Some(at(from)), step, grid);
-    ///
-    /// // Right passes over the rest of the first column.
-    /// assert_eq!(step(0, Step::Right), Some(at(3)));
-    /// assert_eq!(step(1, Step::Right), Some(at(3)));
-    /// // And over the empty column, to the first call of the next.
-    /// assert_eq!(step(3, Step::Right), Some(at(4)));
-    /// assert_eq!(step(4, Step::Right), None);
-    /// // Left lands on the first call of the column before.
-    /// assert_eq!(step(5, Step::Left), Some(at(3)));
-    /// assert_eq!(step(3, Step::Left), Some(at(0)));
-    /// assert_eq!(step(2, Step::Left), None);
-    /// ```
-    ///
-    /// A call across columns hides the short calls in the columns it is drawn
-    /// over, and a step lands on what is drawn:
-    ///
-    /// ```
-    /// # use std::sync::Arc;
-    /// # use rpds::VectorSync;
-    /// # use flambe_acquisition::{CaptureMeta, Event, EventKind, Function, ProbeCost, Recorder};
-    /// use flambe_acquisition::{CallRef, Grid, Step, ThreadId};
-    ///
-    /// # let mut r = Recorder::new(CaptureMeta {
-    /// #     pid: 1, backend: Arc::from("test"), started_at: 0, frozen_at: None,
-    /// #     wall_clock_unix_nanos: None, probe_cost: ProbeCost::UNKNOWN,
-    /// #     instrumented: VectorSync::new_sync(),
-    /// # });
-    /// # let a = {
-    /// #     let t = r.tables_mut();
-    /// #     let (module, name) = (t.strings.intern("target"), t.strings.intern("A"));
-    /// #     t.functions.intern(Function {
-    /// #         name, raw_name: None, module, address: Some(0x10), module_offset: Some(0x10),
-    /// #     })
-    /// # };
-    /// # let on = |timestamp, kind| Event { timestamp, thread: ThreadId(1), cpu: None, kind };
-    /// // In columns of 100 ns: a call across columns 1 and 2, then a short one
-    /// // in column 2, under the first's end. A short one in column 3, under
-    /// // the call across columns 3 to 5 that follows it. Then a call across
-    /// // columns 6 and 7. Only the three calls across columns can be seen.
-    /// for (start, end) in [(100, 250), (260, 270), (300, 310), (320, 550), (600, 750)] {
-    ///     r.push(on(start, EventKind::FunctionEnter(a)));
-    ///     r.push(on(end, EventKind::FunctionExit(a)));
-    /// }
-    /// let capture = r.freeze(1000);
-    /// let calls = capture.calls();
-    /// let grid = Grid { origin: 0, width: 100 };
-    /// let at = |index| CallRef { thread: ThreadId(1), depth: 0, index };
-    /// let step = |from, step| calls.step(&[ThreadId(1)], Some(at(from)), step, grid);
-    ///
-    /// assert_eq!(step(0, Step::Right), Some(at(3)));
-    /// assert_eq!(step(3, Step::Right), Some(at(4)));
-    /// assert_eq!(step(4, Step::Left), Some(at(3)));
-    /// assert_eq!(step(3, Step::Left), Some(at(0)));
-    /// // From a hidden call, to what is drawn beside it.
-    /// assert_eq!(step(1, Step::Right), Some(at(3)));
-    /// assert_eq!(step(2, Step::Left), Some(at(0)));
     /// ```
     pub fn step(
         &self,
@@ -334,54 +230,6 @@ impl CallIndex {
     /// time: the call nearest the middle of it on `from`'s row, or else the
     /// outermost call nearest it on the first band in `threads` that has one
     /// in view. When nothing is in view, the first of those that there is.
-    ///
-    /// ```
-    /// # use std::sync::Arc;
-    /// # use rpds::VectorSync;
-    /// # use flambe_acquisition::{CaptureMeta, Event, EventKind, Function, ProbeCost, Recorder};
-    /// use flambe_acquisition::{CallRef, ThreadId};
-    ///
-    /// # let mut r = Recorder::new(CaptureMeta {
-    /// #     pid: 1, backend: Arc::from("test"), started_at: 0, frozen_at: None,
-    /// #     wall_clock_unix_nanos: None, probe_cost: ProbeCost::UNKNOWN,
-    /// #     instrumented: VectorSync::new_sync(),
-    /// # });
-    /// # let mut func = |name: &str, offset: u64| {
-    /// #     let t = r.tables_mut();
-    /// #     let (module, name) = (t.strings.intern("target"), t.strings.intern(name));
-    /// #     t.functions.intern(Function {
-    /// #         name, raw_name: None, module, address: Some(offset), module_offset: Some(offset),
-    /// #     })
-    /// # };
-    /// # let (a, b) = (func("A", 0x10), func("B", 0x20));
-    /// # let on = |timestamp, kind| Event { timestamp, thread: ThreadId(1), cpu: None, kind };
-    /// // A at 0–100, 200–300 and 400–500; B inside the first A only.
-    /// for (at, kind) in [
-    ///     (0, EventKind::FunctionEnter(a)),
-    ///     (10, EventKind::FunctionEnter(b)),
-    ///     (20, EventKind::FunctionExit(b)),
-    ///     (100, EventKind::FunctionExit(a)),
-    ///     (200, EventKind::FunctionEnter(a)),
-    ///     (300, EventKind::FunctionExit(a)),
-    ///     (400, EventKind::FunctionEnter(a)),
-    ///     (500, EventKind::FunctionExit(a)),
-    /// ] {
-    ///     r.push(on(at, kind));
-    /// }
-    /// let capture = r.freeze(1000);
-    /// let calls = capture.calls();
-    /// let bands = [ThreadId(1)];
-    /// let at = |depth, index| CallRef { thread: ThreadId(1), depth, index };
-    ///
-    /// // Nothing selected: the outermost call in the middle of the view.
-    /// assert_eq!(calls.near(&bands, None, (150, 350)), Some(at(0, 1)));
-    /// // On the selected call's row when that has a call in view.
-    /// assert_eq!(calls.near(&bands, Some(at(0, 0)), (350, 550)), Some(at(0, 2)));
-    /// // B's row has nothing in view, so the outermost call instead.
-    /// assert_eq!(calls.near(&bands, Some(at(1, 0)), (350, 550)), Some(at(0, 2)));
-    /// // Nothing in view at all: still the call nearest it.
-    /// assert_eq!(calls.near(&bands, Some(at(1, 0)), (600, 900)), Some(at(1, 0)));
-    /// ```
     pub fn near(
         &self,
         threads: &[ThreadId],
@@ -462,5 +310,231 @@ fn nearest(row: &CallRow, time: Nanos) -> Option<usize> {
         (Some((i, gap)), Some((_, later))) if gap < later => Some(i),
         (_, Some((i, _))) | (Some((i, _)), None) => Some(i),
         (None, None) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        capture::{Capture, CaptureMeta, Recorder},
+        cost::ProbeCost,
+        event::{Event, EventKind},
+        intern::{FuncId, Function},
+    };
+    use rpds::VectorSync;
+    use std::sync::Arc;
+
+    fn recorder() -> Recorder {
+        Recorder::new(CaptureMeta {
+            pid: 1,
+            backend: Arc::from("test"),
+            started_at: 0,
+            frozen_at: None,
+            wall_clock_unix_nanos: None,
+            probe_cost: ProbeCost::UNKNOWN,
+            instrumented: VectorSync::new_sync(),
+        })
+    }
+
+    fn func(r: &mut Recorder, name: &str, offset: u64) -> FuncId {
+        let tables = r.tables_mut();
+        let module = tables.strings.intern("target");
+        let name = tables.strings.intern(name);
+        tables.functions.intern(Function {
+            name,
+            raw_name: None,
+            module,
+            address: Some(offset),
+            module_offset: Some(offset),
+        })
+    }
+
+    fn on(thread: u32, timestamp: Nanos, kind: EventKind) -> Event {
+        Event {
+            timestamp,
+            thread: ThreadId(thread),
+            cpu: None,
+            kind,
+        }
+    }
+
+    fn at(thread: u32, depth: usize, index: usize) -> CallRef {
+        CallRef {
+            thread: ThreadId(thread),
+            depth,
+            index,
+        }
+    }
+
+    /// Calls of one function on thread 1, at depth 0, each `(start, end)`.
+    fn row_of(calls: &[(Nanos, Nanos)]) -> Arc<Capture> {
+        let mut r = recorder();
+        let a = func(&mut r, "A", 0x10);
+        for &(start, end) in calls {
+            r.push(on(1, start, EventKind::FunctionEnter(a)));
+            r.push(on(1, end, EventKind::FunctionExit(a)));
+        }
+        r.freeze(1000)
+    }
+
+    /// Thread 1: A calls B, then A runs again and calls nothing.
+    /// Thread 2: C, while B runs.
+    fn two_bands() -> Arc<Capture> {
+        let mut r = recorder();
+        let (a, b, c) = (
+            func(&mut r, "A", 0x10),
+            func(&mut r, "B", 0x20),
+            func(&mut r, "C", 0x30),
+        );
+        for (thread, timestamp, kind) in [
+            (1, 100, EventKind::FunctionEnter(a)),
+            (1, 200, EventKind::FunctionEnter(b)),
+            (2, 250, EventKind::FunctionEnter(c)),
+            (1, 300, EventKind::FunctionExit(b)),
+            (2, 350, EventKind::FunctionExit(c)),
+            (1, 400, EventKind::FunctionExit(a)),
+            (1, 500, EventKind::FunctionEnter(a)),
+            (1, 600, EventKind::FunctionExit(a)),
+        ] {
+            r.push(on(thread, timestamp, kind));
+        }
+        r.freeze(1000)
+    }
+
+    const BANDS: [ThreadId; 2] = [ThreadId(1), ThreadId(2)];
+
+    #[test]
+    fn with_nothing_to_start_from_a_step_selects_the_first_call() {
+        let capture = two_bands();
+        let calls = capture.calls();
+        assert_eq!(
+            calls.step(&BANDS, None, Step::Right, Grid::EXACT),
+            Some(at(1, 0, 0))
+        );
+        // Nor from a call this capture does not hold.
+        assert_eq!(
+            calls.step(&BANDS, Some(at(9, 0, 0)), Step::Up, Grid::EXACT),
+            Some(at(1, 0, 0))
+        );
+    }
+
+    #[test]
+    fn a_step_goes_no_further_than_the_ends_of_a_row() {
+        let capture = two_bands();
+        let calls = capture.calls();
+        let step = |from, step| calls.step(&BANDS, Some(from), step, Grid::EXACT);
+        assert_eq!(step(at(1, 0, 1), Step::Right), None);
+        assert_eq!(step(at(1, 0, 0), Step::Left), None);
+    }
+
+    #[test]
+    fn up_and_down_follow_callers_and_callees_across_bands() {
+        let capture = two_bands();
+        let calls = capture.calls();
+        let step = |from, step| calls.step(&BANDS, Some(from), step, Grid::EXACT);
+        assert_eq!(step(at(1, 0, 0), Step::Down), Some(at(1, 1, 0)));
+        assert_eq!(step(at(1, 1, 0), Step::Up), Some(at(1, 0, 0)));
+        // B calls nothing, so down is the next band: C, which ran at the time.
+        assert_eq!(step(at(1, 1, 0), Step::Down), Some(at(2, 0, 0)));
+        // Up from C lands on the deepest call running when C began: B.
+        assert_eq!(step(at(2, 0, 0), Step::Up), Some(at(1, 1, 0)));
+        // Nothing above the first band or below the last.
+        assert_eq!(step(at(1, 0, 0), Step::Up), None);
+        assert_eq!(step(at(2, 0, 0), Step::Down), None);
+    }
+
+    #[test]
+    fn on_a_coarse_grid_a_step_passes_over_the_calls_that_share_a_column() {
+        // Columns of 100 ns: calls in the columns from 100, 200 and 400. The
+        // one from 300 has none.
+        let capture = row_of(&[
+            (100, 105),
+            (110, 115),
+            (120, 125),
+            (250, 255),
+            (400, 405),
+            (420, 425),
+        ]);
+        let calls = capture.calls();
+        let grid = Grid {
+            origin: 0,
+            width: 100,
+        };
+        let step = |from, step| calls.step(&[ThreadId(1)], Some(at(1, 0, from)), step, grid);
+
+        assert_eq!(step(0, Step::Right), Some(at(1, 0, 3)));
+        assert_eq!(step(1, Step::Right), Some(at(1, 0, 3)));
+        // Over the empty column, to the first call of the next.
+        assert_eq!(step(3, Step::Right), Some(at(1, 0, 4)));
+        assert_eq!(step(4, Step::Right), None);
+        // Left lands on the first call of the column before.
+        assert_eq!(step(5, Step::Left), Some(at(1, 0, 3)));
+        assert_eq!(step(3, Step::Left), Some(at(1, 0, 0)));
+        assert_eq!(step(2, Step::Left), None);
+    }
+
+    #[test]
+    fn a_step_passes_over_short_calls_hidden_by_a_call_across_columns() {
+        // Columns of 100 ns: a call across columns 1 and 2, then a short one
+        // in column 2, under the first's end. A short one in column 3, under
+        // the call across columns 3 to 5 that follows it. Then a call across
+        // columns 6 and 7. Only the three calls across columns can be seen.
+        let capture = row_of(&[(100, 250), (260, 270), (300, 310), (320, 550), (600, 750)]);
+        let calls = capture.calls();
+        let grid = Grid {
+            origin: 0,
+            width: 100,
+        };
+        let step = |from, step| calls.step(&[ThreadId(1)], Some(at(1, 0, from)), step, grid);
+
+        assert_eq!(step(0, Step::Right), Some(at(1, 0, 3)));
+        assert_eq!(step(3, Step::Right), Some(at(1, 0, 4)));
+        assert_eq!(step(4, Step::Left), Some(at(1, 0, 3)));
+        assert_eq!(step(3, Step::Left), Some(at(1, 0, 0)));
+        // From a hidden call, to what is drawn beside it.
+        assert_eq!(step(1, Step::Right), Some(at(1, 0, 3)));
+        assert_eq!(step(2, Step::Left), Some(at(1, 0, 0)));
+    }
+
+    /// A at 0–100, 200–300 and 400–500; B inside the first A only.
+    fn nested_once() -> Arc<Capture> {
+        let mut r = recorder();
+        let (a, b) = (func(&mut r, "A", 0x10), func(&mut r, "B", 0x20));
+        for (timestamp, kind) in [
+            (0, EventKind::FunctionEnter(a)),
+            (10, EventKind::FunctionEnter(b)),
+            (20, EventKind::FunctionExit(b)),
+            (100, EventKind::FunctionExit(a)),
+            (200, EventKind::FunctionEnter(a)),
+            (300, EventKind::FunctionExit(a)),
+            (400, EventKind::FunctionEnter(a)),
+            (500, EventKind::FunctionExit(a)),
+        ] {
+            r.push(on(1, timestamp, kind));
+        }
+        r.freeze(1000)
+    }
+
+    #[test]
+    fn near_with_nothing_selected_is_the_outermost_call_mid_view() {
+        let capture = nested_once();
+        let calls = capture.calls();
+        assert_eq!(
+            calls.near(&[ThreadId(1)], None, (150, 350)),
+            Some(at(1, 0, 1))
+        );
+    }
+
+    #[test]
+    fn near_keeps_to_the_selected_row_when_it_has_a_call_in_view() {
+        let capture = nested_once();
+        let calls = capture.calls();
+        let near = |from, view| calls.near(&[ThreadId(1)], Some(from), view);
+        assert_eq!(near(at(1, 0, 0), (350, 550)), Some(at(1, 0, 2)));
+        // B's row has nothing in view, so the outermost call instead.
+        assert_eq!(near(at(1, 1, 0), (350, 550)), Some(at(1, 0, 2)));
+        // Nothing in view at all: still the call nearest it.
+        assert_eq!(near(at(1, 1, 0), (600, 900)), Some(at(1, 1, 0)));
     }
 }

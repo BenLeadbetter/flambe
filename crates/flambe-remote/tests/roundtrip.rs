@@ -96,3 +96,32 @@ async fn attach_record_and_freeze_by_remote_control() {
         assert_eq!(model["target"]["pid"], 4242, "{model}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_socket_is_private_replaces_a_stale_one_and_goes_when_dropped() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let store = fake_store();
+    let path = socket("bind");
+    // A stale socket file, as a crashed Flambé leaves behind.
+    drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+
+    let server = serve(&store, &path);
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    let in_use = Server::bind(
+        &path,
+        store.reader(),
+        store.context().map(app::Action::from),
+        Arc::new(|_, _, _| Screen {
+            text: String::new(),
+        }),
+    )
+    .err()
+    .expect("a second server");
+    assert_eq!(in_use.kind(), std::io::ErrorKind::AddrInUse);
+
+    drop(server);
+    assert!(!path.exists());
+}

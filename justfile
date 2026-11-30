@@ -11,9 +11,9 @@ run *args:
 serve *args:
     cargo run -p flambe -- serve {{args}}
 
-# Run every test in the workspace, with all features enabled
-test:
-    cargo test --workspace --all-features
+# Run every test in the workspace, with all features enabled; narrow it with cargo's flags, e.g. `just test --lib`, `--doc` or `--tests` (all but doctests)
+test *args:
+    cargo test --workspace --all-features {{args}}
 
 # Run the host-side benchmarks; e.g. `just bench -- --save-baseline main`, then `-- --baseline main` to compare
 bench *args:

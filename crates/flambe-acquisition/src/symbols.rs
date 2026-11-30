@@ -512,28 +512,6 @@ pub struct FunctionEntry {
 /// so `==` is a pointer comparison: two lists are equal when they are the same
 /// read. It serialises as a summary, never the names, so a remote client's
 /// view of the model stays small.
-///
-/// ```
-/// use flambe_acquisition::{FunctionEntry, FunctionList};
-///
-/// let entry = |name: &str, address| FunctionEntry { name: name.into(), address };
-/// let list = FunctionList::new(
-///     "demo".into(),
-///     vec![entry("update", 0x20), entry("render", 0x10), entry("alias", 0x10)],
-/// );
-/// // Sorted by name, and one row per address: an alias is not a second
-/// // function, so the first name given for an address wins.
-/// let names: Vec<&str> = list.entries().iter().map(|e| &*e.name).collect();
-/// assert_eq!(names, ["render", "update"]);
-///
-/// assert_eq!(list, list.clone(), "a clone is the same read");
-/// assert_ne!(list, FunctionList::new("demo".into(), vec![]));
-/// assert_eq!(
-///     serde_json::to_value(&list)?,
-///     serde_json::json!({ "module": "demo", "base": 0, "count": 2 })
-/// );
-/// # Ok::<_, serde_json::Error>(())
-/// ```
 #[derive(Clone)]
 pub struct FunctionList {
     module: Arc<str>,
@@ -1034,6 +1012,25 @@ mod tests {
                 .iter()
                 .any(|raw| raw.contains("a_locally_defined_marker_function")),
             "a function in the same binary is still listed"
+        );
+    }
+
+    #[test]
+    fn a_function_list_compares_by_identity_and_serialises_as_a_summary() {
+        let entry = |name: &str, address| FunctionEntry {
+            name: name.into(),
+            address,
+        };
+        let list = FunctionList::new("demo".into(), vec![entry("b", 0x20), entry("a", 0x10)]);
+        assert_eq!(list, list.clone(), "a clone is the same read");
+        assert_ne!(
+            list,
+            FunctionList::new("demo".into(), vec![entry("b", 0x20), entry("a", 0x10)]),
+            "the same names, read again"
+        );
+        assert_eq!(
+            serde_json::to_value(&list).unwrap(),
+            serde_json::json!({ "module": "demo", "base": 0, "count": 2 })
         );
     }
 }

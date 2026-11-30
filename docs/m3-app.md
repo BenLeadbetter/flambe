@@ -25,17 +25,17 @@ browser, has room for the whole of a name and says what the selected call is.
 
 ## What exists (6)
 
-| Piece                                  | What it does                                                                                                       | Tested by                                            |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------- |
-| agent `noteName`, `threadNames`        | reads each thread's name at the deny-list's refresh, about once a second, and reports new or changed ones          | `tests/acquisition.rs`, live, both transports        |
-| `RawEvent::ThreadName`                 | a name, as a control event; the Frida backend hands them on at the next drain, and refreshes once more on `stop`   | `backends/frida` unit test, `tests/session_model.rs` |
-| `Recorder::name_thread`                | names a thread seen or not yet seen, without stretching the capture                                                | `capture.rs` unit tests                              |
-| `Session`                              | keeps every name the session heard and gives them to each new capture                                              | `tests/session_model.rs`                             |
-| `Capture`'s summary                    | `thread_names` by id, for remote control                                                                           | its doctest, `crates/flambe/tests/remote.rs`         |
-| `flambe_app::viewport::Resolved::lead` | the columns drawn before `start`, where the gutter gave way; `led`, `first`; `zoom` and `reveal` count the lead    | its doctests                                         |
-| `flambe-tui::timeline`                 | a gutter from `GUTTER_MAX` (29) to `GUTTER_MIN` (11) over `RAMP` (18) columns; labels `N name` or `tid N`, cut `…` | `tests/timeline.rs`, pure and mounted                |
-| `flambe-tui::inspector`                | the selected call (function, start – end, length) and its thread (name, `tid N`)                                   | `tests/inspector.rs`, `tests/shell.rs`               |
-| `flambe-tui::timeline::axis`           | the info line is the column's length and the legend; the call moved to the inspector                               | `tests/timeline.rs`                                  |
+| Piece                                  | What it does                                                                                                       | Tested by                                                 |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------- |
+| agent `noteName`, `threadNames`        | reads each thread's name at the deny-list's refresh, about once a second, and reports new or changed ones          | `tests/acquisition.rs`, live, both transports             |
+| `RawEvent::ThreadName`                 | a name, as a control event; the Frida backend hands them on at the next drain, and refreshes once more on `stop`   | `backends/frida` unit test, `tests/session_model.rs`      |
+| `Recorder::name_thread`                | names a thread seen or not yet seen, without stretching the capture                                                | `capture.rs` unit tests                                   |
+| `Session`                              | keeps every name the session heard and gives them to each new capture                                              | `tests/session_model.rs`                                  |
+| `Capture`'s summary                    | `thread_names` by id, for remote control                                                                           | `tests/session_model.rs`, `crates/flambe/tests/remote.rs` |
+| `flambe_app::viewport::Resolved::lead` | the columns drawn before `start`, where the gutter gave way; `led`, `first`; `zoom` and `reveal` count the lead    | its unit tests                                            |
+| `flambe-tui::timeline`                 | a gutter from `GUTTER_MAX` (29) to `GUTTER_MIN` (11) over `RAMP` (18) columns; labels `N name` or `tid N`, cut `…` | `tests/timeline.rs`, pure and mounted                     |
+| `flambe-tui::inspector`                | the selected call (function, start – end, length) and its thread (name, `tid N`)                                   | `tests/inspector.rs`, `tests/shell.rs`                    |
+| `flambe-tui::timeline::axis`           | the info line is the column's length and the legend; the call moved to the inspector                               | `tests/timeline.rs`                                       |
 
 - **The name is the kernel's.** `thread_info(THREAD_EXTENDED_INFO)` on the thread's
   Mach port gives `pth_name`, with no suspend and nothing run on the thread. No
@@ -93,7 +93,7 @@ the keys pick a call there.
 
 | Piece                          | What it does                                                                                                    | Tested by                    |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------- | ---------------------------- |
-| `flambe_acquisition::navigate` | `Grid` (columns from an origin); `CallIndex::step` takes one; `CallIndex::near`                                 | their doctests               |
+| `flambe_acquisition::navigate` | `Grid` (columns from an origin); `CallIndex::step` takes one; `CallIndex::near`                                 | its unit tests               |
 | `flambe-tui::timeline`         | with no selection or one out of view, a key selects `near` the middle of the view; else steps on the drawn grid | `tests/timeline.rs`, mounted |
 
 - **The first key selects in view.** With nothing selected, or the selected call out of
@@ -126,7 +126,7 @@ Status: **done** (2026-11-14). This finishes M3's time axis.
 
 | Piece                        | What it does                                                                                                                               | Tested by                             |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------- |
-| `flambe_app::viewport`       | `Viewport` (`Fit`, `Follow`, `At`) in `Duration`s, the zoom `STEPS`, and `Resolved`: `resolve`, `zoom`, `fit`, `scroll`, `reveal`, `scale` | its doctests                          |
+| `flambe_app::viewport`       | `Viewport` (`Fit`, `Follow`, `At`) in `Duration`s, the zoom `STEPS`, and `Resolved`: `resolve`, `zoom`, `fit`, `scroll`, `reveal`, `scale` | its unit tests                        |
 | `flambe-app`                 | `Model::viewport`; `SetViewport`, and `SelectCall`'s optional `viewport`; Follow on record, Fit on freeze                                  | `tests/reducer.rs`                    |
 | `flambe-tui::timeline`       | resolves the viewport at draw time; `+`/`-`, `z`, `0`, `H`/`L`, `G`; the scrollbar and the title's range                                   | `tests/timeline.rs`, pure and mounted |
 | `flambe_acquisition::flame`  | `Span::Call::clipped`: an end the view cut, apart from one the capture cut                                                                 | `tests/projections.rs`                |
@@ -234,7 +234,7 @@ should be anchored on. So a selection is now exactly one call, and there is no r
 
 | Piece                           | What it does                                                                                   | Tested by                                         |
 | ------------------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------- |
-| `flambe_acquisition::navigate`  | `CallRef` (thread, depth, index in the row) and `CallIndex::step`: along a row, caller, callee | its doctest                                       |
+| `flambe_acquisition::navigate`  | `CallRef` (thread, depth, index in the row) and `CallIndex::step`: along a row, caller, callee | its unit tests                                    |
 | `flambe-app`                    | `Model::focus` (`Pane`), `Model::selected`; `Focus`, `SelectCall`, `ClearCall` intents         | `tests/reducer.rs`                                |
 | `flambe-tui::timeline`          | `hjkl`/arrows resolved against the props into `Select(CallRef)`; the selected call's overlay   | `tests/timeline.rs`, `tests/component.rs`         |
 | `flambe-tui::browser`, `keybar` | keys only with the focus; `T`/`B` move it; the bar lists the focused pane's keys               | `tests/browser.rs`, `tests/keybar.rs`, `shell.rs` |
@@ -637,7 +637,7 @@ or removes the selected function on the live target.
 
 | Where                                | What                                                                                  | Tested by                                                          |
 | ------------------------------------ | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `flambe_acquisition::read_functions` | a module's functions from its Mach-O on disk, demangled, deduplicated, sorted         | `FunctionList`'s doctest, `tests/acquisition.rs` (live)            |
+| `flambe_acquisition::read_functions` | a module's functions from its Mach-O on disk, demangled, deduplicated, sorted         | `FunctionList::new`'s doctest, `tests/acquisition.rs` (live)       |
 | `Session::main_module`               | the executable, as the backend reports it                                             | `tests/acquisition.rs` (live)                                      |
 | `flambe-app`                         | `Functions`, `Browser`, the instrumented set; their intents, reducer arms and effects | `tests/reducer.rs`, `tests/store.rs`, `browser::visible`'s doctest |
 | `flambe-tui::browser`                | the browser component; its rows are an index, built only for the screen               | `tests/browser.rs`                                                 |

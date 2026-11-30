@@ -64,9 +64,6 @@ pub fn pbcopy(text: &str) -> Result<(), String> {
 /// assert!(scans.is_latest(1));
 /// scans.begin(3);
 /// assert!(!scans.is_latest(1), "overtaken");
-/// scans.begin(2);
-/// assert!(!scans.is_latest(2), "started late, and already overtaken");
-/// assert!(scans.is_latest(3));
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct FilterScans {
@@ -105,5 +102,20 @@ impl Deps {
             scans: FilterScans::default(),
             clipboard: Arc::new(pbcopy),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scan_that_starts_late_is_already_overtaken() {
+        let scans = FilterScans::default();
+        scans.begin(1);
+        scans.begin(3);
+        scans.begin(2);
+        assert!(!scans.is_latest(2));
+        assert!(scans.is_latest(3));
     }
 }

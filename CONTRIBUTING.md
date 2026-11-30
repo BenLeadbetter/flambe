@@ -149,12 +149,12 @@ where you use one. Two exceptions:
 
 The day-to-day commands are in the [justfile](justfile). `just` alone lists them:
 
-| Command            | What it does                                                                                                                                                                                     |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `just run`         | Runs the `flambe` binary. Arguments after `run` go to `flambe`; `just run --help` lists its subcommands.                                                                                         |
-| `just test`        | Runs every test in the workspace with all features enabled. The acquisition tests compile a small C target and attach to it, so they need `cc`.                                                  |
-| `just log`         | Streams Flambé's own logs (subsystem `dev.flambe`) from the macOS unified log. The TUI owns the terminal, so this is where its logging goes. A copy is also written to `~/Library/Logs/flambe/`. |
-| `just run-example` | Starts the demo target: two threads calling `flambe_probe_a → b → c` in a loop. It prints its pid.                                                                                               |
+| Command            | What it does                                                                                                                                                                                                                                                                                    |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `just run`         | Runs the `flambe` binary. Arguments after `run` go to `flambe`; `just run --help` lists its subcommands.                                                                                                                                                                                        |
+| `just test`        | Runs every test in the workspace with all features enabled. Arguments go to `cargo test`: `just test --lib` runs only the unit tests, `--doc` only the doctests, and `--tests` everything but the doctests. The acquisition tests compile a small C target and attach to it, so they need `cc`. |
+| `just log`         | Streams Flambé's own logs (subsystem `dev.flambe`) from the macOS unified log. The TUI owns the terminal, so this is where its logging goes. A copy is also written to `~/Library/Logs/flambe/`.                                                                                                |
+| `just run-example` | Starts the demo target: two threads calling `flambe_probe_a → b → c` in a loop. It prints its pid.                                                                                                                                                                                              |
 
 Before sending a change, `just test` and `cargo clippy --workspace --all-targets
 --all-features` should both pass. Clippy warnings count as failures.

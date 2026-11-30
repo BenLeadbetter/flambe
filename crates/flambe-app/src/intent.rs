@@ -18,21 +18,14 @@
 //!
 //! ```
 //! use std::time::Duration;
-//! use flambe_app::{Action, Intent};
+//! use flambe_app::Intent;
 //! use flambe_app::viewport::Viewport;
 //!
 //! let parse = |s| serde_json::from_str::<Intent>(s);
 //! assert_eq!(parse(r#""ToggleRecording""#)?, Intent::ToggleRecording);
 //! assert_eq!(parse(r#"{"Attach":{"pid":42}}"#)?, Intent::Attach { pid: 42 });
 //!
-//! // A call, and optionally where to scroll to show it. A `Duration` is
-//! // serde's: whole seconds and the nanoseconds past them.
-//! let intent = parse(r#"{"SelectCall":{"thread":7,"depth":1,"index":0}}"#)?;
-//! let Action::SelectCall { call: Some(call), viewport: None } = Action::from(intent) else {
-//!     panic!("a call, with no viewport");
-//! };
-//! assert_eq!(call.thread.0, 7);
-//! assert_eq!(call.depth, 1);
+//! // A `Duration` is serde's: whole seconds and the nanoseconds past them.
 //! let shown = parse(
 //!     r#"{"SetViewport":{"viewport":{"At":{
 //!         "start":{"secs":1,"nanos":500000000},
@@ -47,39 +40,6 @@
 //!         },
 //!     }
 //! );
-//! assert_eq!(parse(r#"{"SetViewport":{"viewport":"Fit"}}"#)?, Intent::SetViewport {
-//!     viewport: Viewport::Fit,
-//! });
-//!
-//! // A range of functions: select one, extend to another, then instrument
-//! // both as one batch. `extend` may be left out, and is then false.
-//! assert_eq!(
-//!     Action::from(parse(r#"{"SelectFunction":{"address":16}}"#)?),
-//!     Action::SelectFunction { address: 16, extend: false }
-//! );
-//! assert_eq!(
-//!     Action::from(parse(r#"{"SelectFunction":{"address":32,"extend":true}}"#)?),
-//!     Action::SelectFunction { address: 32, extend: true }
-//! );
-//! assert_eq!(
-//!     Action::from(parse(r#"{"InstrumentAll":{"addresses":[16,32]}}"#)?),
-//!     Action::InstrumentAll([16, 32].into())
-//! );
-//!
-//! // A frame of the selected call's stack, as `call_stack.ways` lists them,
-//! // and a range to another. `extend` may be left out, and is then false.
-//! let frame = |stack, frame| Some(flambe_app::FrameRef { stack, frame });
-//! assert_eq!(
-//!     Action::from(parse(r#"{"SelectFrame":{"stack":1,"frame":0}}"#)?),
-//!     Action::SelectFrame { frame: frame(1, 0), extend: false }
-//! );
-//! assert_eq!(
-//!     Action::from(parse(r#"{"SelectFrame":{"stack":0,"frame":2,"extend":true}}"#)?),
-//!     Action::SelectFrame { frame: frame(0, 2), extend: true }
-//! );
-//! assert_eq!(parse(r#"{"Focus":{"pane":"CallStack"}}"#)?, Intent::Focus {
-//!     pane: flambe_app::Pane::CallStack,
-//! });
 //!
 //! // `Detached` is an action, but only an effect produces it. It is not an
 //! // intent, so no client can forge it.
@@ -294,5 +254,84 @@ impl From<Intent> for Action {
             Intent::Quit => Action::Quit,
             Intent::Copy { text } => Action::Copy(text.into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(s: &str) -> Action {
+        Action::from(serde_json::from_str::<Intent>(s).unwrap())
+    }
+
+    #[test]
+    fn a_call_is_selected_with_no_viewport_unless_given_one() {
+        let Action::SelectCall {
+            call: Some(call),
+            viewport: None,
+        } = parse(r#"{"SelectCall":{"thread":7,"depth":1,"index":0}}"#)
+        else {
+            panic!("a call, with no viewport");
+        };
+        assert_eq!(call.thread.0, 7);
+        assert_eq!(call.depth, 1);
+    }
+
+    #[test]
+    fn a_viewport_with_no_fields_is_its_name() {
+        assert_eq!(
+            parse(r#"{"SetViewport":{"viewport":"Fit"}}"#),
+            Action::SetViewport(Viewport::Fit)
+        );
+    }
+
+    #[test]
+    fn a_function_selection_extends_only_when_asked() {
+        assert_eq!(
+            parse(r#"{"SelectFunction":{"address":16}}"#),
+            Action::SelectFunction {
+                address: 16,
+                extend: false
+            }
+        );
+        assert_eq!(
+            parse(r#"{"SelectFunction":{"address":32,"extend":true}}"#),
+            Action::SelectFunction {
+                address: 32,
+                extend: true
+            }
+        );
+        assert_eq!(
+            parse(r#"{"InstrumentAll":{"addresses":[16,32]}}"#),
+            Action::InstrumentAll([16, 32].into())
+        );
+    }
+
+    #[test]
+    fn a_frame_selection_extends_only_when_asked() {
+        let frame = |stack, frame| Some(FrameRef { stack, frame });
+        assert_eq!(
+            parse(r#"{"SelectFrame":{"stack":1,"frame":0}}"#),
+            Action::SelectFrame {
+                frame: frame(1, 0),
+                extend: false
+            }
+        );
+        assert_eq!(
+            parse(r#"{"SelectFrame":{"stack":0,"frame":2,"extend":true}}"#),
+            Action::SelectFrame {
+                frame: frame(0, 2),
+                extend: true
+            }
+        );
+    }
+
+    #[test]
+    fn a_pane_is_focused_by_name() {
+        assert_eq!(
+            parse(r#"{"Focus":{"pane":"CallStack"}}"#),
+            Action::Focus(Pane::CallStack)
+        );
     }
 }

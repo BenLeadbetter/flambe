@@ -18,11 +18,6 @@ use flambe_acquisition as acquisition;
 /// assert_eq!(&*launch.program, "/bin/demo");
 /// let env: Vec<_> = launch.env.iter().map(|(k, v)| (&**k, &**v)).collect();
 /// assert_eq!(env, [("LANG", "C"), ("EMPTY", "")]);
-///
-/// assert!(spec("/bin/demo", &[] as &[&str], None, &["NOEQUALS"]).is_err());
-/// assert!(spec("/bin/demo", &[] as &[&str], None, &["=value"]).is_err());
-/// assert!(spec("/bin/demo", &["a\0b"], None, &[] as &[&str]).is_err());
-/// assert!(spec("", &[] as &[&str], None, &[] as &[&str]).is_err());
 /// ```
 pub fn spec(
     program: &str,
@@ -118,8 +113,6 @@ pub fn field_text(spec: &acquisition::LaunchSpec, field: LaunchField) -> String 
 /// let launch = spec("/bin/demo", &[] as &[&str], None, &[] as &[&str]).unwrap();
 /// let launch = with_field(&launch, LaunchField::Args, "'two words' -v").unwrap();
 /// assert_eq!(launch.args.iter().map(|a| &**a).collect::<Vec<_>>(), ["two words", "-v"]);
-/// assert!(with_field(&launch, LaunchField::Args, "'unbalanced").is_err());
-/// assert!(with_field(&launch, LaunchField::Env, "NOEQUALS").is_err());
 /// ```
 pub fn with_field(
     spec: &acquisition::LaunchSpec,
@@ -158,4 +151,26 @@ fn quote(word: &str) -> std::borrow::Cow<'_, str> {
     }
     // NOTE: only a NUL makes quoting fail, and a launch config never holds one.
     shlex::try_quote(word).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NONE: &[&str] = &[];
+
+    #[test]
+    fn a_spec_with_a_malformed_part_is_refused() {
+        assert!(spec("/bin/demo", NONE, None, &["NOEQUALS"]).is_err());
+        assert!(spec("/bin/demo", NONE, None, &["=value"]).is_err());
+        assert!(spec("/bin/demo", &["a\0b"], None, NONE).is_err());
+        assert!(spec("", NONE, None, NONE).is_err(), "no program");
+    }
+
+    #[test]
+    fn a_field_that_does_not_parse_is_refused() {
+        let launch = spec("/bin/demo", NONE, None, NONE).unwrap();
+        assert!(with_field(&launch, LaunchField::Args, "'unbalanced").is_err());
+        assert!(with_field(&launch, LaunchField::Env, "NOEQUALS").is_err());
+    }
 }

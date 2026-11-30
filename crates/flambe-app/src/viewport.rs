@@ -120,9 +120,6 @@ fn from_nanos(n: u128) -> Duration {
 /// assert_eq!(step(Duration::from_millis(10)), Duration::from_millis(10));
 /// assert_eq!(step(Duration::from_millis(3)), Duration::from_millis(2));
 /// assert_eq!(step(Duration::from_millis(4)), Duration::from_millis(5));
-/// // Past either end, the end.
-/// assert_eq!(step(Duration::ZERO), Duration::from_nanos(100));
-/// assert_eq!(step(Duration::from_secs(60)), Duration::from_secs(10));
 /// ```
 pub fn step(per_column: Duration) -> Duration {
     STEPS[index(per_column)]
@@ -189,8 +186,6 @@ impl Viewport {
     /// // the view is columns 51 to 150.
     /// let follow = Viewport::Follow { per_column: ms(10) };
     /// assert_eq!(follow.resolve(ms(1_500), 100).start, ms(510));
-    /// // A capture shorter than the view is shown from its start.
-    /// assert_eq!(follow.resolve(ms(300), 100).start, ms(0));
     /// ```
     pub fn resolve(self, length: Duration, columns: u16) -> Resolved {
         let cols = u128::from(columns.max(1));
@@ -235,8 +230,6 @@ impl Resolved {
     /// let at = |start| Resolved { start, per_column: ms(10), columns: 50, lead: 0 };
     /// assert_eq!(at(ms(0)).led(18).lead, 0, "the start: the gutter at its widest");
     /// assert_eq!(at(ms(70)).led(18).lead, 7, "seven columns along: seven given way");
-    /// assert_eq!(at(ms(180)).led(18).lead, 18);
-    /// assert_eq!(at(ms(5_000)).led(18).lead, 18, "no further than the ramp");
     /// ```
     pub fn led(self, ramp: u16) -> Resolved {
         let along = nanos(self.start) / nanos(self.per_column);
@@ -282,12 +275,6 @@ impl Resolved {
     /// let scale = view.scale(1_000_000).unwrap();
     /// assert_eq!(scale.range(), (1_030_000, 1_069_999));
     /// assert_eq!((scale.start_of(1), scale.end_of(1)), (1_040_000, 1_049_999));
-    ///
-    /// // Three columns along, with a ramp of two: two columns of lead, drawn
-    /// // before `start`.
-    /// let led = view.led(2);
-    /// assert_eq!(led.scale(1_000_000).unwrap().range(), (1_010_000, 1_069_999));
-    /// assert_eq!(led.scale(1_000_000).unwrap().columns(), 6);
     /// ```
     pub fn scale(&self, origin: acquisition::Nanos) -> Option<acquisition::TimeScale> {
         let from = u128::from(origin) + nanos(self.first());
@@ -317,9 +304,6 @@ impl Resolved {
     ///     view.scroll(25, ms(2_000)),
     ///     Viewport::At { start: ms(350), per_column: ms(10) }
     /// );
-    /// assert_eq!(view.scroll(-1_000, ms(2_000)), Viewport::At { start: ms(0), per_column: ms(10) });
-    /// // No further than the column holding the capture's last instant.
-    /// assert_eq!(view.scroll(1_000, ms(2_000)), Viewport::At { start: ms(2_000), per_column: ms(10) });
     /// ```
     pub fn scroll(&self, columns: i32, length: Duration) -> Viewport {
         let w = nanos(self.per_column);
@@ -339,19 +323,9 @@ impl Resolved {
     ///
     /// An instant in the lead keeps its column too: the view comes out as far
     /// along as puts it there, and so with the gutter as wide as that makes it.
-    ///
-    /// ```
-    /// use std::time::Duration;
-    /// use flambe_app::viewport::{Resolved, Viewport, Zoom};
-    ///
-    /// let ms = Duration::from_millis;
-    /// // Five columns along, so five of the gutter's columns show 0–50 ms.
-    /// let view = Resolved { start: ms(50), per_column: ms(10), columns: 50, lead: 0 }.led(18);
-    /// // 25 ms is two columns into the lead, three before `start`; at 5 ms per
-    /// // column that is column 5, so `start` is column 8, at 40 ms.
-    /// let zoomed = view.zoom(ms(25), Zoom::In, ms(2_000));
-    /// assert_eq!(zoomed, Viewport::At { start: ms(40), per_column: ms(5) });
-    /// ```
+    /// Zoomed far out, a short capture fills only the left of the view: with
+    /// no instant to keep, zooming in keeps the middle of the capture, not the
+    /// empty middle of the view.
     ///
     /// ```
     /// use std::time::Duration;
@@ -363,41 +337,6 @@ impl Resolved {
     /// // starts 40 columns before that, at column 41.
     /// let zoomed = view.zoom(ms(405), Zoom::In, ms(2_000));
     /// assert_eq!(zoomed, Viewport::At { start: ms(205), per_column: ms(5) });
-    /// let Viewport::At { start, .. } = zoomed else { unreachable!() };
-    /// assert_eq!((ms(405) - start).as_millis() / 5, 40, "still column 40");
-    ///
-    /// // Out to 20 ms, 405 ms is column 20 of the grid: keeping it 40 columns in
-    /// // would start before the capture, so the view starts with it.
-    /// assert_eq!(
-    ///     view.zoom(ms(405), Zoom::Out, ms(2_000)),
-    ///     Viewport::At { start: ms(0), per_column: ms(20) }
-    /// );
-    /// ```
-    ///
-    /// Zoomed far out, a short capture fills only the left of the view. With
-    /// no instant to keep, zooming in keeps the middle of the capture, not the
-    /// empty middle of the view:
-    ///
-    /// ```
-    /// use std::time::Duration;
-    /// use flambe_app::viewport::{Resolved, Viewport, Zoom};
-    ///
-    /// let ms = Duration::from_millis;
-    /// // 100 columns of 100 ms, over a capture 1 s long: columns 0–9.
-    /// let view = Resolved { start: ms(0), per_column: ms(100), columns: 100, lead: 0 };
-    /// // Its middle, 500 ms, stays in column 5: at 50 ms a column it is
-    /// // column 10, so the view starts at column 5, at 250 ms.
-    /// assert_eq!(
-    ///     view.zoom(ms(10_000), Zoom::In, ms(1_000)),
-    ///     Viewport::At { start: ms(250), per_column: ms(50) }
-    /// );
-    ///
-    /// // A view that starts after the capture comes back to its last column.
-    /// let past = Resolved { start: ms(5_000), per_column: ms(100), columns: 100, lead: 0 };
-    /// assert_eq!(
-    ///     past.zoom(ms(0), Zoom::In, ms(1_000)),
-    ///     Viewport::At { start: ms(1_000), per_column: ms(50) }
-    /// );
     /// ```
     pub fn zoom(&self, about: Duration, zoom: Zoom, length: Duration) -> Viewport {
         let about = if about >= self.first() && about < self.end() {
@@ -469,58 +408,21 @@ impl Resolved {
     /// ahead of the view starts at the track's first column, and one behind
     /// ends at its last.
     ///
+    /// The lead counts as in view.
+    ///
     /// ```
     /// use std::time::Duration;
     /// use flambe_app::viewport::{Resolved, Viewport};
     ///
     /// let ms = Duration::from_millis;
-    /// let at = |start| Some(Viewport::At { start, per_column: ms(10) });
     /// // Columns 100–199.
     /// let view = Resolved { start: ms(1_000), per_column: ms(10), columns: 100, lead: 0 };
     /// assert_eq!(view.reveal((ms(1_500), ms(1_510))), None, "in view");
-    /// assert_eq!(view.reveal((ms(1_000), ms(1_999))), None, "in view, edge to edge");
-    ///
-    /// // Ahead, or running off the right edge: its end, column 260, lands
-    /// // four columns short of the right edge.
-    /// assert_eq!(view.reveal((ms(2_500), ms(2_600))), at(ms(1_650)));
-    /// assert_eq!(view.reveal((ms(1_900), ms(2_600))), at(ms(1_650)), "partly in view");
-    /// // Behind, or running off the left edge: its start, column 30, lands
-    /// // four columns from the left edge.
-    /// assert_eq!(view.reveal((ms(300), ms(310))), at(ms(260)));
-    /// assert_eq!(view.reveal((ms(300), ms(1_200))), at(ms(260)), "partly in view");
-    ///
-    /// // 96 columns leave room for a margin of two either side.
-    /// assert_eq!(view.reveal((ms(2_000), ms(2_959))), at(ms(1_980)));
-    /// ```
-    ///
-    /// Wider than the track:
-    ///
-    /// ```
-    /// use std::time::Duration;
-    /// use flambe_app::viewport::{Resolved, Viewport};
-    ///
-    /// let ms = Duration::from_millis;
-    /// let at = |start| Some(Viewport::At { start, per_column: ms(10) });
-    /// let view = Resolved { start: ms(1_000), per_column: ms(10), columns: 100, lead: 0 };
-    /// // Starting in view or ahead of it: it starts at the left edge.
-    /// assert_eq!(view.reveal((ms(1_500), ms(5_000))), at(ms(1_500)));
-    /// assert_eq!(view.reveal((ms(3_000), ms(5_000))), at(ms(3_000)));
-    /// // Behind, or ending in view: it ends at the right edge.
-    /// assert_eq!(view.reveal((ms(0), ms(1_500))), at(ms(510)));
-    /// // Already filling the view.
-    /// assert_eq!(view.reveal((ms(500), ms(5_000))), None);
-    /// ```
-    ///
-    /// The lead counts as in view:
-    ///
-    /// ```
-    /// use std::time::Duration;
-    /// use flambe_app::viewport::Resolved;
-    ///
-    /// let ms = Duration::from_millis;
-    /// // Ten columns along, ten of the gutter's columns show 0–100 ms.
-    /// let along = Resolved { start: ms(100), per_column: ms(10), columns: 100, lead: 0 }.led(18);
-    /// assert_eq!(along.reveal((ms(30), ms(40))), None, "in the lead");
+    /// // Ahead: its end, column 260, lands four columns short of the right edge.
+    /// assert_eq!(
+    ///     view.reveal((ms(2_500), ms(2_600))),
+    ///     Some(Viewport::At { start: ms(1_650), per_column: ms(10) })
+    /// );
     /// ```
     pub fn reveal(&self, (from, to): (Duration, Duration)) -> Option<Viewport> {
         if from >= self.first() && to < self.end() {
@@ -553,5 +455,146 @@ impl Resolved {
             start: from_nanos(first * w),
             per_column: self.per_column,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    fn at(start: Duration, per_column: Duration) -> Viewport {
+        Viewport::At { start, per_column }
+    }
+
+    fn view(start: Duration, per_column: Duration, columns: u16) -> Resolved {
+        Resolved {
+            start,
+            per_column,
+            columns,
+            lead: 0,
+        }
+    }
+
+    #[test]
+    fn a_step_past_either_end_is_the_end() {
+        assert_eq!(step(Duration::ZERO), Duration::from_nanos(100));
+        assert_eq!(step(Duration::from_secs(60)), Duration::from_secs(10));
+    }
+
+    #[test]
+    fn following_a_capture_shorter_than_the_view_shows_it_from_its_start() {
+        let follow = Viewport::Follow { per_column: ms(10) };
+        assert_eq!(follow.resolve(ms(300), 100).start, ms(0));
+    }
+
+    #[test]
+    fn the_lead_grows_no_further_than_the_ramp() {
+        let along = |start| view(start, ms(10), 50).led(18).lead;
+        assert_eq!(along(ms(0)), 0, "the start: the gutter at its widest");
+        assert_eq!(along(ms(180)), 18);
+        assert_eq!(along(ms(5_000)), 18);
+    }
+
+    #[test]
+    fn the_scale_starts_with_the_lead() {
+        // Three columns along, with a ramp of two: two columns of lead, drawn
+        // before `start`.
+        let led = view(Duration::from_micros(30), Duration::from_micros(10), 4).led(2);
+        let scale = led.scale(1_000_000).unwrap();
+        assert_eq!(scale.range(), (1_010_000, 1_069_999));
+        assert_eq!(scale.columns(), 6);
+    }
+
+    #[test]
+    fn scrolling_stays_within_the_capture() {
+        let view = view(ms(100), ms(10), 50);
+        assert_eq!(view.scroll(-1_000, ms(2_000)), at(ms(0), ms(10)));
+        // No further than the column holding the capture's last instant.
+        assert_eq!(view.scroll(1_000, ms(2_000)), at(ms(2_000), ms(10)));
+    }
+
+    #[test]
+    fn zooming_keeps_the_instant_in_its_column() {
+        let view = view(ms(0), ms(10), 100);
+        let Viewport::At { start, .. } = view.zoom(ms(405), Zoom::In, ms(2_000)) else {
+            unreachable!()
+        };
+        assert_eq!((ms(405) - start).as_millis() / 5, 40, "still column 40");
+    }
+
+    #[test]
+    fn zooming_out_does_not_start_before_the_capture() {
+        // Out to 20 ms, 405 ms is column 20 of the grid: keeping it 40 columns
+        // in would start before the capture, so the view starts with it.
+        let view = view(ms(0), ms(10), 100);
+        assert_eq!(view.zoom(ms(405), Zoom::Out, ms(2_000)), at(ms(0), ms(20)));
+    }
+
+    #[test]
+    fn zooming_about_an_instant_in_the_lead_keeps_its_column() {
+        // Five columns along, so five of the gutter's columns show 0–50 ms.
+        let view = view(ms(50), ms(10), 50).led(18);
+        // 25 ms is two columns into the lead, three before `start`; at 5 ms
+        // per column that is column 5, so `start` is column 8, at 40 ms.
+        assert_eq!(view.zoom(ms(25), Zoom::In, ms(2_000)), at(ms(40), ms(5)));
+    }
+
+    #[test]
+    fn zooming_about_an_instant_out_of_view_keeps_the_middle_of_the_capture() {
+        // 100 columns of 100 ms, over a capture 1 s long: columns 0–9. Its
+        // middle, 500 ms, stays in column 5: at 50 ms a column it is column
+        // 10, so the view starts at column 5, at 250 ms.
+        let view = view(ms(0), ms(100), 100);
+        assert_eq!(
+            view.zoom(ms(10_000), Zoom::In, ms(1_000)),
+            at(ms(250), ms(50))
+        );
+    }
+
+    #[test]
+    fn zooming_a_view_past_the_capture_comes_back_to_its_last_column() {
+        let past = view(ms(5_000), ms(100), 100);
+        assert_eq!(past.zoom(ms(0), Zoom::In, ms(1_000)), at(ms(1_000), ms(50)));
+    }
+
+    #[test]
+    fn revealing_a_call_that_fits_scrolls_only_as_far_as_it_must() {
+        let reveal = |from, to| view(ms(1_000), ms(10), 100).reveal((ms(from), ms(to)));
+        let to = |start| Some(at(ms(start), ms(10)));
+        // Columns 100–199.
+        assert_eq!(reveal(1_000, 1_999), None, "in view, edge to edge");
+        // Running off the right edge: its end, column 260, lands four
+        // columns short of the right edge.
+        assert_eq!(reveal(1_900, 2_600), to(1_650), "partly in view");
+        // Behind, or running off the left edge: its start, column 30, lands
+        // four columns from the left edge.
+        assert_eq!(reveal(300, 310), to(260));
+        assert_eq!(reveal(300, 1_200), to(260), "partly in view");
+        // 96 columns leave room for a margin of two either side.
+        assert_eq!(reveal(2_000, 2_959), to(1_980));
+    }
+
+    #[test]
+    fn revealing_a_call_wider_than_the_track_fills_it() {
+        let reveal = |from, to| view(ms(1_000), ms(10), 100).reveal((ms(from), ms(to)));
+        let to = |start| Some(at(ms(start), ms(10)));
+        // Starting in view or ahead of it: it starts at the left edge.
+        assert_eq!(reveal(1_500, 5_000), to(1_500));
+        assert_eq!(reveal(3_000, 5_000), to(3_000));
+        // Behind, or ending in view: it ends at the right edge.
+        assert_eq!(reveal(0, 1_500), to(510));
+        // Already filling the view.
+        assert_eq!(reveal(500, 5_000), None);
+    }
+
+    #[test]
+    fn revealing_counts_the_lead_as_in_view() {
+        // Ten columns along, ten of the gutter's columns show 0–100 ms.
+        let along = view(ms(100), ms(10), 100).led(18);
+        assert_eq!(along.reveal((ms(30), ms(40))), None, "in the lead");
     }
 }

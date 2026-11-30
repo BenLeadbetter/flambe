@@ -16,7 +16,9 @@ use acquisition::{
 
 mod support;
 
-use support::fake_backend::{BASE, FakeBackend, PID, Scripted, UNMAPPED, session_with};
+use support::fake_backend::{
+    BASE, FakeBackend, PID, Scripted, UNMAPPED, launched_with, session_with,
+};
 
 #[test]
 fn instrumentation_events_become_a_capture_with_real_statistics() {
@@ -246,4 +248,39 @@ fn poll_interval_requests_are_reported_as_unsupported_by_a_backend_without_it() 
         .set_poll_interval(Duration::from_millis(1))
         .expect_err("the fake does not implement it");
     assert!(err.to_string().contains("not supported"), "{err}");
+}
+
+#[test]
+fn a_capture_serialises_as_its_summary_not_its_events() {
+    // 50,000 samples: as events, megabytes of JSON.
+    let script = (0..50_000)
+        .map(|i| Scripted::Sample {
+            thread: 259,
+            timestamp: 1_000 + i * 1_000,
+            frames: vec![BASE + 0x10, BASE + 0x20],
+        })
+        .collect();
+    let mut session = session_with(script, 0);
+    let id = session.start_capture().unwrap();
+    let capture = session.poll().unwrap();
+
+    let json = serde_json::to_value(&*capture).unwrap();
+    assert_eq!(json["id"], id.0);
+    assert_eq!(json["counts"]["samples"], 50_000);
+    assert_eq!(json["threads"], 1);
+    assert_eq!(
+        json["thread_names"],
+        serde_json::json!({}),
+        "it named itself nothing"
+    );
+    assert_eq!(json["frozen"], false);
+    assert!(json.to_string().len() < 1024, "{json}");
+}
+
+#[test]
+fn a_launched_session_resumes_once() {
+    let mut session = launched_with(vec![Scripted::TargetExits], 0);
+    session.resume().unwrap();
+    assert!(session.resume().is_err(), "it runs already");
+    assert!(session.alive().unwrap_err().ends_session(), "it has exited");
 }
