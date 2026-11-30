@@ -76,10 +76,11 @@ impl CallIndex {
     /// The call one `step` from `from`, with `threads` the bands' order, top
     /// to bottom. `None` when there is nowhere to go that way.
     ///
-    /// Along a row, a step moves a column of `grid`: right, to the first call
-    /// that starts in a later column; left, to the first call of the nearest
-    /// earlier column that has a call starting in it. With [`Grid::EXACT`] it
-    /// moves one call.
+    /// Along a row, a step moves to the next thing the flame chart draws on
+    /// `grid`: a call across columns, drawn by name, or a column of calls too
+    /// short to cross one, where it lands on the first. A short call drawn
+    /// over by a call by name is passed over for that call, as it cannot be
+    /// seen. With [`Grid::EXACT`] it moves one call.
     ///
     /// With no call to start from, or one this index does not hold, any step
     /// selects the first call of the first band.
@@ -193,6 +194,51 @@ impl CallIndex {
     /// assert_eq!(step(3, Step::Left), Some(at(0)));
     /// assert_eq!(step(2, Step::Left), None);
     /// ```
+    ///
+    /// A call across columns hides the short calls in the columns it is drawn
+    /// over, and a step lands on what is drawn:
+    ///
+    /// ```
+    /// # use std::sync::Arc;
+    /// # use rpds::VectorSync;
+    /// # use flambe_acquisition::{CaptureMeta, Event, EventKind, Function, ProbeCost, Recorder};
+    /// use flambe_acquisition::{CallRef, Grid, Step, ThreadId};
+    ///
+    /// # let mut r = Recorder::new(CaptureMeta {
+    /// #     pid: 1, backend: Arc::from("test"), started_at: 0, frozen_at: None,
+    /// #     wall_clock_unix_nanos: None, probe_cost: ProbeCost::UNKNOWN,
+    /// #     instrumented: VectorSync::new_sync(),
+    /// # });
+    /// # let a = {
+    /// #     let t = r.tables_mut();
+    /// #     let (module, name) = (t.strings.intern("target"), t.strings.intern("A"));
+    /// #     t.functions.intern(Function {
+    /// #         name, raw_name: None, module, address: Some(0x10), module_offset: Some(0x10),
+    /// #     })
+    /// # };
+    /// # let on = |timestamp, kind| Event { timestamp, thread: ThreadId(1), cpu: None, kind };
+    /// // In columns of 100 ns: a call across columns 1 and 2, then a short one
+    /// // in column 2, under the first's end. A short one in column 3, under
+    /// // the call across columns 3 to 5 that follows it. Then a call across
+    /// // columns 6 and 7. Only the three calls across columns can be seen.
+    /// for (start, end) in [(100, 250), (260, 270), (300, 310), (320, 550), (600, 750)] {
+    ///     r.push(on(start, EventKind::FunctionEnter(a)));
+    ///     r.push(on(end, EventKind::FunctionExit(a)));
+    /// }
+    /// let capture = r.freeze(1000);
+    /// let calls = capture.calls();
+    /// let grid = Grid { origin: 0, width: 100 };
+    /// let at = |index| CallRef { thread: ThreadId(1), depth: 0, index };
+    /// let step = |from, step| calls.step(&[ThreadId(1)], Some(at(from)), step, grid);
+    ///
+    /// assert_eq!(step(0, Step::Right), Some(at(3)));
+    /// assert_eq!(step(3, Step::Right), Some(at(4)));
+    /// assert_eq!(step(4, Step::Left), Some(at(3)));
+    /// assert_eq!(step(3, Step::Left), Some(at(0)));
+    /// // From a hidden call, to what is drawn beside it.
+    /// assert_eq!(step(1, Step::Right), Some(at(3)));
+    /// assert_eq!(step(2, Step::Left), Some(at(0)));
+    /// ```
     pub fn step(
         &self,
         threads: &[ThreadId],
@@ -220,18 +266,47 @@ impl CallIndex {
                 let index = from.index + 1;
                 (index < row(from.depth)?.len()).then(|| at(from.depth, index))
             }
+            // NOTE: these follow `flame::lay_out` and `flame::spans`, which
+            // draw a call across columns over the short calls it shares a
+            // column with. A step that landed on a hidden short call would
+            // pass over the call drawn there on its next step.
             Step::Left => {
                 let row = row(from.depth)?;
+                // The calls before this one in its first column are hidden.
                 let column = grid.floor(slot.start);
                 let before = row.search(0, |s| s.start < column).checked_sub(1)?;
-                let column = grid.floor(row.get(before)?.start);
-                Some(at(from.depth, row.search(0, |s| s.start < column)))
+                let prev = row.get(before)?;
+                if drawn_by_name(grid, prev) {
+                    return Some(at(from.depth, before));
+                }
+                // A column of short calls, unless the call before them ends
+                // across it.
+                let column = grid.floor(prev.start);
+                let first = row.search(0, |s| s.start < column);
+                let covering = first.checked_sub(1).filter(|&index| {
+                    row.get(index)
+                        .is_some_and(|s| drawn_by_name(grid, s) && grid.floor(s.end) == column)
+                });
+                Some(at(from.depth, covering.unwrap_or(first)))
             }
             Step::Right => {
                 let row = row(from.depth)?;
-                let next = grid.next(slot.start);
-                let index = row.search(from.index + 1, |s| s.start < next);
-                (index < row.len()).then(|| at(from.depth, index))
+                let next = grid.next(slot.end);
+                let after = row.search(from.index + 1, |s| s.start < next);
+                // The calls after this one in its last column are hidden, but
+                // for the last, when it runs on into later columns.
+                let last = after.checked_sub(1).filter(|&index| index > from.index);
+                if let Some(last) =
+                    last.filter(|&index| row.get(index).is_some_and(|s| drawn_by_name(grid, s)))
+                {
+                    return Some(at(from.depth, last));
+                }
+                // The call drawn in the next column with one starting in it.
+                let first = row.get(after)?;
+                let next = grid.next(first.start);
+                let last = row.search(after, |s| s.start < next) - 1;
+                let named = row.get(last).is_some_and(|s| drawn_by_name(grid, s));
+                Some(at(from.depth, if named { last } else { after }))
             }
             Step::Up => match from.depth.checked_sub(1) {
                 Some(depth) => nearest(row(depth)?, slot.start).map(|index| at(depth, index)),
@@ -363,6 +438,13 @@ impl CallIndex {
         });
         running.or_else(|| self.outermost(thread, time))
     }
+}
+
+/// Whether the flame chart draws `slot` by name on `grid`: it crosses from one
+/// column into another, or the capture cut it. Any other call is counted into
+/// its column's run of short calls.
+fn drawn_by_name(grid: Grid, slot: &Slot) -> bool {
+    slot.open.left || slot.open.right || grid.floor(slot.end) > grid.floor(slot.start)
 }
 
 /// The call on `row` running at `time`, or else the one closest to it.
