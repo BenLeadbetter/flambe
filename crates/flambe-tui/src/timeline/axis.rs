@@ -1,6 +1,5 @@
 //! The time axis, under the flame graph: a row that spans the selected
-//! call's columns, then how much time a column is and the lanes' legend. What
-//! the selected call is and when it ran is the inspector's to say. Its bottom
+//! call's columns, then how much time a column is. What the selected call is and when it ran is the inspector's to say. Its bottom
 //! border closes the timeline against the footer, and is the timeline's
 //! scrollbar.
 
@@ -11,7 +10,7 @@ use ratatui::layout::Rect;
 use flambe_acquisition as acquisition;
 use flambe_app as app;
 
-use crate::timeline::{Props, columns_of, lanes::state_color};
+use crate::timeline::{Props, columns_of};
 
 /// Rows the axis takes: the ruler, the info line and the bottom border.
 pub const HEIGHT: u16 = 3;
@@ -81,31 +80,13 @@ fn ruler(
 }
 
 /// How much time a column is, and `[follow]` while the view follows the
-/// newest time. Then the lanes' legend.
+/// newest time.
 pub fn info_line(props: &Props, per_column: Duration) -> ratatui::text::Line<'static> {
-    use ratatui::style::Stylize;
-
-    let place = format!(
+    ratatui::text::Line::raw(format!(
         "one column is {}{}",
         duration(per_column.as_nanos() as u64),
         if props.following() { "  [follow]" } else { "" }
-    );
-    // A long description pushes the legend along rather than running
-    // into it.
-    let mut spans = vec![ratatui::text::Span::raw(format!("{place:<42}  "))];
-    for (glyph, state, name) in [
-        ("█", acquisition::RunState::Running, "running "),
-        ("░", acquisition::RunState::Waiting, "waiting "),
-        ("░", acquisition::RunState::Uninterruptible, "blocked "),
-        ("▓", acquisition::RunState::Running, "mixed"),
-    ] {
-        spans.push(ratatui::text::Span::styled(
-            glyph,
-            ratatui::style::Style::default().fg(state_color(state)),
-        ));
-        spans.push(ratatui::text::Span::raw(format!(" {name} ")).dim());
-    }
-    ratatui::text::Line::from(spans)
+    ))
 }
 
 /// A length of time in the largest unit that leaves it at least one.

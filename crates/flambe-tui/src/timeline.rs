@@ -442,8 +442,9 @@ fn resolve(props: &Props, area: Rect) -> Option<Resolved> {
         .map(|length| props.viewport.resolve(length, columns).led(RAMP))
 }
 
-/// The lanes' frame and title, and the lanes inside it on `scale`, or a line
-/// saying why there are none. Returns the rows the lanes took.
+/// The lanes' frame and title, and the lanes inside it on `scale` over a
+/// footer with their legend, or a line saying why there are none. Returns
+/// the rows the lanes took.
 fn draw_lanes(
     frame: &mut ratatui::Frame,
     props: &Props,
@@ -457,11 +458,25 @@ fn draw_lanes(
     let block = ratatui::widgets::Block::default()
         .borders(ratatui::widgets::Borders::TOP)
         .title(title(props, resolved));
-    let rows = block.inner(area);
+    let inner = block.inner(area);
     frame.render_widget(block, area);
+    // NOTE: the footer is the last row, and only when a lane is left above it.
+    let footer = (inner.height >= 2).then(|| Rect {
+        y: inner.bottom() - 1,
+        height: 1,
+        ..inner
+    });
+    let rows = Rect {
+        height: inner.height - footer.map_or(0, |f| f.height),
+        ..inner
+    };
     match (&props.capture, scale) {
         (Some(capture), Some(scale)) if !capture.is_empty() && props.phase != Phase::Detached => {
-            lanes::draw(frame.buffer_mut(), rows, track, capture, scale).then_some(rows)
+            let drawn = lanes::draw(frame.buffer_mut(), rows, track, capture, scale);
+            if let Some(footer) = footer.filter(|_| drawn) {
+                frame.render_widget(lanes::legend(), footer);
+            }
+            drawn.then_some(rows)
         }
         _ => {
             frame.render_widget(ratatui::widgets::Paragraph::new(empty_lanes(props)), rows);

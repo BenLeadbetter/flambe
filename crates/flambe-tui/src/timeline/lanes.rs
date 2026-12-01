@@ -1,5 +1,5 @@
 //! The thread lanes: each thread's polled run state across the capture, one
-//! row per thread.
+//! row per thread, and a footer with the legend to their colours.
 //!
 //! The lanes are built at draw time
 //! ([`Lanes::build`](flambe_acquisition::Lanes::build)), over the time the view
@@ -74,6 +74,29 @@ pub fn glyph(bucket: &acquisition::Bucket) -> &'static str {
         Some(f) if f > 0.0 => "▒",
         Some(_) => "░",
     }
+}
+
+/// What the glyphs and colours of a lane mean, for the lanes' footer.
+pub fn legend() -> ratatui::text::Line<'static> {
+    use ratatui::style::Stylize;
+
+    let mut spans = Vec::new();
+    for (glyph, state, name) in [
+        ("█", acquisition::RunState::Running, "running"),
+        ("░", acquisition::RunState::Waiting, "waiting"),
+        ("░", acquisition::RunState::Uninterruptible, "blocked"),
+        ("▓", acquisition::RunState::Running, "mixed"),
+    ] {
+        if !spans.is_empty() {
+            spans.push(ratatui::text::Span::raw("  "));
+        }
+        spans.push(ratatui::text::Span::styled(
+            glyph,
+            Style::default().fg(state_color(state)),
+        ));
+        spans.push(ratatui::text::Span::raw(format!(" {name}")).dim());
+    }
+    ratatui::text::Line::from(spans).right_aligned()
 }
 
 /// What a column was mostly doing, as a colour.

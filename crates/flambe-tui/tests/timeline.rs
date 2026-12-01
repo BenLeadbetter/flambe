@@ -61,8 +61,8 @@ fn frozen() -> Model {
 }
 
 /// Draw only the timeline, [`WIDTH`] wide: the gutter at its widest and ten
-/// columns of time. Twelve rows: the lanes in 0–3 (a title, then a row per thread),
-/// the flame chart in 4–8, then the axis's ruler, info line and border.
+/// columns of time. Twelve rows: the lanes in 0–3 (a title, a row per thread,
+/// then the footer), the flame chart in 4–8, then the axis's ruler, info line and border.
 fn draw(model: &Model) -> (Buffer, View) {
     draw_at(model, WIDTH, 12)
 }
@@ -144,6 +144,44 @@ fn without_a_selection_the_axis_says_how_long_a_column_is() {
         "{}",
         text(&buffer)
     );
+    assert!(
+        !row(&buffer, INFO).contains("running"),
+        "the legend is the lanes'"
+    );
+}
+
+#[test]
+fn the_lanes_end_in_a_footer_with_their_legend_on_the_right() {
+    const LEGEND: &str = "█ running  ░ waiting  ░ blocked  ▓ mixed";
+    let (buffer, view) = draw_at(&frozen(), WIDE, 12);
+    // Rows 1 and 2 are the lanes, row 3 the footer.
+    assert_eq!(view.lanes.map(|l| (l.y, l.height)), Some((1, 2)));
+    let footer = row(&buffer, 3);
+    assert!(footer.ends_with(LEGEND), "{}", text(&buffer));
+    assert_eq!(footer.trim_start(), LEGEND, "nothing else in the footer");
+
+    let at = |glyph: usize| {
+        let x = WIDE - LEGEND.chars().count() as u16 + glyph as u16;
+        &buffer[(x, 3)]
+    };
+    for (glyph, color) in [
+        (0, Color::Green),
+        (11, Color::Blue),
+        (22, Color::Red),
+        (33, Color::Green),
+    ] {
+        assert_eq!(at(glyph).fg, color, "glyph {}", at(glyph).symbol());
+    }
+    assert!(at(2).modifier.contains(Modifier::DIM), "names are dim");
+}
+
+#[test]
+fn without_lanes_there_is_no_legend() {
+    let mut view = View::default();
+    let drawn = buffer(WIDE, 12, |f, area| {
+        draw_props::<Timeline>(&Props::default(), &mut view, f, area)
+    });
+    assert!(!text(&drawn).contains("running"), "{}", text(&drawn));
 }
 
 #[test]
