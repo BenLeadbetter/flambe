@@ -1,22 +1,29 @@
 //! The time axis, under the flame graph: a row that spans the selected
-//! call's columns, then how much time a column is. What the selected call is and when it ran is the inspector's to say. Its bottom
-//! border closes the timeline against the footer, and is the timeline's
-//! scrollbar.
+//! call's columns, then the timeline's title and how much time a column is.
+//! What the selected call is and when it ran is the inspector's to say. Its
+//! bottom border closes the timeline against the footer, and is the
+//! timeline's scrollbar.
 
 use std::time::Duration;
 
 use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
 
 use flambe_acquisition as acquisition;
 use flambe_app as app;
 
-use crate::timeline::{Props, columns_of};
+use crate::timeline::{FOCUS, Props, columns_of};
+
+/// The timeline's title, with the key that focuses it, as each tab's title
+/// in the tab bar has.
+pub const TITLE: &str = "[T] Timeline";
 
 /// Rows the axis takes: the ruler, the info line and the bottom border.
 pub const HEIGHT: u16 = 3;
 
 /// Draw the axis into `area`, its ruler across `track`'s columns. Without a
-/// scale there is nothing to point at, so only the border is drawn.
+/// scale there is nothing to point at, so only the title and the border are
+/// drawn.
 pub fn draw(
     frame: &mut ratatui::Frame,
     area: Rect,
@@ -28,14 +35,18 @@ pub fn draw(
     let block = ratatui::widgets::Block::default().borders(ratatui::widgets::Borders::BOTTOM);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let (Some(scale), Some(resolved)) = (scale, resolved) else {
-        return;
-    };
     let [row, info] = ratatui::layout::Layout::vertical([
         ratatui::layout::Constraint::Length(1),
         ratatui::layout::Constraint::Length(1),
     ])
     .areas(inner);
+    let (Some(scale), Some(resolved)) = (scale, resolved) else {
+        frame.render_widget(
+            ratatui::widgets::Paragraph::new(info_line(props, None)),
+            info,
+        );
+        return;
+    };
     ruler(
         frame.buffer_mut(),
         Rect {
@@ -47,7 +58,7 @@ pub fn draw(
         scale,
     );
     frame.render_widget(
-        ratatui::widgets::Paragraph::new(info_line(props, resolved.per_column)),
+        ratatui::widgets::Paragraph::new(info_line(props, Some(resolved.per_column))),
         info,
     );
 }
@@ -79,14 +90,28 @@ fn ruler(
     }
 }
 
-/// How much time a column is, and `[follow]` while the view follows the
-/// newest time.
-pub fn info_line(props: &Props, per_column: Duration) -> ratatui::text::Line<'static> {
-    ratatui::text::Line::raw(format!(
-        "one column is {}{}",
-        duration(per_column.as_nanos() as u64),
-        if props.following() { "  [follow]" } else { "" }
-    ))
+/// The timeline's title, then how much time a column is, and `[follow]`
+/// while the view follows the newest time.
+pub fn info_line(props: &Props, per_column: Option<Duration>) -> ratatui::text::Line<'static> {
+    let mut line = ratatui::text::Line::from(ratatui::text::Span::styled(
+        TITLE,
+        title_style(props.focused),
+    ));
+    if let Some(per_column) = per_column {
+        line.push_span(format!(
+            "  one column is {}{}",
+            duration(per_column.as_nanos() as u64),
+            if props.following() { "  [follow]" } else { "" }
+        ));
+    }
+    line
+}
+
+/// The title: bold, and in the focus colour while the timeline has the keys,
+/// as the shown tab's title is.
+fn title_style(focused: bool) -> Style {
+    let style = Style::default().add_modifier(Modifier::BOLD);
+    if focused { style.fg(FOCUS) } else { style }
 }
 
 /// A length of time in the largest unit that leaves it at least one.

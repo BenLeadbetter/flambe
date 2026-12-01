@@ -188,7 +188,7 @@ fn without_a_selection_the_axis_says_how_long_a_column_is() {
     let (buffer, _) = draw(&frozen());
     assert_eq!(row(&buffer, RULER).trim_end(), "", "nothing marked");
     assert!(
-        row(&buffer, INFO).starts_with("one column is 100.0 ms"),
+        row(&buffer, INFO).starts_with("[T] Timeline  one column is 100.0 ms"),
         "{}",
         text(&buffer)
     );
@@ -249,6 +249,41 @@ fn with_the_focus_the_frame_is_drawn_in_the_accent_colour() {
         focused[(GUTTER_MAX, 1)].fg,
         FOCUS,
         "the lanes keep their colours"
+    );
+}
+
+#[test]
+fn the_footer_titles_the_timeline_with_the_key_that_focuses_it() {
+    let title = |buffer: &Buffer| {
+        (0..12)
+            .map(|x| buffer[(x, INFO)].clone())
+            .collect::<Vec<_>>()
+    };
+    let (unfocused, _) = draw(&frozen());
+    let (focused, _) = draw(&apply(frozen(), [Action::Focus(Pane::Timeline)]));
+    assert!(row(&unfocused, INFO).starts_with("[T] Timeline  "));
+    for cell in title(&unfocused) {
+        assert!(cell.modifier.contains(Modifier::BOLD));
+        assert_ne!(cell.fg, FOCUS, "only with the focus");
+    }
+    for cell in title(&focused) {
+        assert!(cell.modifier.contains(Modifier::BOLD));
+        assert_eq!(cell.fg, FOCUS, "in the accent colour, as the tabs are");
+    }
+    assert_ne!(focused[(14, INFO)].fg, FOCUS, "the scale is not");
+}
+
+#[test]
+fn without_a_capture_the_footer_still_titles_the_timeline() {
+    let mut view = View::default();
+    let drawn = buffer(WIDE, 12, |f, area| {
+        draw_props::<Timeline>(&Props::default(), &mut view, f, area)
+    });
+    assert_eq!(
+        row(&drawn, INFO).trim_end(),
+        "[T] Timeline",
+        "{}",
+        text(&drawn)
     );
 }
 
@@ -657,7 +692,10 @@ fn a_selected_call_is_reversed_on_its_row_and_its_time_shaded_in_the_lanes() {
     );
     // What the call is and when it ran is the inspector's to say.
     let info = row(&buffer, INFO);
-    assert!(info.starts_with("one column is 20.0 ms"), "{info}");
+    assert!(
+        info.starts_with("[T] Timeline  one column is 20.0 ms"),
+        "{info}"
+    );
     assert!(!info.contains("fake+0x40"), "{info}");
 }
 
