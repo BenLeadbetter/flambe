@@ -97,6 +97,16 @@ impl Component for KeyBar {
     }
 }
 
+/// The keys that move the focus, in the order the bar lists them: the
+/// timeline, then the tabs in the tab bar's order. The bar lists every one but
+/// the pane that has the focus.
+const FOCUS_KEYS: [(Pane, &str); 4] = [
+    (Pane::Timeline, "[T] timeline"),
+    (Pane::Launch, "[P] launch"),
+    (Pane::Browser, "[B] symbols"),
+    (Pane::CallStack, "[C] call stack"),
+];
+
 pub fn line(props: &Props) -> ratatui::text::Line<'static> {
     if props.editing {
         return ratatui::text::Line::from(
@@ -131,16 +141,9 @@ pub fn line(props: &Props) -> ratatui::text::Line<'static> {
                     "[y] copy",
                 ]);
             }
-            keys.extend(["[T] timeline", "[C] call stack", "[P] launch"]);
         }
         Pane::Launch => {
-            keys.extend([
-                "[jk] field",
-                "[enter] edit",
-                "[y] copy",
-                "[T] timeline",
-                "[B] symbols",
-            ]);
+            keys.extend(["[jk] field", "[enter] edit", "[y] copy"]);
         }
         Pane::CallStack => {
             if props.selected {
@@ -152,7 +155,6 @@ pub fn line(props: &Props) -> ratatui::text::Line<'static> {
                     "[I] whole stack",
                 ]);
             }
-            keys.extend(["[T] timeline", "[B] symbols"]);
         }
         Pane::Timeline => {
             if props.frozen {
@@ -167,9 +169,14 @@ pub fn line(props: &Props) -> ratatui::text::Line<'static> {
             } else if props.recording {
                 keys.extend(["[+-] zoom", "[HL] scroll", "[G] follow"]);
             }
-            keys.extend(["[B] symbols", "[C] call stack"]);
         }
     }
+    keys.extend(
+        FOCUS_KEYS
+            .iter()
+            .filter(|&&(pane, _)| pane != props.focus)
+            .map(|&(_, key)| key),
+    );
     keys.push("[q] quit");
     ratatui::text::Line::from(keys.join("  "))
 }
