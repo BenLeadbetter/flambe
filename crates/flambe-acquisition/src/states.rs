@@ -55,21 +55,37 @@ impl StateRow {
     /// The states at or after `at`, in order. Found by a binary search over
     /// the blocks, then within the one block.
     pub fn from(&self, at: Nanos) -> impl Iterator<Item = &State> {
-        let first = self
-            .blocks
-            .iter()
-            .position(|b| b.last().is_some_and(|s| s.at >= at));
-        // `position` over the blocks is linear in the number of blocks,
-        // a thousandth of the states; the search within a block is binary.
-        let (block, skip) = match first {
-            Some(i) => (i, self.blocks[i].partition_point(|s| s.at < at)),
-            None => (self.blocks.len(), 0),
-        };
+        let (block, skip) = self.locate(at);
         self.blocks
             .iter()
             .skip(block)
             .enumerate()
             .flat_map(move |(i, b)| b[if i == 0 { skip } else { 0 }..].iter())
+    }
+
+    /// The last state before `at`, or `None` when there is none.
+    pub fn before(&self, at: Nanos) -> Option<&State> {
+        let (block, skip) = self.locate(at);
+        match skip.checked_sub(1) {
+            Some(i) => self.blocks[block].get(i),
+            None => self.blocks.get(block.checked_sub(1)?)?.last(),
+        }
+    }
+
+    /// Where the first state at or after `at` is: its block, and its index
+    /// in the block. Past the last block when every state is before `at`.
+    fn locate(&self, at: Nanos) -> (usize, usize) {
+        let first = self
+            .blocks
+            .iter()
+            .position(|b| b.last().is_some_and(|s| s.at >= at));
+        // NOTE: `position` over the blocks is linear in the number of
+        // blocks, a thousandth of the states; the search within a block is
+        // binary.
+        match first {
+            Some(i) => (i, self.blocks[i].partition_point(|s| s.at < at)),
+            None => (self.blocks.len(), 0),
+        }
     }
 }
 
@@ -164,5 +180,46 @@ impl StateFiler {
                 .map(|(&id, row)| (id, row.row()))
                 .collect(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One thread's row of `Running` states at each of `times`.
+    fn row(times: impl IntoIterator<Item = Nanos>) -> StateRow {
+        let mut filer = StateFiler::default();
+        for timestamp in times {
+            filer.push(&Event {
+                timestamp,
+                thread: ThreadId(1),
+                cpu: None,
+                kind: EventKind::ThreadSwitch {
+                    state: RunState::Running,
+                },
+            });
+        }
+        filer
+            .index()
+            .thread(ThreadId(1))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn the_state_before_a_time_is_the_last_one_strictly_before_it() {
+        // Every 10 ns, over three blocks.
+        let row = row((0..2 * BLOCK as Nanos + 5).map(|i| i * 10));
+        let before = |at| row.before(at).map(|s| s.at);
+        assert_eq!(before(0), None, "nothing before the first");
+        assert_eq!(before(1), Some(0));
+        assert_eq!(before(10), Some(0), "strictly before");
+        assert_eq!(before(15), Some(10));
+        let edge = BLOCK as Nanos * 10;
+        assert_eq!(before(edge), Some(edge - 10), "across a block's edge");
+        assert_eq!(before(edge + 1), Some(edge));
+        assert_eq!(before(Nanos::MAX), row.from(0).last().map(|s| s.at));
+        assert_eq!(StateRow::default().before(100), None);
     }
 }

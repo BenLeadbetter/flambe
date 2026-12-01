@@ -41,8 +41,8 @@ fn at(thread: u32, ms: u64, state: RunState) -> Scripted {
 /// Idle over a frozen capture of two threads.
 ///
 /// Thread 259, column by column: all running, half and half, all waiting, one
-/// in three running, nothing at all, then one running state in the last
-/// column. Thread 515 has one uninterruptible state in column 5.
+/// in three running (running last), nothing at all, then one running state in
+/// the last column. Thread 515 has one uninterruptible state in column 5.
 fn frozen() -> Model {
     use RunState::{Running, Uninterruptible, Waiting};
     let script = vec![
@@ -51,9 +51,9 @@ fn frozen() -> Model {
         at(259, 100, Running),
         at(259, 150, Waiting),
         at(259, 200, Waiting),
-        at(259, 300, Running),
+        at(259, 300, Waiting),
         at(259, 330, Waiting),
-        at(259, 360, Waiting),
+        at(259, 360, Running),
         at(515, 550, Uninterruptible),
         at(259, 999, Running),
     ];
@@ -101,7 +101,7 @@ fn each_column_shows_how_much_was_on_a_core_and_what_dominated() {
     assert_eq!(view.scale.map(|s| s.columns()), Some(10));
     // Row 0 is the title border.
     assert!(row(&buffer, 0).contains("Threads"), "{}", text(&buffer));
-    assert_eq!(row(&buffer, 1), lane("tid 259", "█▓░▒     █"));
+    assert_eq!(row(&buffer, 1), lane("tid 259", "█▓░▒╌╌╌╌╌█"));
     assert_eq!(row(&buffer, 2), lane("tid 515", "     ░    "));
 
     let fg: Vec<Color> = cells(&buffer, 1).iter().map(|c| c.fg).collect();
@@ -111,6 +111,54 @@ fn each_column_shows_how_much_was_on_a_core_and_what_dominated() {
         [Color::Green, Color::Green, Color::Blue, Color::Blue]
     );
     assert_eq!(cells(&buffer, 2)[5].fg, Color::Red, "uninterruptible");
+}
+
+#[test]
+fn a_column_between_polls_holds_the_last_polled_state_dimmed() {
+    let (buffer, _) = draw(&frozen());
+    let polled = cells(&buffer, 1);
+    for (column, cell) in polled.iter().enumerate() {
+        let held = (4..9).contains(&column);
+        assert_eq!(
+            cell.modifier.contains(Modifier::DIM),
+            held,
+            "column {column} is dim only where held"
+        );
+    }
+    assert_eq!(polled[3].fg, Color::Blue, "mostly waiting");
+    for cell in &polled[4..9] {
+        assert_eq!(cell.fg, Color::Green, "but running was polled last");
+    }
+    // Thread 515 was polled once: nothing before or after it to hold.
+    assert_eq!(row(&buffer, 2), lane("tid 515", "     ░    "));
+}
+
+#[test]
+fn zoomed_in_between_polls_a_lane_holds_the_state_polled_before_the_view() {
+    // About 540–570 ms, a millisecond a column: thread 259 was last polled at
+    // 360 ms, running, and next at 999 ms; thread 515 only at 550 ms.
+    let model = apply(frozen(), [Action::SetViewport(at_ms(560, 1))]);
+    let (buffer, view) = draw(&model);
+    let scale = view.scale.expect("scale");
+    let (from, to) = scale.range();
+    assert!(from > 360 * MS, "after 259's poll at 360 ms: {from}");
+    assert!(from < 550 * MS, "before 515's poll at 550 ms: {from}");
+    assert!(to > 550 * MS, "after 515's poll at 550 ms: {to}");
+    assert!(to < 999 * MS, "before 259's poll at 999 ms: {to}");
+    let track = view.track;
+    let buffer = &buffer;
+    let cells = |y| (track.left()..track.right()).map(move |x| &buffer[(x, y)]);
+    for cell in cells(1) {
+        assert_eq!(cell.symbol(), "╌", "{}", text(buffer));
+        assert_eq!(cell.fg, Color::Green);
+        assert!(cell.modifier.contains(Modifier::DIM), "held, not polled");
+    }
+    let polled = usize::from(scale.column_of(550 * MS));
+    let other: String = cells(2).map(|c| c.symbol()).collect();
+    let expected: String = (0..track.width)
+        .map(|c| if usize::from(c) == polled { '░' } else { ' ' })
+        .collect();
+    assert_eq!(other, expected, "nothing held either side of one poll");
 }
 
 #[test]
@@ -152,7 +200,7 @@ fn without_a_selection_the_axis_says_how_long_a_column_is() {
 
 #[test]
 fn the_lanes_end_in_a_footer_with_their_legend_on_the_right() {
-    const LEGEND: &str = "█ running  ░ waiting  ░ blocked  ▓ mixed";
+    const LEGEND: &str = "█ running  ░ waiting  ░ blocked  ▓ mixed  ╌ held";
     let (buffer, view) = draw_at(&frozen(), WIDE, 12);
     // Rows 1 and 2 are the lanes, row 3 the footer.
     assert_eq!(view.lanes.map(|l| (l.y, l.height)), Some((1, 2)));
@@ -169,9 +217,12 @@ fn the_lanes_end_in_a_footer_with_their_legend_on_the_right() {
         (11, Color::Blue),
         (22, Color::Red),
         (33, Color::Green),
+        (42, Color::Green),
     ] {
         assert_eq!(at(glyph).fg, color, "glyph {}", at(glyph).symbol());
     }
+    assert!(at(42).modifier.contains(Modifier::DIM), "held is dim");
+    assert!(!at(33).modifier.contains(Modifier::DIM), "polled is not");
     assert!(at(2).modifier.contains(Modifier::DIM), "names are dim");
 }
 
