@@ -1,135 +1,91 @@
-# Flambé
-
-**An interactive profiling workbench for macOS.** Choose a few functions, instrument
-them in the still-running process, see exactly their calls, follow the slow one back up
-its call stack, instrument more, record again — in seconds, from the terminal.
-
-> **Status: pre-alpha.** The acquisition layer is real and tested against live
-> processes. It attaches, polls each thread's run state, instruments chosen functions,
-> and gets exact entry and exit events back on the same timeline. The TUI attaches,
-> records and freezes a capture, and draws thread lanes. Its symbol browser
-> instruments and uninstruments functions on the live process, and a flame chart under
-> the lanes shows their calls. The call-stack tab shows how a selected call was
-> reached, and instruments its callers from there. See
-> [docs/design.md](docs/design.md) for the design, the
-> [roadmap](https://github.com/users/BenLeadbetter/projects/1) for what is planned, and
-> [docs/m1-acquisition.md](docs/m1-acquisition.md) for what has been measured. To
-> build, test or run it, see [CONTRIBUTING.md](CONTRIBUTING.md).
-
----
-
-## The idea
-
-Conventional profilers collect everything, then let you look at it. Flambé inverts that:
-
-> collect just enough information to decide what information to collect next.
-
-```
-        record  ──▶  inspect  ──▶  select a function
-          ▲                              │
-          │                              ▼
-          └──────────────────────  instrument it
+```text
+             {_  {______{_______ {__                       {__
+       {_  {___ {____{____       {__                       {__           {__
+  {_     {____{________{__       {__   {__    {___ {__ {__ {__         {__
+{   {_ {___{__________{_______   {__ {__  {__  {__  {_  {__{__ {__   {_   {__
+  {_     {____{__________{       {__{__   {__  {__  {_  {__{__   {__{_____ {__
+       {_  {___ {______{__       {__{__   {__  {__  {_  {__{__   {__{_
+             {_  {____{___      {___  {__ {___{___  {_  {__{__ {__    {____
 ```
 
-Flambé shows you only what you asked for. Attach, and you see thread lanes — which
-threads are running, blocked or waiting — and nothing else. Open the symbol browser,
-type `update`, and press `i` on `updateScene()`. Flambé instruments that one function in
-the live process. Press `space` to record a two-second window. Now the flame graph holds
-_exact_ calls of `updateScene()` — count, total time, median — and nothing you did not
-choose. One call is slow. Select it and open the call-stack tab: it shows how that call
-was reached, including callers nobody has instrumented. Press `i` on the frames you
-suspect. Record again. Repeat.
+An interactive profiling workbench.
 
-No recompiling. No relaunching. No leaving the terminal.
+Dynamically browse the symbols of a running process, instrumenting them to record
+flame charts in real time. Inspect each recorded call from the instrumented set.
+Follow the call stack of any captured function call. Get a summary of the process'
+logical threads and their respective states across the timeline of the capture.
 
-## Why
+With Flambé you can get hands-on with a running process and hunt down performance
+bugs and bottlenecks.
 
-macOS has excellent profiling pieces and no tool that combines them this way:
+## Demo
 
-- **Instruments** is the benchmark integrated solution, but it ties you to the Xcode
-  environment and does not let you say "instrument exactly these functions, right now".
-- **[samply](https://github.com/mstange/samply)** is a great modern CLI sampling
-  profiler — but it is sampling only, and hands you off to a browser UI.
-- **[Frida](https://frida.re/)** does arbitrary dynamic function instrumentation
-  beautifully, but it is a scripting toolkit, not a profiler UI.
-- **DTrace** is a powerful native substrate that few people want to write by hand.
-- **[Orbit](https://orbitprofiler.com/)** had exactly this sampling + dynamic
-  instrumentation workflow — on Windows and Linux, and it is unmaintained.
+Here's a short demonstration, attaching to a running
+[Mixxx](https://github.com/mixxxdj/mixxx) process.
 
-Flambé is the orchestration and interaction layer that none of them provides. Where it
-can, it stands on their engines rather than writing new ones.
+- Instrumenting the main waveform's render method
+- Recording a short capture where we can see the render method called over time
+- Inspecting the call stack and extending the instrumented set
+- Recording a second capture with more of the call stack and information
 
-## Planned shape
+[![Flambé demo](docs/demo.png)](https://asciinema.org/a/5VKBmH05TXWAVYbJ)
 
-```
-┌─ Process: MyApp (48172) ─────────────────────────────────────┐
-│ Recording: OFF     1.24s capture     8 threads     10 cores  │
-├──────────────────────────────────────────────────────────────┤
-│ CPU / scheduling                                             │
-│  0  ███████████░░██████████████░░░░████████████              │
-│  1  ░░░████████████████░░░░███████████████████               │
-│                                                              │
-│ Threads                                                      │
-│  main       ███████████████████████████████████              │
-│  render     ░░█████████████████████████████████              │
-│  worker-1   ░░░░░░████████████████████░░░░░░░                │
-│             <------ selected window ------>                  │
-├──────────────────────────────┬───────────────────────────────┤
-│ Flame graph (instrumented)   │ [Symbols]  Call stack         │
-│ renderFrame        82 ms     │ filter: update_               │
-│  updateScene  41ms ·····     │   I  function                 │
-│   updateNodes 35ms           │   X  updateScene              │
-│                              │      updateLights             │
-├──────────────────────────────┴───────────────────────────────┤
-│ [space] record  [tab] symbols/stack  [i] toggle instrumented │
-└──────────────────────────────────────────────────────────────┘
-```
+## Features
 
-Intended CLI:
+- 🔌 **Attach** to a running process
+- 🚀 **Launch** and relaunch a process from within the app with custom args
+- 🔍 **Browse** the process's symbols to instrument or de-instrument live
+- 🎯 **Exact** entry and exit times (via Frida). Not sampled.
+- ⏯️ **Pause** and resume the recording to capture and re-capture
+- 🔥 **Flame chart** with zoom, scroll and selection
+- 📚 **Call stack** inspector to dig in to particular call
+- 🧵 **Thread lanes** display sampled run state (running, blocked, waiting)
+- ⚡ **Fast**: (blazingly?) around 140ns per instrumented call
 
-```console
-$ flambe                     # open with no process: launch one (P) or attach
-$ flambe attach 48172        # attach to a running process
-$ flambe attach mixxx        # ... or to the one process with that name
-$ flambe launch ./my-app -- --flag   # run it under Flambé (space), traced from its first instruction
-$ flambe inspect capture.fl  # open a saved capture in the TUI
-$ flambe export --gecko      # hand off to the Firefox Profiler
-```
+## Installation
 
-The flame graph is built from **instrumented calls only** — no sampled stacks — so
-everything in it is exact, and a capture with nothing instrumented is deliberately
-empty apart from the thread lanes. The TUI is optimised for the fast investigation loop;
-exporting to the Firefox Profiler stays available when you want the large polished
-visualisation.
+TODO: document standard cargo installation path
 
-## What has to be true first
+## Permissions
 
-The project rests on one unproven question: _can we get exact entry/exit events for a
-chosen subset of functions in an already-running process on current macOS, under normal
-developer permissions, without relaunching it?_
+Flambé doesn't need `sudo`, and SIP can stay enabled.
 
-Milestone 0 is a spike that answers that with Frida, DTrace and `xctrace` before a line
-of UI is written. If the answer is no, the design changes. See
-[docs/design.md](docs/design.md) §3.
+| Target type                     | Support                           |
+| ------------------------------- | --------------------------------- |
+| Local build                     | Just works ✅                     |
+| Hardened runtime target         | Must be signed with entitlements* |
+| System binary and App Store app | Can't be attached to ❌           |
+
+*Hardened binaries need signing with
+
+- `com.apple.security.get-task-allow`
+- `com.apple.security.cs.allow-unsigned-executable-memory`
+
+## Platform Support
+
+- macOS (arm64)
+
+Linux (x86-64) is planned for a future iteration.
+
+## Credits
+
+- [Orbit](https://orbitprofiler.com/) - The original inspiration for Flambé.
+- [Frida](https://frida.re/) - The "backend" of Flambé allowing dynamic instrumentation of a running process.
+- [Ratatui](https://ratatui.rs/) - The front-end for Flambé's Elm-like application model.
+- [Claude](https://claude.com/) - Who helped me turn this ambitious side project into a reality.
+
+## Contributing
+
+Contributions generally welcome!
+
+Please see [CONTRIBUTING.md](CONTRIBUTING.md) for more information.
 
 ## Name
 
-**Flambé** is the tool; `flambe` is the crate, repo and binary.
+> Flambé | (of food) covered with alcohol, especially brandy and allowed to burn for a short time
 
-> _flamegraph_ is the visualisation. _Flambé_ is what you use to cook a profile.
-
-There is a deprecated Haxe game engine, a dormant ML framework, and an Erlang profiler
-called `eflambe` in the world. None is a native systems profiler; see
-[docs/design.md](docs/design.md) §8.
-
-## Prior art and thanks
-
-[Orbit](https://orbitprofiler.com/) for the workflow, [samply](https://github.com/mstange/samply)
-and the [Firefox Profiler](https://profiler.firefox.com/) for the sampling and data
-model, [Frida](https://frida.re/) for the instrumentation mechanism,
-[Tracy](https://github.com/wolfpld/tracy) for showing how rich a timeline can be, and
-the [flamegraph](https://crates.io/crates/flamegraph) crate for making all of this normal.
+Use Flambé to cook up flame charts 🔥
 
 ## License
 
-TBD — likely MIT/Apache-2.0 dual, matching the Rust ecosystem.
+Dual licenced MIT/Apache-2.0
