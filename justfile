@@ -3,6 +3,10 @@
 default:
     @just --list
 
+# Build every crate in the workspace; narrow it with cargo's flags, e.g. `just build --release` or `-p flambe-acquisition`
+build *args:
+    cargo build {{args}}
+
 # Run the flambe binary; `just run --help` lists its subcommands
 run *args:
     cargo run -p flambe -- {{args}}
