@@ -22,6 +22,7 @@ use acquisition::testing::Scripted;
 use acquisition::{CallRef, RunState};
 use app::viewport::Viewport;
 use app::{Action, Intent, Model, Pane};
+use tui::timeline::empty::{LOGO, LOGO_COLOR};
 use tui::timeline::flame::{DENSE, TITLE, color_of};
 use tui::timeline::{FOCUS, GUTTER_MAX, GUTTER_MIN, Props, RAMP, Timeline, TimelineAction, View};
 use tui::{Component, draw_props};
@@ -300,26 +301,102 @@ fn threads_that_do_not_fit_are_counted_not_dropped() {
     );
 }
 
+/// Draw `props` into a timeline `width` by `height`.
+fn draw_empty(props: &Props, width: u16, height: u16) -> (Buffer, View) {
+    let mut view = View::default();
+    let drawn = buffer(width, height, |f, area| {
+        draw_props::<Timeline>(props, &mut view, f, area)
+    });
+    (drawn, view)
+}
+
+fn idle() -> Props {
+    Props {
+        phase: app::Phase::Idle,
+        ..Props::default()
+    }
+}
+
+/// The logo's lines, and the column its block starts at, centred in `width`.
+fn logo_at(width: u16) -> (Vec<&'static str>, u16) {
+    let lines: Vec<&str> = LOGO.lines().collect();
+    let widest = lines.iter().map(|l| l.chars().count()).max().unwrap() as u16;
+    (lines, (width - widest) / 2)
+}
+
 #[test]
-fn without_a_capture_the_lanes_say_what_to_do() {
-    let says = |phase| {
-        let props = Props {
-            phase,
-            ..Props::default()
-        };
-        let mut view = View::default();
-        let drawn = buffer(40, 8, |f, area| {
-            draw_props::<Timeline>(&props, &mut view, f, area)
-        });
-        assert_eq!(view.scale, None, "no lanes, no scale");
-        assert!(
-            row(&drawn, 0).contains("Threads"),
-            "the frame is still drawn"
-        );
-        row(&drawn, 1)
+fn without_data_the_logo_is_centred_in_grey_over_a_hint() {
+    // 30 rows: the title in 0, the body in 1–26, then the axis. The logo's
+    // seven lines, a gap and the hint are nine rows, from (26 - 9) / 2 + 1.
+    let (drawn, view) = draw_empty(&idle(), 100, 30);
+    let (lines, x) = logo_at(100);
+    assert!(
+        row(&drawn, 0).contains("Threads"),
+        "the frame is still drawn"
+    );
+    for (y, line) in (9..).zip(&lines) {
+        let shown: String = row(&drawn, y).chars().skip(usize::from(x)).collect();
+        assert_eq!(shown.trim_end(), *line, "row {y}\n{}", text(&drawn));
+        let first = x + line.chars().take_while(|&c| c == ' ').count() as u16;
+        assert_eq!(drawn[(first, y)].fg, LOGO_COLOR, "({first}, {y})");
+    }
+    assert_eq!(
+        row(&drawn, 17).trim(),
+        "Nothing instrumented. Choose functions in Symbols: [/] filter, [i] instrument."
+    );
+    assert_eq!(view.scale, None, "no lanes, no scale");
+    assert_eq!(view.lanes, None);
+    assert!(view.bands.is_empty());
+}
+
+#[test]
+fn without_data_the_lanes_and_flame_chart_draw_nothing_of_their_own() {
+    let (drawn, _) = draw_empty(&idle(), 100, 30);
+    let text = text(&drawn);
+    assert!(!text.contains(TITLE), "{text}");
+    assert!(!text.contains("running"), "no legend\n{text}");
+    assert_eq!(text.matches("Press space").count(), 0, "{text}");
+}
+
+#[test]
+fn the_hint_says_what_to_do_next() {
+    let says = |props: Props| {
+        let (drawn, _) = draw_empty(&props, 100, 30);
+        row(&drawn, 17).trim().to_string()
     };
-    assert!(says(app::Phase::Detached).starts_with("Not attached."));
-    assert!(says(app::Phase::Idle).starts_with("Press space to record."));
+    assert_eq!(says(Props::default()), "Not attached.");
+    assert_eq!(
+        says(Props {
+            instrumented: 1,
+            ..idle()
+        }),
+        "Press space to record."
+    );
+    let empty = support::props::timeline(&recorded(vec![], 0, true));
+    assert!(
+        says(Props {
+            instrumented: 1,
+            ..empty
+        })
+        .ends_with("is empty. Press space to record another."),
+    );
+}
+
+#[test]
+fn without_room_for_the_logo_the_hint_is_drawn_alone() {
+    let (drawn, _) = draw_empty(&Props::default(), 60, 12);
+    let text = text(&drawn);
+    assert!(!text.contains("{_"), "{text}");
+    // The body is rows 1–8; the hint sits in the middle of it.
+    assert_eq!(row(&drawn, 4).trim(), "Not attached.", "{text}");
+}
+
+#[test]
+fn once_there_is_data_the_logo_gives_way_to_the_lanes() {
+    let (drawn, _) = draw_at(&frozen(), 100, 30);
+    let text = text(&drawn);
+    assert!(!text.contains("{_"), "{text}");
+    assert!(text.contains("running"), "the legend is back\n{text}");
 }
 
 fn flame_text(props: Props) -> String {
@@ -329,23 +406,14 @@ fn flame_text(props: Props) -> String {
 }
 
 #[test]
-fn with_nothing_instrumented_the_flame_chart_says_where_to_choose() {
-    let text = flame_text(Props {
-        phase: app::Phase::Idle,
-        ..Props::default()
-    });
-    assert!(text.contains("Nothing instrumented"), "{text}");
-    assert!(text.contains("[i] instrument"), "{text}");
-}
-
-#[test]
 fn without_calls_the_flame_chart_counts_the_instrumented_set() {
-    let props = support::props::timeline(&recorded(vec![], 0, true));
+    let props = support::props::timeline(&frozen());
     let text = flame_text(Props {
         instrumented: 2,
         pending: 1,
-        ..props
+        ..props.clone()
     });
+    assert!(text.contains("Flame chart (instrumented)"), "{text}");
     assert!(
         text.contains("2 functions instrumented, 1 changing"),
         "{text}"
@@ -353,12 +421,11 @@ fn without_calls_the_flame_chart_counts_the_instrumented_set() {
     assert!(text.contains("No calls in this capture."), "{text}");
 
     let text = flame_text(Props {
-        phase: app::Phase::Idle,
-        instrumented: 1,
-        ..Props::default()
+        instrumented: 0,
+        ..props
     });
-    assert!(text.contains("1 function instrumented"), "{text}");
-    assert!(text.contains("Press space to record"), "{text}");
+    assert!(text.contains("Nothing instrumented"), "{text}");
+    assert!(text.contains("[i] instrument"), "{text}");
 }
 
 #[test]

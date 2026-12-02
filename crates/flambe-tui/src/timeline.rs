@@ -8,6 +8,9 @@
 //! chart, its span of time shaded in the lanes above it and marked on the
 //! axis below. No part can disagree about which column an instant is in.
 //!
+//! Until a capture has something in it, the lanes and the flame chart give
+//! way to Flambé's logo and a line saying what to do next ([`empty`]).
+//!
 //! A selection is one call, never a range of time. With the keys, `h`/`l`
 //! move along a row a column at a time, `k` to the caller and `j` to the
 //! first callee, crossing into the next band at the top or bottom of one (see
@@ -47,6 +50,7 @@
 //! mid-recording cannot move the time axis.
 
 pub mod axis;
+pub mod empty;
 pub mod flame;
 pub mod lanes;
 
@@ -300,8 +304,20 @@ impl Component for Timeline {
             .zip(props.span())
             .and_then(|(resolved, (origin, _))| resolved.scale(origin));
 
-        let drawn = draw_lanes(frame, props, lanes_area, track, resolved, scale);
-        let bands = flame::draw(frame, flame_area, track, props, scale);
+        let (drawn, bands) = if shows_data(props, scale) {
+            (
+                draw_lanes(frame, props, lanes_area, track, resolved, scale),
+                flame::draw(frame, flame_area, track, props, scale),
+            )
+        } else {
+            let inner = lanes_frame(frame, props, lanes_area, resolved);
+            let body = Rect {
+                height: flame_area.bottom().saturating_sub(inner.y),
+                ..inner
+            };
+            empty::draw(frame, body, props);
+            (None, Vec::new())
+        };
 
         let scale = drawn.and(scale);
         *view = View {
@@ -442,9 +458,33 @@ fn resolve(props: &Props, area: Rect) -> Option<Resolved> {
         .map(|length| props.viewport.resolve(length, columns).led(RAMP))
 }
 
+/// Whether there is anything to draw in the lanes and the flame chart: a
+/// capture with something in it, and room on the track to draw it.
+fn shows_data(props: &Props, scale: Option<acquisition::TimeScale>) -> bool {
+    let filled = props.capture.as_ref().is_some_and(|c| !c.is_empty());
+    filled && scale.is_some() && props.phase != Phase::Detached
+}
+
+/// The lanes' frame and title. Returns the area inside it.
+///
+/// NOTE: the top border is drawn with or without lanes, so the focus always
+/// has a frame to show on.
+fn lanes_frame(
+    frame: &mut ratatui::Frame,
+    props: &Props,
+    area: Rect,
+    resolved: Option<Resolved>,
+) -> Rect {
+    let block = ratatui::widgets::Block::default()
+        .borders(ratatui::widgets::Borders::TOP)
+        .title(title(props, resolved));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    inner
+}
+
 /// The lanes' frame and title, and the lanes inside it on `scale` over a
-/// footer with their legend, or a line saying why there are none. Returns
-/// the rows the lanes took.
+/// footer with their legend. Returns the rows the lanes took.
 fn draw_lanes(
     frame: &mut ratatui::Frame,
     props: &Props,
@@ -453,13 +493,7 @@ fn draw_lanes(
     resolved: Option<Resolved>,
     scale: Option<acquisition::TimeScale>,
 ) -> Option<Rect> {
-    // The top border is drawn with or without lanes, so the focus always has a
-    // frame to show on.
-    let block = ratatui::widgets::Block::default()
-        .borders(ratatui::widgets::Borders::TOP)
-        .title(title(props, resolved));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let inner = lanes_frame(frame, props, area, resolved);
     // NOTE: the footer is the last row, and only when a lane is left above it.
     let footer = (inner.height >= 2).then(|| Rect {
         y: inner.bottom() - 1,
@@ -470,19 +504,12 @@ fn draw_lanes(
         height: inner.height - footer.map_or(0, |f| f.height),
         ..inner
     };
-    match (&props.capture, scale) {
-        (Some(capture), Some(scale)) if !capture.is_empty() && props.phase != Phase::Detached => {
-            let drawn = lanes::draw(frame.buffer_mut(), rows, track, capture, scale);
-            if let Some(footer) = footer.filter(|_| drawn) {
-                frame.render_widget(lanes::legend(), footer);
-            }
-            drawn.then_some(rows)
-        }
-        _ => {
-            frame.render_widget(ratatui::widgets::Paragraph::new(empty_lanes(props)), rows);
-            None
-        }
+    let (capture, scale) = props.capture.as_ref().zip(scale)?;
+    let drawn = lanes::draw(frame.buffer_mut(), rows, track, capture, scale);
+    if let Some(footer) = footer.filter(|_| drawn) {
+        frame.render_widget(lanes::legend(), footer);
     }
+    drawn.then_some(rows)
 }
 
 /// The bottom border as a scrollbar: the whole capture across the track, and
@@ -545,25 +572,6 @@ fn title(props: &Props, resolved: Option<Resolved>) -> String {
         }
         (Some(c), _) => format!(" Threads · capture {}, frozen{place} ", c.id()),
         (None, _) => " Threads ".to_string(),
-    }
-}
-
-/// What the lanes say when there are none to draw.
-fn empty_lanes(props: &Props) -> String {
-    match (&props.capture, props.phase) {
-        (_, Phase::Detached) => "Not attached.".to_string(),
-        (_, Phase::Launching) => "Launching…".to_string(),
-        (None, Phase::Exited { .. }) => "The program exited.".to_string(),
-        (Some(c), Phase::Exited { .. }) => {
-            format!("Capture {} is empty. Press space to run it again.", c.id())
-        }
-        (None, Phase::Idle) => "Press space to record.".to_string(),
-        (Some(c), Phase::Recording { .. }) => format!("Recording capture {}…", c.id()),
-        (Some(c), _) => format!(
-            "Capture {} is empty. Press space to record another.",
-            c.id()
-        ),
-        (None, _) => String::new(),
     }
 }
 
