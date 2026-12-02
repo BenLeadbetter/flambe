@@ -47,9 +47,8 @@ macOS on Apple Silicon is the only supported target for now.
 ## Setting up
 
 The repo has a Nix flake whose dev shell has everything you need: the stable Rust
-toolchain (with `rust-src` and `rust-analyzer`), [`just`](https://github.com/casey/just),
-and [uv](https://docs.astral.sh/uv/) with Python for the git hooks. On entry, the shell runs
-`uv sync` to build `.venv/` from `uv.lock` and puts its tools on `PATH`.
+toolchain (with `rust-src` and `rust-analyzer`), [`just`](https://github.com/casey/just)
+and [pre-commit](https://pre-commit.com) for the git hooks, all pinned by `flake.lock`.
 
 ```sh
 nix develop
@@ -68,8 +67,7 @@ which git ignores.
 
 You don't need Nix. A stable Rust toolchain, `just` (`brew install just`) and a C
 compiler (`cc`, from the Xcode command line tools) are enough to build and test. For the
-hooks, also install uv (`brew install uv`) and run `uv sync`, then
-`source .venv/bin/activate`.
+hooks, also install pre-commit (`brew install pre-commit`).
 
 ## Git hooks
 
