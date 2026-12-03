@@ -28,11 +28,25 @@ pub const DENSE: &str = "┇";
 const PALETTE: [u8; 8] = [208, 172, 214, 166, 178, 202, 136, 220];
 
 /// The background a function's calls are drawn on, the same everywhere.
-pub fn color_of(func: acquisition::FuncId) -> Color {
-    // A multiplicative hash, so that neighbouring ids (a function and
-    // the one it calls, interned one after the other) land apart.
-    let index = (func.0.wrapping_mul(2_654_435_761) >> 29) as usize % PALETTE.len();
+///
+/// NOTE: by the function's name, not its id (issue #42). A generic function
+/// can be compiled into a binary more than once, and its copies are distinct
+/// functions with distinct ids but the same name: by name, the chart shows
+/// them as the one function they read as. And an id is the capture's own, so
+/// a colour by id could change from one capture to the next.
+pub fn color_of(capture: &acquisition::Capture, func: acquisition::FuncId) -> Color {
+    let index = fnv1a(capture.function_name(func).as_bytes()) as usize % PALETTE.len();
     Color::Indexed(PALETTE[index])
+}
+
+/// The 64-bit FNV-1a hash of `bytes`: fixed for good, unlike `std`'s hasher,
+/// so a function keeps its colour from one build of Flambé to the next.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0100_0000_01b3;
+    bytes.iter().fold(OFFSET, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(PRIME)
+    })
 }
 
 /// Draw the flame chart into `area`, its calls across `track`'s columns on
@@ -201,7 +215,9 @@ fn spans(
             continue;
         };
         let glyphs = call_glyphs(capture, func, usize::from(to - from) + 1, open, clipped);
-        let style = Style::default().fg(Color::Black).bg(color_of(func));
+        let style = Style::default()
+            .fg(Color::Black)
+            .bg(color_of(capture, func));
         for (column, glyph) in (from..=to).zip(glyphs).filter(|&(c, _)| fits(c)) {
             buffer[(x(column), y)]
                 .set_symbol(glyph.encode_utf8(&mut [0; 4]))

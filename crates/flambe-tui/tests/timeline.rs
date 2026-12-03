@@ -573,10 +573,10 @@ fn a_call_is_named_inside_its_columns_on_its_functions_colour() {
     );
     let bg = |column: u16, y: u16| buffer[(GUTTER_MAX + column, y)].bg;
     for c in 5..=30 {
-        assert_eq!(bg(c, 5), color_of(a), "the whole call, column {c}");
+        assert_eq!(bg(c, 5), color_of(capture, a), "the whole call, column {c}");
     }
     for c in 10..=20 {
-        assert_eq!(bg(c, 6), color_of(b), "column {c}");
+        assert_eq!(bg(c, 6), color_of(capture, b), "column {c}");
     }
     assert_eq!(bg(4, 5), Color::Reset, "nothing before it");
     assert_eq!(
@@ -609,10 +609,11 @@ fn a_call_two_or_three_columns_across_is_brackets_on_its_functions_colour() {
     );
     assert!(!all.contains(DENSE), "{all}");
 
-    let func = func_named(model.capture.as_ref().expect("capture"), "fake+0x20");
+    let capture = model.capture.as_ref().expect("capture");
+    let func = func_named(capture, "fake+0x20");
     let bg = |column: u16| buffer[(GUTTER_MAX + column, 5)].bg;
     for c in [5, 6, 15, 16, 17] {
-        assert_eq!(bg(c), color_of(func), "column {c}");
+        assert_eq!(bg(c), color_of(capture, func), "column {c}");
     }
     assert_eq!(bg(7), Color::Reset, "nothing after it");
 }
@@ -747,9 +748,10 @@ fn a_selected_call_is_reversed_on_its_row_and_its_time_shaded_in_the_lanes() {
         }
         assert_eq!(cell(9, y).bg, Color::Reset, "lane {y}");
     }
+    let capture = model.capture.as_ref().expect("capture");
     assert_eq!(
         cell(10, 5).bg,
-        color_of(func_named(model.capture.as_ref().unwrap(), "fake+0x20"))
+        color_of(capture, func_named(capture, "fake+0x20"))
     );
 
     let ruler = track(&buffer, RULER);
