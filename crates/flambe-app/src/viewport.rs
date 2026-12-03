@@ -398,15 +398,15 @@ impl Resolved {
         }
     }
 
-    /// Where to scroll to show as much of a call from `from` to `to` as the
-    /// view can, or `None` if it already does. It scrolls only as far as it
-    /// must, never changes the zoom, and places the call on the widest
-    /// gutter's track, so the lead can only show more of it.
+    /// Where to scroll to show a call from `from` to `to`, or `None` if the
+    /// view already does. It scrolls only as far as it must, never changes the
+    /// zoom, and places the call on the widest gutter's track, so the lead can
+    /// only show more of it.
     ///
     /// A call that fits is shown whole, with a few columns between it and the
-    /// edge where there is room. A call wider than the track fills it: one
-    /// ahead of the view starts at the track's first column, and one behind
-    /// ends at its last.
+    /// edge where there is room. Of a call wider than the track it shows the
+    /// start: a start already in view does not scroll, and one off either edge
+    /// comes in with the same few columns between it and that edge.
     ///
     /// The lead counts as in view.
     ///
@@ -443,13 +443,17 @@ impl Resolved {
             } else {
                 head.saturating_sub(margin)
             }
-        } else if head > here {
-            head
-        } else if tail + 1 < here + cols {
-            tail + 1 - cols
         } else {
-            // It already fills the track; scrolling would show no more.
-            return None;
+            // NOTE: no scroll shows all of a wide call, so it shows the start,
+            // where reading the call begins.
+            let margin = 4.min(cols / 4);
+            if from < self.first() {
+                head.saturating_sub(margin)
+            } else if from >= self.end() {
+                (head + margin + 1).saturating_sub(cols)
+            } else {
+                return None;
+            }
         };
         Some(Viewport::At {
             start: from_nanos(first * w),
@@ -579,16 +583,33 @@ mod tests {
     }
 
     #[test]
-    fn revealing_a_call_wider_than_the_track_fills_it() {
+    fn revealing_a_call_wider_than_the_track_with_its_start_in_view_does_not_scroll() {
+        // Columns 100–199.
+        let reveal = |from, to| view(ms(1_000), ms(10), 100).reveal((ms(from), ms(to)));
+        assert_eq!(reveal(1_000, 5_000), None, "at the left edge");
+        assert_eq!(reveal(1_500, 5_000), None);
+        assert_eq!(reveal(1_990, 5_000), None, "at the right edge");
+    }
+
+    #[test]
+    fn revealing_a_call_wider_than_the_track_from_behind_shows_its_start() {
         let reveal = |from, to| view(ms(1_000), ms(10), 100).reveal((ms(from), ms(to)));
         let to = |start| Some(at(ms(start), ms(10)));
-        // Starting in view or ahead of it: it starts at the left edge.
-        assert_eq!(reveal(1_500, 5_000), to(1_500));
-        assert_eq!(reveal(3_000, 5_000), to(3_000));
-        // Behind, or ending in view: it ends at the right edge.
-        assert_eq!(reveal(0, 1_500), to(510));
-        // Already filling the view.
-        assert_eq!(reveal(500, 5_000), None);
+        // Its start, column 50, lands four columns from the left edge, even
+        // though the call already fills the track.
+        assert_eq!(reveal(500, 5_000), to(460));
+        assert_eq!(reveal(500, 1_500), to(460), "ending in view");
+        // No room for a margin before the capture's start.
+        assert_eq!(reveal(0, 1_500), to(0));
+    }
+
+    #[test]
+    fn revealing_a_call_wider_than_the_track_from_ahead_shows_its_start() {
+        let reveal = |from, to| view(ms(1_000), ms(10), 100).reveal((ms(from), ms(to)));
+        let to = |start| Some(at(ms(start), ms(10)));
+        // Its start, column 300, lands four columns short of the right edge.
+        assert_eq!(reveal(3_000, 5_000), to(2_050));
+        assert_eq!(reveal(2_000, 5_000), to(1_050), "just off the edge");
     }
 
     #[test]
@@ -596,5 +617,10 @@ mod tests {
         // Ten columns along, ten of the gutter's columns show 0–100 ms.
         let along = view(ms(100), ms(10), 100).led(18);
         assert_eq!(along.reveal((ms(30), ms(40))), None, "in the lead");
+        assert_eq!(
+            along.reveal((ms(30), ms(5_000))),
+            None,
+            "a wide call starting in the lead"
+        );
     }
 }
