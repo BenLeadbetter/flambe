@@ -62,7 +62,15 @@
 //! detaches every session and detaching waits on the target too. So once any
 //! call has been given up on, the close is skipped (see [`GAVE_UP`]), and this
 //! process's `frida-helper` may then outlive it.
+//!
+//! # The helper's directory
+//!
+//! frida-core writes the helper and agent, ~47 MB, into a directory that only
+//! closing the device manager removes. Flambé names it `flambe-<pid>` so that
+//! one left by a Flambé that did not close is known for stale and removed: see
+//! the `cache` module (issue #40).
 
+mod cache;
 mod stacks;
 
 use std::cell::Cell;
@@ -269,6 +277,8 @@ static GAVE_UP: AtomicBool = AtomicBool::new(false);
 
 fn device_manager() -> &'static Mutex<ManagerHandle> {
     MANAGER.get_or_init(|| {
+        cache::claim();
+        cache::sweep_in_background();
         let manager = Box::into_raw(Box::new(frida::DeviceManager::obtain(runtime())));
         // SAFETY: `atexit` is libSystem's, and `close_device_manager` is an
         // `extern "C" fn()` that does not unwind. `get_or_init` runs this once.
@@ -289,6 +299,9 @@ unsafe extern "C" {
 /// test binary and `std::process::exit`. It cannot run on `SIGKILL` or an abort,
 /// and helpers orphaned that way are still left behind. Measured at about 3 ms,
 /// including with a session still attached and its script loaded.
+///
+/// When the close is skipped ([`GAVE_UP`]), the helper's directory is removed
+/// here instead, as the close would have.
 extern "C" fn close_device_manager() {
     let Some(mutex) = MANAGER.get() else {
         return;
@@ -297,6 +310,7 @@ extern "C" fn close_device_manager() {
         // NOTE: no logging here. This runs after `main` has returned, and the
         // log file's writer thread may already be gone. The give-up itself
         // was logged when it happened.
+        cache::remove_own();
         return;
     }
     let mut handle = mutex.lock().unwrap_or_else(|e| e.into_inner());

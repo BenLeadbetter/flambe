@@ -367,6 +367,33 @@ look and say so. No permissions beyond the attach itself are involved.
 The close is skipped once any call into a target has timed out (next section),
 because it would never return. A helper can then outlive Flambé.
 
+#### The helper's directory (issue #40)
+
+The helper is not all that leaks. frida-core writes `frida-helper` (9 MB) and
+`frida-agent.dylib` (38 MB) into a directory of their own, under
+`~/.cache/frida` (`g_get_user_cache_dir()`, so `$XDG_CACHE_HOME` moves it; root
+uses `/private/var/root`), and removes the directory only when the device
+manager is closed. Every skipped close used to leave one behind for good: 287 of
+them, 13 GB, had built up on one development machine in two weeks.
+
+Flambé now names the directory `flambe-<pid>` itself, through frida-core's
+`frida_temporary_directory_always_use`. That symbol is exported but not in
+`frida-core.h`; frida-server's `--directory` uses it. A fixed name is still
+frida-core's to remove on close (17.9.5, `src/system.vala`). With the pid in the
+name:
+
+- **at attach**, Flambé removes every `flambe-<pid>` whose process is gone, on a
+  thread of its own. That covers `SIGKILL`, crashes and aborts. Other Frida
+  tools' `frida-<hex>` directories are never touched;
+- **at exit, with the close skipped**, Flambé removes its own directory itself.
+  An orphaned helper still running from it is unaffected;
+- **SIGINT, SIGTERM and SIGHUP** make the TUI and `flambe serve` quit cleanly. Left
+  to their default, they ended the process without the close, and SIGHUP is what
+  closing the terminal window sends.
+
+`frida-<hex>` directories left by Flambé before this change are not removed.
+Remove the ones whose `frida-helper` is not running by hand.
+
 ### A target that goes away (issue #1)
 
 frida-rust 0.17.2's `Exports::call` posts the RPC and then blocks on a channel with

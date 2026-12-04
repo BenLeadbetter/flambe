@@ -36,6 +36,54 @@ impl Drop for Remove {
     }
 }
 
+/// A cache directory of the test's own, for `XDG_CACHE_HOME`, removed however
+/// the test leaves. frida-core writes its helper and agent under `frida` in it.
+struct Cache(PathBuf);
+
+impl Cache {
+    fn isolated(tag: &str) -> Cache {
+        let path = std::env::temp_dir().join(format!("fl-e2e-cache-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(path.join("frida")).unwrap();
+        Cache(path)
+    }
+
+    /// Where frida-core makes its directories.
+    fn frida(&self) -> PathBuf {
+        self.0.join("frida")
+    }
+
+    /// The names of the directories frida-core's root holds, sorted.
+    fn dirs(&self) -> Vec<String> {
+        let mut dirs: Vec<String> = std::fs::read_dir(self.frida())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        dirs.sort();
+        dirs
+    }
+
+    /// Wait until the root holds exactly `expected`, sorted.
+    async fn wait_for(&self, expected: &[String]) {
+        let deadline = std::time::Instant::now() + TIMEOUT;
+        while self.dirs() != expected {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "expected {expected:?} in {}, found {:?}",
+                self.frida().display(),
+                self.dirs()
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+impl Drop for Cache {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// `cargo test` builds the examples too, beside the binary.
 fn demo_target() -> PathBuf {
     let flambe = PathBuf::from(env!("CARGO_BIN_EXE_flambe"));
@@ -733,6 +781,62 @@ async fn record(
         .unwrap()
 }
 
+/// Issue #40: frida-core writes its helper and agent, ~47 MB, into a directory
+/// that only its close at exit removes. Flambé names the directory after its
+/// own pid, so it removes those of Flambés that are gone when it attaches, and
+/// leaves those of other Frida tools. A SIGHUP, as a closed terminal sends,
+/// quits it cleanly, so its own goes too.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_helpers_directory_is_named_for_flambe_and_goes_with_it() {
+    let (_target, pid) = start_demo_target(&[]);
+    let cache = Cache::isolated("sweep");
+    // NOTE: macOS's pids stop at 99998, so no Flambé is running as 99999.
+    let stale = cache.frida().join("flambe-99999");
+    std::fs::create_dir(&stale).unwrap();
+    std::fs::write(stale.join("frida-helper"), b"stale").unwrap();
+    let other = "frida-0b9dd638f8be3e6addaa4065c4c6a92f".to_string();
+    std::fs::create_dir(cache.frida().join(&other)).unwrap();
+
+    let socket = std::env::temp_dir().join(format!("fl-e2e-cache-{}.sock", std::process::id()));
+    let mut flambe = Reap(
+        Command::new(env!("CARGO_BIN_EXE_flambe"))
+            .args(["serve", "--attach", &pid.to_string(), "--socket"])
+            .arg(&socket)
+            .env("XDG_CACHE_HOME", &cache.0)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("flambe serve"),
+    );
+
+    let mut client = Client::connect(&socket, TIMEOUT).await.expect("connect");
+    let model = client
+        .wait_until(TIMEOUT, |m| phase_is("Idle")(m) || m["notice"].is_object())
+        .await
+        .unwrap();
+    assert!(phase_is("Idle")(&model), "the attach failed: {model}");
+
+    let own = format!("flambe-{}", flambe.0.id());
+    cache.wait_for(&[own.clone(), other.clone()]).await;
+    assert!(
+        cache.frida().join(&own).join("frida-helper").is_file(),
+        "no helper in {own}"
+    );
+
+    drop(client);
+    let status = Command::new("/bin/kill")
+        .args(["-HUP", &flambe.0.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let status = tokio::task::spawn_blocking(move || flambe.0.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(status.success(), "{status}");
+    assert_eq!(cache.dirs(), [other]);
+}
+
 /// Issue #2: a `frida-helper` that outlived Flambé held its inherited stdout, so
 /// `flambe serve | anything` never finished. Flambé never writes to stdout, so
 /// the pipe reaches EOF exactly when nothing that inherited it is left alive.
@@ -784,7 +888,8 @@ async fn no_frida_helper_holds_flambes_stdout_after_it_quits() {
 /// and still quit promptly.
 ///
 /// With `orphans_helper`, Flambé is expected to leave its `frida-helper`
-/// behind, and the test reaps it.
+/// behind, and the test reaps it. Either way the helper's directory goes with
+/// Flambé (issue #40).
 async fn the_session_survives_the_target(
     to_target: impl FnOnce(&mut Child),
     expect: &str,
@@ -796,10 +901,12 @@ async fn the_session_survives_the_target(
         std::process::id(),
         expect.len()
     ));
+    let cache = Cache::isolated(&format!("lost-{}", expect.len()));
     let mut flambe = Reap(
         Command::new(env!("CARGO_BIN_EXE_flambe"))
             .args(["serve", "--attach", &pid.to_string(), "--socket"])
             .arg(&socket)
+            .env("XDG_CACHE_HOME", &cache.0)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -858,6 +965,7 @@ async fn the_session_survives_the_target(
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     assert!(status.success(), "{status}");
+    assert_eq!(cache.dirs(), Vec::<String>::new());
 
     if orphans_helper {
         for helper in helpers.split_whitespace() {

@@ -70,8 +70,8 @@ enum Command {
     },
     /// Run without a terminal, driven only by remote control.
     ///
-    /// Exits once told to quit, or on SIGINT or SIGTERM, after letting go of
-    /// any process it is attached to.
+    /// Exits once told to quit, or on SIGINT, SIGTERM or SIGHUP, after letting
+    /// go of any process it is attached to.
     Serve {
         /// Attach to this process at once, rather than waiting to be told to.
         /// A pid, or a name if exactly one process has it.
@@ -272,7 +272,6 @@ fn notify_on_change(store: &app::Store) -> Arc<tokio::sync::Notify> {
 }
 
 async fn serve(pid: Option<u32>, socket: PathBuf) -> std::io::Result<()> {
-    use tokio::signal::unix::{SignalKind, signal};
     use uniflow::{Dispatch, Read};
 
     let store = live_store()?;
@@ -282,22 +281,51 @@ async fn serve(pid: Option<u32>, socket: PathBuf) -> std::io::Result<()> {
         store.dispatch(app::Action::Attach(pid));
     }
 
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut terminate = signal(SignalKind::terminate())?;
+    let mut signals = QuitSignals::new()?;
     loop {
         if store.get().finished() {
             return Ok(());
         }
         tokio::select! {
             () = changed.notified() => {}
-            _ = interrupt.recv() => {
-                tracing::info!("interrupted; detaching before exit");
+            signal = signals.recv() => {
+                tracing::info!(signal, "asked to quit; detaching before exit");
                 store.dispatch(app::Action::Quit);
             }
-            _ = terminate.recv() => {
-                tracing::info!("terminated; detaching before exit");
-                store.dispatch(app::Action::Quit);
-            }
+        }
+    }
+}
+
+/// The signals that ask Flambé to quit.
+///
+/// Left to their default, each ends the process at once: without detaching,
+/// and without the exit hook that closes frida-core, so its helper and the
+/// directory it runs from outlive Flambé (issue #40). SIGHUP is the one a TUI
+/// gets when its terminal window is closed.
+struct QuitSignals {
+    interrupt: tokio::signal::unix::Signal,
+    terminate: tokio::signal::unix::Signal,
+    hangup: tokio::signal::unix::Signal,
+}
+
+impl QuitSignals {
+    /// Take over the signals. Needs to run inside the tokio runtime.
+    fn new() -> std::io::Result<QuitSignals> {
+        use tokio::signal::unix::{SignalKind, signal};
+
+        Ok(QuitSignals {
+            interrupt: signal(SignalKind::interrupt())?,
+            terminate: signal(SignalKind::terminate())?,
+            hangup: signal(SignalKind::hangup())?,
+        })
+    }
+
+    /// The name of the next of the signals to arrive.
+    async fn recv(&mut self) -> &'static str {
+        tokio::select! {
+            _ = self.interrupt.recv() => "SIGINT",
+            _ = self.terminate.recv() => "SIGTERM",
+            _ = self.hangup.recv() => "SIGHUP",
         }
     }
 }
@@ -333,10 +361,14 @@ async fn tui(socket: Option<PathBuf>, initial: Vec<app::Action>) -> std::io::Res
     let mut input = crossterm::event::EventStream::new();
     let mut frames = tokio::time::interval(FRAME);
     frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut signals = QuitSignals::new()?;
 
     let mut dirty = true;
+    // NOTE: once a signal has asked to quit, the terminal may be gone (SIGHUP),
+    // so it is neither drawn to nor read from while the quit finishes.
+    let mut quitting = false;
     loop {
-        if dirty {
+        if dirty && !quitting {
             terminal.draw(|f| shell.draw(f))?;
             dirty = false;
         }
@@ -344,7 +376,12 @@ async fn tui(socket: Option<PathBuf>, initial: Vec<app::Action>) -> std::io::Res
             return Ok(());
         }
         tokio::select! {
-            event = input.next() => match event {
+            signal = signals.recv() => {
+                tracing::info!(signal, "asked to quit; detaching before exit");
+                store.dispatch(app::Action::Quit);
+                quitting = true;
+            }
+            event = input.next(), if !quitting => match event {
                 Some(Ok(crossterm::event::Event::Key(key))) => {
                     shell.handle_key(key);
                 }
