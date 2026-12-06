@@ -41,7 +41,7 @@ flambe-tui = { path = "crates/flambe-tui" }
 flambe-remote = { path = "crates/flambe-remote" }
 flambe-walk = { path = "crates/flambe-walk" }
 flambe-flat = { path = "crates/flambe-flat" }
-uniflow = "0.4.0"
+uniflow = "0.5.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 futures = "0.3"
 ratatui = "0.30"
@@ -64,8 +64,3 @@ opt-level = 3
 
 [profile.dev.package.flambe-acquisition]
 opt-level = 3
-
-# TODO: back to crates.io once uniflow releases lenses (`Reader::zoom`). Until
-# then, the local checkout at ../uniflow.
-[patch.crates-io]
-uniflow = { path = "../uniflow" }

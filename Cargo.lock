@@ -3339,7 +3339,9 @@ checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
 name = "uniflow"
-version = "0.4.0"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b66776108849b00c2664d40ddb217d6095aef247f0611f9a3a70f1575ddf440c"
 dependencies = [
  "any_spawner",
  "futures",
