@@ -35,6 +35,15 @@ log:
 run-example *args:
     cargo run -p flambe --example demo-target -- {{args}}
 
+# Preview a release without publishing: the version bumps release-plz would write (left in the working tree), then a packaging check of every crate. Needs release-plz installed
+release-dry-run:
+    release-plz update
+    cargo publish --workspace --dry-run --allow-dirty
+
+# Preview the changelog of the changes not yet released (cliff.toml); set GITHUB_TOKEN to resolve GitHub usernames and new contributors
+changelog:
+    git cliff --unreleased
+
 # Install the git hooks (see CONTRIBUTING.md)
 install-hooks:
     pre-commit install --install-hooks

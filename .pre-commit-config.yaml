@@ -38,6 +38,8 @@ repos:
     additional_dependencies: [prettier@3.9.10]
     entry: prettier --write --ignore-unknown
     types: [markdown]
+    # NOTE: git-cliff writes the changelog; leave its formatting alone.
+    exclude: CHANGELOG\.md$
 - repo: https://github.com/ComPWA/taplo-pre-commit
   rev: v0.9.3
   hooks:

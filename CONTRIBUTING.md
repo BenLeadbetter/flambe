@@ -104,6 +104,65 @@ The formatters rewrite files in place. When a hook changes something, the commit
 look at the changes, stage them and commit again. `just check` runs every hook over the
 whole repo, and `just uninstall-hooks` removes them.
 
+## Releases and versions
+
+Each crate has its own version, and [release-plz](https://release-plz.dev) picks the
+next one. On every push to `main`, the
+[release workflow](.github/workflows/release-plz.yml) keeps a release PR open. That PR
+holds the next versions, the updated version requirements between the crates and the
+project's `CHANGELOG.md`. When the PR is merged, the workflow publishes
+the new versions to crates.io and tags them:
+
+- each library gets a tag `<crate>-v<version>`;
+- the `flambe` binary gets a tag `v<version>` and a GitHub release, whose notes are
+  that version's changelog.
+
+Merging the release PR is the only thing that publishes. The PR gathers changes for as
+long as it stays open, and it can be edited before merging, for example to choose a
+bigger bump. `flambe` is bumped whenever a crate it depends on is bumped, so its version
+is the project's version. The settings are in [release-plz.toml](release-plz.toml).
+`just release-dry-run` previews a release locally without publishing anything.
+
+The first release, 0.1.0, was published by hand: `cargo publish --workspace`, then the
+tags `v0.1.0` and `<crate>-v0.1.0` for each library on the published commit, pushed to
+GitHub. The changelog starts from the `v0.1.0` tag.
+
+### The changelog
+
+[git-cliff](https://git-cliff.org) writes one changelog for the whole project,
+configured in [cliff.toml](cliff.toml). It starts at the first release after 0.1.0, and
+each release lists:
+
+- the `feat`, `fix` and `perf` commits since the last release, under Features, Bug
+  Fixes and Performance Improvements, each linked to its commit. Commits of every other
+  type are left out, and so are `fixup!`, `squash!` and `amend!` commits;
+- a New Contributors section, when anyone contributed for the first time.
+
+A commit's description becomes its changelog entry, so write it for a Flambé user.
+`just changelog` previews the changelog of the changes not yet released.
+
+### How commits decide the bumps
+
+release-plz works out each crate's bump from two things, and uses the larger:
+
+- **The commits that touched that crate's files.** A breaking commit (`feat!:`, or a
+  `BREAKING CHANGE:` footer) is a breaking bump, which below 1.0 means the minor version
+  goes up. Any other commit is a patch bump. The scope in `feat(tui)` is for people
+  reading the history. release-plz goes by the files a commit changed, not by its scope.
+- **[cargo-semver-checks](https://github.com/obi1kenobi/cargo-semver-checks).** It
+  compares a library's public API with the last published version. If the API broke, the
+  bump becomes breaking even when no commit said so.
+
+Commit with that in mind:
+
+- **Mark with `!` only what cargo-semver-checks can't see.** That mostly means the
+  binary's interface: CLI flags, the remote-control socket protocol and the MCP tools.
+  cargo-semver-checks only reads library APIs, and it doesn't notice behaviour changes.
+  It does catch a library API break that you forgot to mark.
+- **Keep a breaking change in a commit of its own,** touching only the crate it breaks.
+  The `!` applies to every crate the commit touches, so a breaking commit that also
+  edits other crates would bump those crates as breaking too.
+
 ## Coding guidelines
 
 These are the rules for Flambé's own code, on top of `cargo fmt` and clippy.

@@ -14,7 +14,7 @@ use app::Phase;
 
 use crate::timeline::Props;
 
-pub const LOGO: &str = include_str!("../../../../logo");
+pub const LOGO: &str = include_str!("../../logo");
 pub const LOGO_COLOR: Color = Color::DarkGray;
 const SPACING: u16 = 1;
 

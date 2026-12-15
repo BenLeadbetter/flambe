@@ -1,0 +1,19 @@
+# release-plz (https://release-plz.dev) versions each crate on its own. The
+# release workflow in .github/workflows/release-plz.yml runs it; CONTRIBUTING.md
+# explains how commits decide the bumps.
+
+[workspace]
+# NOTE: git-cliff writes the project's changelog (cliff.toml), not release-plz:
+# release-plz's changelog can't tell a new contributor from a returning one.
+changelog_update = false
+# NOTE: the libraries are tagged `<crate>-v<version>` and get no GitHub
+# release. The binary's release is the project's, and the workflow creates it
+# with git-cliff's notes.
+git_release_enable = false
+# NOTE: publish only when a release PR is merged, not whenever a push to `main`
+# leaves a version that isn't on crates.io yet.
+release_always = false
+
+[[package]]
+name = "flambe"
+git_tag_name = "v{{ version }}"

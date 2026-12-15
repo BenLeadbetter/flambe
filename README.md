@@ -44,7 +44,16 @@ Here's a short demonstration, attaching to a running
 
 ## Installation
 
-TODO: document standard cargo installation path
+```sh
+cargo install flambe --locked
+```
+
+The build needs:
+
+- Rust 1.88 or newer;
+- the Xcode command-line tools (`xcode-select --install`), for the C and assembly in the
+  probe's stack walk;
+- network access the first time, to download Frida's devkit.
 
 ## Permissions
 

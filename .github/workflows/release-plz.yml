@@ -1,0 +1,124 @@
+# Keeps a release PR open with the next versions and the changelog, and
+# publishes to crates.io whatever that PR's merge leaves unpublished. See
+# release-plz.toml and cliff.toml.
+name: Release-plz
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  # Publish and tag the crates whose version isn't on crates.io yet, and give
+  # the binary's tag a GitHub release.
+  release-plz-release:
+    name: Release-plz release
+    # NOTE: macOS, because packaging builds every crate, and frida and
+    # flambe-walk's C and assembly only build there.
+    runs-on: macos-latest
+    if: ${{ github.repository_owner == 'BenLeadbetter' }}
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - &checkout
+        name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - &install-rust
+        name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Run release-plz
+        id: release-plz
+        uses: release-plz/action@v0.5
+        with:
+          command: release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+      - name: Find the binary's release
+        id: released
+        env:
+          RELEASES: ${{ steps.release-plz.outputs.releases }}
+        run: |
+          [ -n "$RELEASES" ] || RELEASES='[]'
+          tag=$(jq -r '.[] | select(.package_name == "flambe") | .tag' <<<"$RELEASES")
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Install git-cliff
+        if: steps.released.outputs.tag != ''
+        uses: taiki-e/install-action@v2
+        with:
+          tool: git-cliff@2
+      - name: Create the GitHub release
+        if: steps.released.outputs.tag != ''
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.released.outputs.tag }}
+        run: |
+          git fetch --tags --force origin
+          git cliff --latest --strip all -o notes.md
+          # NOTE: the changelog renders nothing for 0.1.0, the first release.
+          grep -q '[^[:space:]]' notes.md || echo "The first release of Flambé." > notes.md
+          gh release create "$TAG" --title "$TAG" --notes-file notes.md --verify-tag
+
+  # Open or update the PR that prepares the next release, and regenerate the
+  # changelog on its branch.
+  release-plz-pr:
+    name: Release-plz PR
+    # NOTE: macOS for the same reason; cargo-semver-checks builds each library.
+    runs-on: macos-latest
+    if: ${{ github.repository_owner == 'BenLeadbetter' }}
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: release-plz-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - *checkout
+      - *install-rust
+      - name: Run release-plz
+        id: release-plz
+        uses: release-plz/action@v0.5
+        with:
+          command: release-pr
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+      - name: Find the binary's next version
+        id: next
+        env:
+          PR: ${{ steps.release-plz.outputs.pr }}
+        run: |
+          [ -n "$PR" ] || PR='{}'
+          version=$(jq -r '.releases[]? | select(.package_name == "flambe") | .version' <<<"$PR")
+          # NOTE: the changelog starts after 0.1.0, the first release.
+          [ "$version" != "0.1.0" ] || version=""
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "branch=$(jq -r '.head_branch // empty' <<<"$PR")" >> "$GITHUB_OUTPUT"
+      - name: Check out the release PR
+        if: steps.next.outputs.version != ''
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ steps.next.outputs.branch }}
+          fetch-depth: 0
+      - name: Install git-cliff
+        if: steps.next.outputs.version != ''
+        uses: taiki-e/install-action@v2
+        with:
+          tool: git-cliff@2
+      - name: Update the changelog
+        if: steps.next.outputs.version != ''
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.next.outputs.version }}
+        run: |
+          git cliff --tag "v$VERSION" -o CHANGELOG.md
+          git add CHANGELOG.md
+          git diff --cached --quiet && exit 0
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "chore: update the changelog for v$VERSION"
+          git push

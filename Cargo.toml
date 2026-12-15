@@ -11,7 +11,6 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
@@ -35,12 +34,12 @@ shlex = "1.3"
 rustc-demangle = "0.1"
 cpp_demangle = "0.4"
 strum = { version = "0.28", features = ["derive"] }
-flambe-acquisition = { path = "crates/flambe-acquisition" }
-flambe-app = { path = "crates/flambe-app" }
-flambe-tui = { path = "crates/flambe-tui" }
-flambe-remote = { path = "crates/flambe-remote" }
-flambe-walk = { path = "crates/flambe-walk" }
-flambe-flat = { path = "crates/flambe-flat" }
+flambe-acquisition = { path = "crates/flambe-acquisition", version = "0.1.0" }
+flambe-app = { path = "crates/flambe-app", version = "0.1.0" }
+flambe-tui = { path = "crates/flambe-tui", version = "0.1.0" }
+flambe-remote = { path = "crates/flambe-remote", version = "0.1.0" }
+flambe-walk = { path = "crates/flambe-walk", version = "0.1.0" }
+flambe-flat = { path = "crates/flambe-flat", version = "0.1.0" }
 uniflow = "0.5.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 futures = "0.3"
