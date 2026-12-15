@@ -1,7 +1,7 @@
 [package]
 name = "flambe"
 description = "Flambé: an interactive profiling workbench for macOS."
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 # NOTE: above the workspace's 1.85, because rmcp needs 1.88. The libraries
 # stay at the workspace's rust-version; only the binary carries the MCP server.
