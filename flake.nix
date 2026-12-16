@@ -76,6 +76,16 @@
                   || pre-commit install --hook-type "$hook" >/dev/null
               done
             fi
+
+            # Greet a person entering the shell with the logo. NOTE: only for a person:
+            # `nix develop` gives them an interactive shell, and direnv (.envrc) loads
+            # the shell from a non-interactive one with its stderr on their terminal.
+            # A script (`nix develop -c`, direnv with stderr off a terminal, as in an
+            # editor's direnv extension or CI) gets neither, and no logo. It goes to
+            # stderr because direnv keeps stdout.
+            if [[ $- == *i* ]] || { [ -n "''${DIRENV_IN_ENVRC:-}" ] && [ -t 2 ]; }; then
+              { echo; cat ${./crates/flambe-tui/logo}; echo; } >&2
+            fi
           '';
         };
       });
