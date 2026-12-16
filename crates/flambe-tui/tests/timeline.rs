@@ -1040,12 +1040,24 @@ fn selecting_a_call_that_runs_off_the_edge_scrolls_it_whole_into_view() {
 }
 
 #[test]
-fn selecting_a_call_wider_than_the_view_scrolls_its_start_to_the_left_edge() {
+fn selecting_a_call_wider_than_the_view_with_its_start_in_view_does_not_scroll() {
     // 0–499 ms at 10 ms a column. 0x20, 100–600 ms, is columns 10–60: 51
-    // columns, one more than the track holds.
+    // columns, one more than the track holds. No scroll shows all of it, and
+    // its start, where reading it begins, is already in view (issue #41).
     let ui = mounted_at(call(259, 1, 0), at_ms(0, 10));
     assert!(ui.press(KeyCode::Char('k')));
-    assert_eq!(ui.sent(), [picked(call(259, 0, 0), Some(at_ms(100, 10)))]);
+    assert_eq!(ui.sent(), [picked(call(259, 0, 0), None)]);
+}
+
+#[test]
+fn selecting_a_call_wider_than_the_view_from_behind_shows_its_start() {
+    // 300–799 ms at 10 ms a column, with 18 columns of lead before it, so
+    // drawn from column 12. 0x20, 100–600 ms, starts at column 10, behind
+    // that: it comes back with four columns before it, so the view starts at
+    // column 6, 60 ms.
+    let ui = mounted_at(call(259, 1, 0), at_ms(300, 10));
+    assert!(ui.press(KeyCode::Char('k')));
+    assert_eq!(ui.sent(), [picked(call(259, 0, 0), Some(at_ms(60, 10)))]);
 }
 
 /// Recording, focused on the timeline, with thread states up to `last` ms.
