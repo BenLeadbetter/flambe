@@ -1,0 +1,66 @@
+# The checks every pull request into main must pass before it merges: the
+# full test suite and clippy. Formatting and the other file checks run on
+# pre-commit.ci (.pre-commit-config.yaml).
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+
+# NOTE: a new push to a PR supersedes the run on its previous head.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test
+    # NOTE: macOS is the only supported target, and frida and flambe-walk's C
+    # and assembly only build there.
+    runs-on: macos-latest
+    steps:
+      - &checkout
+        name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - &install-rust
+        name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - &install-just
+        name: Install just
+        uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - &cache
+        name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+      - name: Run the test suite
+        # NOTE: without --no-fail-fast cargo stops at the first failing test
+        # binary, which hides failures in the binaries after it.
+        run: just test --no-fail-fast
+        env:
+          # run tests as root allowing frida to attach
+          # NOTE: not needed in normal, local dev workflows
+          CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER: sudo -E
+
+  clippy:
+    name: Clippy
+    runs-on: macos-latest
+    steps:
+      - *checkout
+      - *install-rust
+      - *cache
+      - name: Run clippy
+        # NOTE: the workspace denies clippy::all already; -D warnings fails on
+        # rustc's own warnings too.
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
