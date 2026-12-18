@@ -36,10 +36,10 @@ rustc-demangle = "0.1"
 cpp_demangle = "0.4"
 strum = { version = "0.28", features = ["derive"] }
 flambe-core = { path = "crates/flambe-core", version = "0.1.0" }
-flambe-acquisition = { path = "crates/flambe-acquisition", version = "0.1.0" }
-flambe-app = { path = "crates/flambe-app", version = "0.1.0" }
-flambe-tui = { path = "crates/flambe-tui", version = "0.1.0" }
-flambe-remote = { path = "crates/flambe-remote", version = "0.1.0" }
+flambe-acquisition = { path = "crates/flambe-acquisition", version = "0.2.0" }
+flambe-app = { path = "crates/flambe-app", version = "0.2.0" }
+flambe-tui = { path = "crates/flambe-tui", version = "0.2.0" }
+flambe-remote = { path = "crates/flambe-remote", version = "0.2.0" }
 flambe-walk = { path = "crates/flambe-walk", version = "0.1.0" }
 flambe-flat = { path = "crates/flambe-flat", version = "0.1.0" }
 uniflow = "0.5.1"
