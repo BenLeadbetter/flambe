@@ -10,17 +10,9 @@
 //! So the canonical clock is fixed here, and a backend on a different origin
 //! converts with a [`ClockOffset`] before its events leave the backend boundary.
 
-/// Nanoseconds on the canonical clock: `CLOCK_UPTIME_RAW`, absolute (that is,
-/// since boot, not since the capture started).
-///
-/// Absolute rather than capture-relative so that two captures taken from the
-/// same process are directly comparable without carrying their epochs around.
-/// The values are large — ~4 x 10^14 ns on a five-day uptime — but a `u64`
-/// holds ~584 years of nanoseconds, so there is no headroom problem.
-pub type Nanos = u64;
+use flambe_core as core;
 
-/// A duration on the canonical clock.
-pub type DurationNanos = u64;
+use core::clock::Nanos;
 
 /// `CLOCK_UPTIME_RAW`, from `<time.h>`. Monotonic, nanosecond, and *not*
 /// advanced while the machine is asleep — which is what we want, since a

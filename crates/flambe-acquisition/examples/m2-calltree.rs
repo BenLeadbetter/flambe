@@ -13,7 +13,8 @@ use std::fs::File;
 use std::io::BufReader;
 
 use flambe_acquisition::gecko::read_json;
-use flambe_acquisition::{CallTree, RenderOptions, Window, function_stats, render};
+use flambe_acquisition::{CallTree, RenderOptions, render};
+use flambe_core::{Window, function_stats};
 
 fn main() {
     let mut args = std::env::args().skip(1);

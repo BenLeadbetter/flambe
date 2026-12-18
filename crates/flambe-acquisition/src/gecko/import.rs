@@ -32,15 +32,17 @@
 
 use std::sync::Arc;
 
-use crate::{
+use flambe_core as core;
+
+use crate::gecko::{
+    GeckoError, Result,
+    schema::{self, CALL_MARKER_TYPE, Profile, frame_flag, phase},
+};
+use core::{
     capture::{Capture, CaptureMeta, Recorder},
     clock::Nanos,
     cost::ProbeCost,
     event::{Event, EventKind},
-    gecko::{
-        GeckoError, Result,
-        schema::{self, CALL_MARKER_TYPE, Profile, frame_flag, phase},
-    },
     intern::{FuncId, Function, StackId, Symbol},
     thread::ThreadId,
 };

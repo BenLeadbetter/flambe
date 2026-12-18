@@ -27,12 +27,11 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use flambe_acquisition as acquisition;
+use flambe_core as core;
 
 use acquisition::frida::{AttachOptions, FridaBackend, StackWalk, Transport};
-use acquisition::{
-    Capture, EventKind, FuncId, FunctionSpec, LaunchSpec, Placement, ProbeId, Session, Window,
-    capture::function_stats, read_functions,
-};
+use acquisition::{FunctionSpec, Placement, Session, read_functions};
+use core::{Capture, EventKind, FuncId, LaunchSpec, ProbeId, Window, capture::function_stats};
 
 use support::Target;
 

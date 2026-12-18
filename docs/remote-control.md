@@ -5,8 +5,17 @@ Slice 2 adds `flambe mcp`. Both are tested against a live process.
 
 Remote control lets a test, a script or an agent drive a running Flambé and read back
 what it shows, without a terminal. It adds no new path into the reducer. Remote control
-sends the same `Intent` values the keyboard does, and reads the same `Model` the TUI
-draws.
+sends the same requests the keyboard does, and reads the same state the TUI draws.
+
+`flambe-remote` knows neither the application nor the TUI: its `Server` is generic over
+the state it serves (any `Serialize` value) and the intents it takes (any
+`Deserialize` type), and the binary instantiates it with the composed store's
+`flambe_tui::State` and `flambe_tui::Request`. A request is an application
+`flambe_core::Intent` (`"ToggleRecording"`, `{"Attach":{"pid":N}}`) or one of the
+TUI's own (`{"Focus":{"pane":"Timeline"}}`), told apart by shape, so either is sent as
+it always was. The state is the application's model and the TUI's flattened into one
+object: `phase` and `capture` sit beside `focus`, `tab`, `filter_editing` and
+`launch_panel`.
 
 ```sh
 cargo test -p flambe-remote                   # protocol and the doc examples, over a scripted session
@@ -36,12 +45,13 @@ each reply is one line, in order.
 | `op`     | request fields    | `ok` reply                                   |
 | -------- | ----------------- | -------------------------------------------- |
 | `intent` | `intent`          | `null`, sent at once; the effect comes later |
-| `state`  |                   | the whole `Model`                            |
+| `state`  |                   | the whole state                              |
 | `screen` | `width`, `height` | `{ "text": … }`                              |
 
-A failure replies `{"error": "…"}`, and the connection stays open. The request lines
-and replies are shown, and run, as examples in `flambe-remote`'s crate docs and in
-`flambe_app::intent`. The socket's privacy is tested in `flambe-remote/tests/roundtrip.rs`,
+A failure replies `{"error": "…"}`, and the connection stays open. An intent that is
+neither kind fails with serde's message for an untagged enum ("data did not match any
+variant"), not the name of the unknown variant. The request lines and replies are shown,
+and run, as examples in `flambe-remote`'s crate docs and in `flambe_core::intent`. The socket's privacy is tested in `flambe-remote/tests/roundtrip.rs`,
 and the capture summary in `flambe-acquisition/tests/session_model.rs`.
 
 A length of time, such as the timeline's zoom, is serde's form of a `Duration`: whole
@@ -75,9 +85,10 @@ echo '{"op":"state"}'                                  | socat - UNIX-CONNECT:/t
 echo '{"op":"screen","width":120,"height":40}'         | socat - UNIX-CONNECT:/tmp/f.sock
 ```
 
-**The wire format is derived, never written by hand.** `Intent` derives `Deserialize` and
-`Model` derives `Serialize`. A new key binding is a new `Intent` variant, and a new
-model field shows up in `state`. Neither change touches `flambe-remote`. The one written
+**The wire format is derived, never written by hand.** Both intent enums derive
+`Deserialize`, and both models derive `Serialize`. A new key binding is a new `Intent`
+variant, and a new model field shows up in `state`. Neither change touches
+`flambe-remote`. The one written
 choice is `Capture`'s `Serialize`. It sends a summary (id, generation, frozen, duration,
 span, thread count, the threads' names by id, event counts, dropped) and never the
 events. A test holds a 50,000-sample capture under 1 KB.
@@ -87,8 +98,8 @@ for tests and agents that work from this repository.
 
 **Only intents go in.** `Action` mixes user requests with results that only effects
 produce (`Attached`, `CaptureAdvanced`). An `Intent` is only the first kind, and the TUI's
-key map returns `Intent` too. So a remote client can do exactly what a keypress can, and
-cannot forge a result.
+components send `Request`s of intents too. So a remote client can do exactly what a
+keypress can, and cannot forge a result.
 
 **Clients wait by polling.** `Client::wait_until` polls `state` until a condition holds
 or a deadline passes. It never sleeps and hopes. Nothing so far needs push, so there is
@@ -137,10 +148,10 @@ claude mcp add flambe -- "$PWD/target/debug/flambe" mcp
 
 | Tool       | Does                                                                             |
 | ---------- | -------------------------------------------------------------------------------- |
-| `intent`   | sends an `Intent`; its JSON schema is derived from the type                      |
-| `state`    | the model as JSON                                                                |
+| `intent`   | sends a request; its JSON schema (an `anyOf` of the two intent enums) is derived |
+| `state`    | the state as JSON                                                                |
 | `screen`   | the screen as text                                                               |
-| `wait_for` | waits for a phase, then returns the model; on timeout, fails with the last model |
+| `wait_for` | waits for a phase, then returns the state; on timeout, fails with the last state |
 
 The adapter is built on `rmcp` (pinned at `=3.9.0`). That raises the `flambe` binary's
 minimum Rust version to 1.88. The library crates stay at the workspace's 1.85. In this

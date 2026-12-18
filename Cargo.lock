@@ -848,6 +848,7 @@ dependencies = [
  "crossterm",
  "flambe-acquisition",
  "flambe-app",
+ "flambe-core",
  "flambe-remote",
  "flambe-tui",
  "futures",
@@ -872,6 +873,7 @@ dependencies = [
  "cpp_demangle",
  "criterion",
  "flambe-acquisition",
+ "flambe-core",
  "flambe-flat",
  "flambe-walk",
  "frida",
@@ -893,6 +895,7 @@ name = "flambe-app"
 version = "0.1.0"
 dependencies = [
  "flambe-acquisition",
+ "flambe-core",
  "futures",
  "memchr",
  "rpds",
@@ -903,6 +906,18 @@ dependencies = [
  "tokio",
  "tracing",
  "uniflow",
+]
+
+[[package]]
+name = "flambe-core"
+version = "0.1.0"
+dependencies = [
+ "flambe-flat",
+ "rpds",
+ "schemars",
+ "serde",
+ "serde_json",
+ "shlex 1.3.0",
 ]
 
 [[package]]
@@ -920,6 +935,7 @@ version = "0.1.0"
 dependencies = [
  "flambe-acquisition",
  "flambe-app",
+ "flambe-core",
  "serde",
  "serde_json",
  "tokio",
@@ -933,10 +949,12 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "crossterm",
- "flambe-acquisition",
- "flambe-app",
+ "flambe-core",
  "ratatui",
  "rpds",
+ "schemars",
+ "serde",
+ "serde_json",
  "throbber-widgets-tui",
  "uniflow",
 ]

@@ -16,12 +16,10 @@ use ratatui::layout::Constraint;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use flambe_acquisition as acquisition;
-use flambe_app as app;
-
-use app::Intent;
+use flambe_core as core;
 
 use crate::{
+    Intent, Request,
     component::{Component, one_line},
     timeline::FOCUS,
 };
@@ -56,16 +54,16 @@ pub enum Mark {
 impl Mark {
     /// `function`'s place in the instrumented set.
     pub fn of(
-        instrumented: &rpds::HashTrieMapSync<app::Function, app::Probe>,
-        function: &app::Function,
+        instrumented: &rpds::HashTrieMapSync<core::model::Function, core::Probe>,
+        function: &core::model::Function,
     ) -> Mark {
         match instrumented.get(function) {
             None => Mark::Off,
-            Some(app::Probe::Chosen) => Mark::Chosen,
-            Some(app::Probe::Adding) => Mark::Adding,
-            Some(app::Probe::On(_)) => Mark::On,
-            Some(app::Probe::Waiting(_)) => Mark::Waiting,
-            Some(app::Probe::Removing(_)) => Mark::Removing,
+            Some(core::Probe::Chosen) => Mark::Chosen,
+            Some(core::Probe::Adding) => Mark::Adding,
+            Some(core::Probe::On(_)) => Mark::On,
+            Some(core::Probe::Waiting(_)) => Mark::Waiting,
+            Some(core::Probe::Removing(_)) => Mark::Removing,
         }
     }
 
@@ -141,16 +139,16 @@ impl Props {
 /// draw does only for the rows on screen.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Rows {
-    functions: Option<acquisition::FunctionList>,
-    shown: app::browser::Shown,
-    instrumented: rpds::HashTrieMapSync<app::Function, app::Probe>,
+    functions: Option<core::FunctionList>,
+    shown: core::browser::Shown,
+    instrumented: rpds::HashTrieMapSync<core::model::Function, core::Probe>,
 }
 
 impl Rows {
     pub fn new(
-        functions: acquisition::FunctionList,
-        shown: app::browser::Shown,
-        instrumented: rpds::HashTrieMapSync<app::Function, app::Probe>,
+        functions: core::FunctionList,
+        shown: core::browser::Shown,
+        instrumented: rpds::HashTrieMapSync<core::model::Function, core::Probe>,
     ) -> Rows {
         Rows {
             functions: Some(functions),
@@ -178,7 +176,7 @@ impl Rows {
             address: entry.address,
             mark: Mark::of(
                 &self.instrumented,
-                &app::Function::listed(functions, entry.address),
+                &core::model::Function::listed(functions, entry.address),
             ),
         })
     }
@@ -221,23 +219,28 @@ pub enum BrowserAction {
     Copy(Arc<str>),
 }
 
-impl From<BrowserAction> for Intent {
-    fn from(action: BrowserAction) -> Intent {
-        match action {
-            BrowserAction::Select { address, extend } => Intent::SelectFunction { address, extend },
-            BrowserAction::Instrument(address) => Intent::Instrument { address },
-            BrowserAction::Uninstrument(address) => Intent::Uninstrument { address },
-            BrowserAction::InstrumentAll(addresses) => Intent::InstrumentAll { addresses },
-            BrowserAction::UninstrumentAll(addresses) => Intent::UninstrumentAll { addresses },
-            BrowserAction::SetFilter(text) => Intent::SetFilter {
+impl From<BrowserAction> for Request {
+    fn from(action: BrowserAction) -> Request {
+        let intent = match action {
+            BrowserAction::Select { address, extend } => {
+                core::Intent::SelectFunction { address, extend }
+            }
+            BrowserAction::Instrument(address) => core::Intent::Instrument { address },
+            BrowserAction::Uninstrument(address) => core::Intent::Uninstrument { address },
+            BrowserAction::InstrumentAll(addresses) => core::Intent::InstrumentAll { addresses },
+            BrowserAction::UninstrumentAll(addresses) => {
+                core::Intent::UninstrumentAll { addresses }
+            }
+            BrowserAction::SetFilter(text) => core::Intent::SetFilter {
                 text: text.to_string(),
             },
-            BrowserAction::FilterInstrumented(on) => Intent::FilterInstrumented { on },
-            BrowserAction::EditFilter(on) => Intent::EditFilter { on },
-            BrowserAction::Copy(text) => Intent::Copy {
+            BrowserAction::FilterInstrumented(on) => core::Intent::FilterInstrumented { on },
+            BrowserAction::EditFilter(on) => return Request::Tui(Intent::EditFilter { on }),
+            BrowserAction::Copy(text) => core::Intent::Copy {
                 text: text.to_string(),
             },
-        }
+        };
+        Request::App(intent)
     }
 }
 
@@ -375,31 +378,32 @@ impl Component for SymbolBrowser {
 
 /// The browser's props, from the parts of the model it shows.
 pub fn props(
-    browser: &app::Browser,
+    browser: &core::browser::Browser,
+    editing: bool,
     focused: bool,
-    functions: &app::Functions,
-    instrumented: rpds::HashTrieMapSync<app::Function, app::Probe>,
+    functions: &core::Functions,
+    instrumented: rpds::HashTrieMapSync<core::model::Function, core::Probe>,
 ) -> Props {
     let base = Props {
         filter: Arc::clone(&browser.filter),
         only_instrumented: browser.only_instrumented,
-        editing: browser.editing,
+        editing,
         focused,
         selected: browser.selected,
         anchor: browser.anchor,
         ..Props::default()
     };
     match functions {
-        app::Functions::NotLoaded => base,
-        app::Functions::Loading => Props {
+        core::Functions::NotLoaded => base,
+        core::Functions::Loading => Props {
             status: Status::Loading,
             ..base
         },
-        app::Functions::Failed(message) => Props {
+        core::Functions::Failed(message) => Props {
             status: Status::Failed(Arc::clone(message)),
             ..base
         },
-        app::Functions::Loaded(list) => Props {
+        core::Functions::Loaded(list) => Props {
             status: Status::Loaded,
             module: Some(Arc::clone(list.module())),
             rows: Rows::new(list.clone(), browser.shown.clone(), instrumented),

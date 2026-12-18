@@ -4,18 +4,17 @@
 //! §5). The symbol browser chooses by name; this chooses from the picture:
 //! "this call is slow, how did we get here?"
 //!
-//! When the flame chart's selection changes, the reducer builds a
-//! [`CallStack`] from the frozen capture: every distinct stack the function's
-//! calls were made from, each with how many calls came that way. It is built
-//! once per selection, at UI rate, and is a stored value, so the tab draws it
-//! and a remote client reads it with no walk of the capture.
+//! When the flame chart's selection changes, `flambe-app`'s reducer builds a
+//! [`CallStack`] from the frozen capture ([`CallStack::build`]): every
+//! distinct stack the function's calls were made from, each with how many
+//! calls came that way. It is built once per selection, at UI rate, and is a
+//! stored value, so the tab draws it and a remote client reads it with no walk
+//! of the capture.
 
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use flambe_acquisition as acquisition;
-
-use crate::model::Function;
+use crate::{CallRef, Capture, FuncId, StackId, model::Function};
 
 /// How the selected call's function was reached, and the frame selected in it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -72,35 +71,9 @@ impl CallStack {
     /// How the function of `call` was reached, in `capture`, with no frame
     /// selected. `None` for a call the capture does not hold.
     ///
-    /// ```
-    /// use flambe_app::callstack::CallStack;
-    /// use flambe_acquisition::testing::{BASE, Scripted, session_with};
-    /// use flambe_acquisition::{CallRef, FunctionSpec, ThreadId};
-    ///
-    /// let enter = |timestamp, stack| Scripted::EnterFrom { probe: 0, thread: 259, timestamp, stack };
-    /// let script = vec![
-    ///     Scripted::Stack { id: 1, parent: 0, thread: 259, frames: vec![BASE + 0x210, BASE + 0x310] },
-    ///     enter(1_000, 1), Scripted::Exit(0, 259, 1_100),
-    ///     enter(2_000, 1), Scripted::Exit(0, 259, 2_100),
-    ///     // Stack 2 never arrives.
-    ///     enter(3_000, 2), Scripted::Exit(0, 259, 3_100),
-    /// ];
-    /// let mut session = session_with(script, 0);
-    /// session.instrument(&FunctionSpec::Address(BASE + 0x100))?;
-    /// session.start_capture()?;
-    /// let capture = session.freeze()?;
-    ///
-    /// let last = CallRef { thread: ThreadId(259), depth: 0, index: 2 };
-    /// let stack = CallStack::new(&capture, last).unwrap();
-    /// assert_eq!(stack.ways.len(), 2);
-    /// let names: Vec<_> = stack.ways[0].frames.as_ref().unwrap().iter().map(|f| &*f.name).collect();
-    /// assert_eq!(names, ["fake+0x20f", "fake+0x30f"]);
-    /// assert_eq!((stack.ways[0].calls, stack.ways[0].this_call), (2, false));
-    /// assert_eq!(stack.ways[1].frames, None, "not captured");
-    /// assert!(stack.ways[1].this_call, "the selected call's stack never arrived");
-    /// # Ok::<_, Box<dyn std::error::Error>>(())
-    /// ```
-    pub fn new(capture: &acquisition::Capture, call: acquisition::CallRef) -> Option<CallStack> {
+    /// A pure projection of the capture, read off what it already holds: the
+    /// stack of each call and the callers counted as it froze.
+    pub fn build(capture: &Capture, call: CallRef) -> Option<CallStack> {
         let slot = capture.calls().call(call)?;
         let this = slot.stack.and_then(|stack| capture.stack(stack));
         let ways = capture
@@ -109,16 +82,7 @@ impl CallStack {
             .map(|caller| Way {
                 calls: caller.calls,
                 this_call: caller.stack == this,
-                frames: caller.stack.map(|stack| {
-                    capture
-                        .stack_frames(stack)
-                        .map(|func| Frame {
-                            name: capture.function_name(func).into(),
-                            address: capture.function(func).and_then(|f| f.address),
-                            function: function_of(capture, func),
-                        })
-                        .collect()
-                }),
+                frames: caller.stack.map(|stack| frames_of(capture, stack)),
             })
             .collect();
         Some(CallStack {
@@ -143,8 +107,7 @@ impl CallStack {
     /// [`frames`](CallStack::frames). `None` with no range.
     ///
     /// ```
-    /// # use flambe_app::callstack::{CallStack, Frame, Way};
-    /// # use flambe_app::FrameRef;
+    /// # use flambe_core::callstack::{CallStack, Frame, FrameRef, Way};
     /// let frame = |name: &str| Frame { name: name.into(), address: None, function: None };
     /// let way = |names: &[&str]| Way {
     ///     calls: 1,
@@ -180,8 +143,20 @@ impl CallStack {
     }
 }
 
-/// `func` by where it is in its module, if the capture knows both.
-fn function_of(capture: &acquisition::Capture, func: acquisition::FuncId) -> Option<Function> {
+/// The frames of `stack`, nearest caller first.
+fn frames_of(capture: &Capture, stack: StackId) -> Arc<[Frame]> {
+    capture
+        .stack_frames(stack)
+        .map(|func| Frame {
+            name: capture.function_name(func).into(),
+            address: capture.function(func).and_then(|f| f.address),
+            function: function_of(capture, func),
+        })
+        .collect()
+}
+
+/// Where `func` is, as a module and an offset, if the capture knows.
+fn function_of(capture: &Capture, func: FuncId) -> Option<Function> {
     let function = capture.function(func)?;
     Some(Function {
         module: capture.string(function.module)?.into(),

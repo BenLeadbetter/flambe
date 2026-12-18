@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use flambe_acquisition as acquisition;
 use flambe_app as app;
+use flambe_core as core;
 use flambe_remote as remote;
 
 use remote::{Client, Screen, Server};
@@ -20,7 +21,7 @@ fn fake_store() -> app::Store {
         .map(|i| acquisition::testing::Scripted::ThreadState {
             thread: 259,
             timestamp: 1_000 + i * 1_000,
-            state: acquisition::RunState::Running,
+            state: core::RunState::Running,
         })
         .collect::<Vec<_>>();
     let acquisition = app::Acquisition::spawn(Arc::new(move |_pid| {
@@ -42,7 +43,9 @@ fn serve(store: &app::Store, path: &Path) -> Server {
     Server::bind(
         path,
         store.reader(),
-        store.context().map(app::Action::from),
+        store
+            .context()
+            .map(|intent: core::Intent| app::Action::from(intent)),
         Arc::new(|model, width, height| Screen {
             text: format!("{:?} at {width}x{height}", model.phase),
         }),
@@ -62,18 +65,18 @@ async fn attach_record_and_freeze_by_remote_control() {
     let mut client = Client::connect(&path, TIMEOUT).await.unwrap();
 
     client
-        .intent(app::Intent::Attach { pid: 4242 })
+        .intent(core::Intent::Attach { pid: 4242 })
         .await
         .unwrap();
     let model = client.wait_until(TIMEOUT, phase_is("Idle")).await.unwrap();
     assert_eq!(model["target"]["pid"], 4242);
 
-    client.intent(app::Intent::ToggleRecording).await.unwrap();
+    client.intent(core::Intent::ToggleRecording).await.unwrap();
     client
         .wait_until(TIMEOUT, |m| m["capture"]["generation"].as_u64() >= Some(2))
         .await
         .unwrap();
-    client.intent(app::Intent::ToggleRecording).await.unwrap();
+    client.intent(core::Intent::ToggleRecording).await.unwrap();
     let model = client
         .wait_until(TIMEOUT, |m| {
             phase_is("Idle")(m) && m["capture"]["frozen"] == true
@@ -85,7 +88,7 @@ async fn attach_record_and_freeze_by_remote_control() {
     let screen = client.screen(80, 24).await.unwrap();
     assert_eq!(screen.text, "Idle at 80x24");
 
-    client.intent(app::Intent::Quit).await.unwrap();
+    client.intent(core::Intent::Quit).await.unwrap();
     let model = client
         .wait_until(TIMEOUT, |m| {
             m["quitting"] == true && m["phase"] == "Detached"
@@ -113,7 +116,9 @@ async fn a_socket_is_private_replaces_a_stale_one_and_goes_when_dropped() {
     let in_use = Server::bind(
         &path,
         store.reader(),
-        store.context().map(app::Action::from),
+        store
+            .context()
+            .map(|intent: core::Intent| app::Action::from(intent)),
         Arc::new(|_, _, _| Screen {
             text: String::new(),
         }),

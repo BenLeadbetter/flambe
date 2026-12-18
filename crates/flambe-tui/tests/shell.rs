@@ -7,29 +7,31 @@ mod support;
 
 use crossterm::event::{KeyCode, KeyModifiers};
 
-use flambe_acquisition as acquisition;
-use flambe_app as app;
+use flambe_core as core;
 use flambe_tui as tui;
 
-use acquisition::testing::Scripted;
-use app::{Action, Intent, Pane};
+use core::Intent;
+use core::testing::Scripted;
+use tui::Request;
 use tui::Shell;
+use tui::State;
+use tui::model::Pane;
 
 use support::harness::Sent;
 use support::{buffer, press, recorded, text, with_kind};
 
-fn recording() -> app::Model {
+fn recording() -> State {
     let script = (0..3)
         .map(|i| Scripted::ThreadState {
             thread: 259,
             timestamp: 1_000_000_000 + i * 500_000_000,
-            state: acquisition::RunState::Running,
+            state: core::RunState::Running,
         })
         .collect();
     recorded(script, 5, false)
 }
 
-fn screen(model: &app::Model) -> String {
+fn screen(model: &State) -> String {
     text(&buffer(100, 10, |f, _| {
         tui::shell::draw(f, &support::props::shell(model));
     }))
@@ -37,12 +39,12 @@ fn screen(model: &app::Model) -> String {
 
 #[test]
 fn the_shell_stacks_lanes_over_a_footer_of_notice_status_and_keys() {
-    let model = app::Model::new(app::ModelInner {
-        notice: Some(app::Notice::error(
+    let model = support::state(core::Model::new(core::ModelInner {
+        notice: Some(core::Notice::error(
             "could not attach to pid 1: no such process",
         )),
-        ..app::ModelInner::default()
-    });
+        ..core::ModelInner::default()
+    }));
     let text = screen(&model);
     let lines: Vec<&str> = text.lines().collect();
     assert!(lines[0].starts_with(" Threads"), "{text}");
@@ -101,7 +103,7 @@ fn remote_controls_screen_is_the_shells_drawing() {
 /// the store going up. No component can tell either from the real thing.
 fn mounted() -> (uniflow::State<tui::shell::Props>, Sent, Shell) {
     let sent = Sent::new();
-    let state = uniflow::State::new(support::props::shell(&app::Model::default()));
+    let state = uniflow::State::new(support::props::shell(&State::default()));
     let shell = Shell::new(state.reader(), sent.context());
     (state, sent, shell)
 }
@@ -127,11 +129,11 @@ fn the_shell_reads_down_and_dispatches_up() {
     assert_eq!(
         sent.take(),
         [
-            Intent::ToggleRecording,
-            Intent::Focus {
+            Request::App(Intent::ToggleRecording),
+            Request::Tui(tui::Intent::Focus {
                 pane: Pane::Timeline
-            },
-            Intent::EditFilter { on: true }
+            }),
+            Request::Tui(tui::Intent::EditFilter { on: true })
         ]
     );
 }
@@ -161,7 +163,7 @@ fn keys_go_to_the_pane_with_the_focus() {
             0,
             true,
         ),
-        [Action::Focus(Pane::Timeline)],
+        [support::focus(Pane::Timeline)],
     );
     state.set(support::props::shell(&frozen.clone()));
     // The timeline takes `l` and `/` is not its key, so it is no one's.
@@ -170,26 +172,26 @@ fn keys_go_to_the_pane_with_the_focus() {
 
     state.set(support::props::shell(&support::apply(
         frozen,
-        [Action::Focus(Pane::Browser)],
+        [support::focus(Pane::Browser)],
     )));
     // Now the browser takes `/`, and the timeline does not take `l`.
     assert!(shell.handle_key(press(KeyCode::Char('/'), KeyModifiers::NONE)));
     assert!(!shell.handle_key(press(KeyCode::Char('l'), KeyModifiers::NONE)));
-    let first = acquisition::CallRef {
-        thread: acquisition::ThreadId(259),
+    let first = core::CallRef {
+        thread: core::ThreadId(259),
         depth: 0,
         index: 0,
     };
     assert_eq!(
         sent.take(),
         [
-            Intent::SelectCall {
+            Request::App(Intent::SelectCall {
                 thread: first.thread.0,
                 depth: first.depth,
                 index: first.index,
                 viewport: None
-            },
-            Intent::EditFilter { on: true }
+            }),
+            Request::Tui(tui::Intent::EditFilter { on: true })
         ]
     );
 }
@@ -197,7 +199,7 @@ fn keys_go_to_the_pane_with_the_focus() {
 #[test]
 fn the_call_stack_tab_takes_the_browsers_place_until_the_browser_has_the_focus() {
     let model = recording();
-    let right = |model: &app::Model| {
+    let right = |model: &State| {
         let text = tui::screen_text(&support::props::shell(model), 100, 20);
         text.lines()
             .nth(7)
@@ -206,19 +208,19 @@ fn the_call_stack_tab_takes_the_browsers_place_until_the_browser_has_the_focus()
     };
     assert!(right(&model).starts_with("┌ Symbols"), "{}", right(&model));
 
-    let model = support::apply(model, [Action::Focus(Pane::CallStack)]);
+    let model = support::apply(model, [support::focus(Pane::CallStack)]);
     assert!(
         right(&model).starts_with("┌ Call stack"),
         "{}",
         right(&model)
     );
-    let model = support::apply(model, [Action::Focus(Pane::Timeline)]);
+    let model = support::apply(model, [support::focus(Pane::Timeline)]);
     assert!(
         right(&model).starts_with("┌ Call stack"),
         "it stays while the timeline has the keys: {}",
         right(&model)
     );
-    let model = support::apply(model, [Action::Focus(Pane::Browser)]);
+    let model = support::apply(model, [support::focus(Pane::Browser)]);
     assert!(right(&model).starts_with("┌ Symbols"), "{}", right(&model));
 }
 
@@ -234,7 +236,7 @@ fn the_call_stack_tab_takes_its_keys_before_the_timeline() {
                 id: 1,
                 parent: 0,
                 thread: 259,
-                frames: vec![acquisition::testing::BASE + 0x210],
+                frames: vec![core::testing::BASE + 0x210],
             },
             Scripted::EnterFrom {
                 probe: 0,
@@ -247,19 +249,16 @@ fn the_call_stack_tab_takes_its_keys_before_the_timeline() {
         0,
         true,
     );
-    let first = acquisition::CallRef {
-        thread: acquisition::ThreadId(259),
+    let first = core::CallRef {
+        thread: core::ThreadId(259),
         depth: 0,
         index: 0,
     };
     let selected = support::apply(
         frozen,
         [
-            Action::SelectCall {
-                call: Some(first),
-                viewport: None,
-            },
-            Action::Focus(Pane::CallStack),
+            support::select(first, None),
+            support::focus(Pane::CallStack),
         ],
     );
     state.set(support::props::shell(&selected));
@@ -269,11 +268,11 @@ fn the_call_stack_tab_takes_its_keys_before_the_timeline() {
     assert!(!shell.handle_key(press(KeyCode::Char('l'), KeyModifiers::NONE)));
     assert_eq!(
         sent.take(),
-        [Intent::SelectFrame {
+        [Request::App(Intent::SelectFrame {
             stack: 0,
             frame: 0,
             extend: false
-        }]
+        })]
     );
 }
 
@@ -282,11 +281,11 @@ fn the_launch_panel_takes_the_tabs_place_and_its_typing_comes_first() {
     use uniflow::Write;
 
     let model = support::apply(
-        app::Model::new(app::ModelInner {
-            launch: app::launch::spec("/bin/demo", &[] as &[&str], None, &[] as &[&str]).unwrap(),
-            ..app::ModelInner::default()
-        }),
-        [Action::Focus(Pane::Launch)],
+        support::state(core::Model::new(core::ModelInner {
+            launch: support::spec("/bin/demo", &[] as &[&str], None, &[] as &[&str]).unwrap(),
+            ..core::ModelInner::default()
+        })),
+        [support::focus(Pane::Launch)],
     );
     let text = tui::screen_text(&support::props::shell(&model), 100, 20);
     assert!(text.contains("Launch"), "{text}");
@@ -295,7 +294,9 @@ fn the_launch_panel_takes_the_tabs_place_and_its_typing_comes_first() {
     let (state, sent, shell) = mounted();
     state.set(support::props::shell(&support::apply(
         model,
-        [Action::EditLaunch(app::launch::LaunchField::Args)],
+        [Request::Tui(tui::Intent::EditLaunch {
+            field: core::launch::LaunchField::Args,
+        })],
     )));
     // While a field is typed into, `q` and space are text.
     assert!(shell.handle_key(press(KeyCode::Char('q'), KeyModifiers::NONE)));
@@ -303,8 +304,8 @@ fn the_launch_panel_takes_the_tabs_place_and_its_typing_comes_first() {
     assert_eq!(
         sent.take(),
         [
-            Intent::SetLaunchDraft { text: "q".into() },
-            Intent::SetLaunchDraft { text: " ".into() }
+            Request::Tui(tui::Intent::SetLaunchDraft { text: "q".into() }),
+            Request::Tui(tui::Intent::SetLaunchDraft { text: " ".into() })
         ]
     );
 }
@@ -317,29 +318,34 @@ fn a_paste_reaches_the_field_or_filter_being_typed_into_and_nothing_else() {
     assert!(!shell.handle_paste("ls"), "nothing is being typed into");
 
     state.set(support::props::shell(&support::apply(
-        app::Model::default(),
+        State::default(),
         [
-            Action::Focus(Pane::Launch),
-            Action::EditLaunch(app::launch::LaunchField::Program),
+            support::focus(Pane::Launch),
+            Request::Tui(tui::Intent::EditLaunch {
+                field: core::launch::LaunchField::Program,
+            }),
         ],
     )));
     assert!(shell.handle_paste("/bin/ls"));
     assert_eq!(
         sent.take(),
-        [Intent::SetLaunchDraft {
+        [Request::Tui(tui::Intent::SetLaunchDraft {
             text: "/bin/ls".into()
-        }]
+        })]
     );
 
     state.set(support::props::shell(&support::apply(
-        app::Model::default(),
-        [Action::Focus(Pane::Browser), Action::EditFilter(true)],
+        State::default(),
+        [
+            support::focus(Pane::Browser),
+            Request::Tui(tui::Intent::EditFilter { on: true }),
+        ],
     )));
     assert!(shell.handle_paste("main"));
     assert_eq!(
         sent.take(),
-        [Intent::SetFilter {
+        [Request::App(Intent::SetFilter {
             text: "main".into()
-        }]
+        })]
     );
 }

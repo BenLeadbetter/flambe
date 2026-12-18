@@ -14,6 +14,7 @@ readme = "../../README.md"
 workspace = true
 
 [dependencies]
+flambe-core = { workspace = true }
 flambe-acquisition = { workspace = true }
 flambe-app = { workspace = true }
 flambe-tui = { workspace = true }
@@ -38,6 +39,8 @@ tracing-oslog = { workspace = true }
 
 [dev-dependencies]
 flambe-app = { workspace = true }
+flambe-core = { workspace = true }
+flambe-tui = { workspace = true }
 flambe-acquisition = { workspace = true, features = ["testing"] }
 flambe-remote = { workspace = true }
 tokio = { workspace = true }

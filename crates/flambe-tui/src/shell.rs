@@ -9,9 +9,10 @@ use std::sync::Arc;
 
 use ratatui::layout::{Constraint, Rect};
 
-use flambe_app as app;
+use flambe_core as core;
 
 use crate::{
+    Request,
     component::{Mounted, draw_props},
     inspector::{self, Inspector},
     keybar::{self, KeyBar},
@@ -31,7 +32,7 @@ pub struct Props {
     pub timeline: Arc<timeline::Props>,
     pub inspector: Arc<inspector::Props>,
     pub tab: Arc<tab::Props>,
-    pub notice: Option<app::Notice>,
+    pub notice: Option<core::Notice>,
     pub status: Arc<status::Props>,
     pub keys: keybar::Props,
 }
@@ -52,7 +53,7 @@ pub struct Shell<D: uniflow::Deps = ()> {
 }
 
 impl<D: uniflow::Deps> Shell<D> {
-    pub fn new(props: uniflow::Reader<Props>, context: uniflow::Context<app::Intent, D>) -> Self {
+    pub fn new(props: uniflow::Reader<Props>, context: uniflow::Context<Request, D>) -> Self {
         use uniflow::field;
 
         Shell {

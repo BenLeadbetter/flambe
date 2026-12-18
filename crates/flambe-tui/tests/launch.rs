@@ -7,20 +7,21 @@ use std::sync::Arc;
 use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::style::Modifier;
 
-use flambe_acquisition as acquisition;
-use flambe_app as app;
+use flambe_core as core;
 use flambe_tui as tui;
 
-use app::Intent;
-use app::launch::LaunchField;
+use core::Intent;
+use core::launch::LaunchField;
 use tui::Component;
+use tui::Request;
+use tui::State;
 use tui::launch::{LaunchAction, LaunchPanel, Props, Run};
 
 use support::harness::Harness;
 use support::{buffer, press, row, text};
 
-fn config() -> acquisition::LaunchSpec {
-    app::launch::spec("/bin/demo", &["two words", "-v"], None, &["LANG=C"]).unwrap()
+fn config() -> core::LaunchSpec {
+    support::spec("/bin/demo", &["two words", "-v"], None, &["LANG=C"]).unwrap()
 }
 
 /// The panel with the keys, `/bin/demo` set to launch, `field` selected.
@@ -46,11 +47,11 @@ fn draw(props: &Props, width: u16, height: u16) -> ratatui::buffer::Buffer {
 
 #[test]
 fn props_are_the_launch_config_and_where_its_program_is() {
-    let model = app::Model::new(app::ModelInner {
+    let configured = support::state(core::Model::new(core::ModelInner {
         launch: config(),
-        focus: app::Pane::Launch,
-        ..app::ModelInner::default()
-    });
+        ..core::ModelInner::default()
+    }));
+    let model = support::apply(configured, [support::focus(tui::model::Pane::Launch)]);
     let props = support::props::launch(&model);
     assert_eq!(props.launch, config());
     assert_eq!(props.field, LaunchField::Program);
@@ -58,18 +59,18 @@ fn props_are_the_launch_config_and_where_its_program_is() {
     assert_eq!(props.run, Run::Ready);
 
     assert_eq!(
-        support::props::launch(&app::Model::default()).run,
+        support::props::launch(&State::default()).run,
         Run::NoProgram
     );
-    let exited = app::Model::new(app::ModelInner {
-        phase: app::Phase::Exited { pid: 7 },
-        ..app::ModelInner::clone(&model)
-    });
+    let exited = support::state(core::Model::new(core::ModelInner {
+        phase: core::Phase::Exited { pid: 7 },
+        ..core::ModelInner::clone(&model.app)
+    }));
     assert_eq!(support::props::launch(&exited).run, Run::Exited);
-    let launching = app::Model::new(app::ModelInner {
-        phase: app::Phase::Launching,
-        ..app::ModelInner::clone(&model)
-    });
+    let launching = support::state(core::Model::new(core::ModelInner {
+        phase: core::Phase::Launching,
+        ..core::ModelInner::clone(&model.app)
+    }));
     assert_eq!(support::props::launch(&launching).run, Run::Launching);
 }
 
@@ -190,35 +191,71 @@ fn the_hint_says_what_can_be_done() {
     };
     assert!(says(Run::NoProgram).contains("Choose a program"));
     assert!(says(Run::Running).contains("X kills it"));
+    assert!(says(Run::Running).contains("fields locked"));
     assert!(says(Run::Exited).contains("Space runs it again"));
-    assert!(says(Run::Attached).contains("detach to launch"));
+    assert!(says(Run::Attached).contains("detach to edit or launch"));
+}
+
+#[test]
+fn the_fields_are_not_edited_while_a_process_is_attached() {
+    for run in [Run::Launching, Run::Running, Run::Attached] {
+        let locked = Props {
+            run,
+            ..props(LaunchField::Args, None)
+        };
+        assert_eq!(key(&locked, KeyCode::Enter), None, "{run:?}");
+        assert_eq!(key(&locked, KeyCode::Char('e')), None, "{run:?}");
+        assert_eq!(
+            key(&locked, KeyCode::Char('j')),
+            Some(LaunchAction::Select(LaunchField::Cwd)),
+            "{run:?}: moving between the fields is still allowed"
+        );
+        assert!(
+            matches!(
+                key(&locked, KeyCode::Char('y')),
+                Some(LaunchAction::Copy(_))
+            ),
+            "{run:?}: so is copying one"
+        );
+    }
+    for run in [Run::NoProgram, Run::Ready, Run::Exited] {
+        let open = Props {
+            run,
+            ..props(LaunchField::Args, None)
+        };
+        assert_eq!(
+            key(&open, KeyCode::Enter),
+            Some(LaunchAction::Edit(LaunchField::Args)),
+            "{run:?}"
+        );
+    }
 }
 
 #[test]
 fn its_actions_are_the_launch_panel_intents() {
     assert_eq!(
-        Intent::from(LaunchAction::Select(LaunchField::Env)),
-        Intent::SelectLaunchField {
+        Request::from(LaunchAction::Select(LaunchField::Env)),
+        Request::Tui(tui::Intent::SelectLaunchField {
             field: LaunchField::Env
-        }
+        })
     );
     assert_eq!(
-        Intent::from(LaunchAction::Edit(LaunchField::Cwd)),
-        Intent::EditLaunch {
+        Request::from(LaunchAction::Edit(LaunchField::Cwd)),
+        Request::Tui(tui::Intent::EditLaunch {
             field: LaunchField::Cwd
-        }
+        })
     );
     assert_eq!(
-        Intent::from(LaunchAction::Draft("x".into())),
-        Intent::SetLaunchDraft { text: "x".into() }
+        Request::from(LaunchAction::Draft("x".into())),
+        Request::Tui(tui::Intent::SetLaunchDraft { text: "x".into() })
     );
     assert_eq!(
-        Intent::from(LaunchAction::Finish { keep: false }),
-        Intent::FinishLaunchEdit { keep: false }
+        Request::from(LaunchAction::Finish { keep: false }),
+        Request::Tui(tui::Intent::FinishLaunchEdit { keep: false })
     );
     assert_eq!(
-        Intent::from(LaunchAction::Copy("x".into())),
-        Intent::Copy { text: "x".into() }
+        Request::from(LaunchAction::Copy("x".into())),
+        Request::App(Intent::Copy { text: "x".into() })
     );
 }
 
@@ -271,7 +308,7 @@ fn a_paste_goes_on_the_end_of_the_draft_as_one_line() {
 #[test]
 fn mounted_a_pasted_path_is_typed_kept_and_copied() {
     let empty = Props {
-        launch: acquisition::LaunchSpec::default(),
+        launch: core::LaunchSpec::default(),
         ..props(LaunchField::Program, None)
     };
     let ui = Harness::<LaunchPanel>::new(empty.clone());
@@ -279,9 +316,9 @@ fn mounted_a_pasted_path_is_typed_kept_and_copied() {
     assert!(ui.press(KeyCode::Enter));
     assert_eq!(
         ui.sent(),
-        [Intent::EditLaunch {
+        [Request::Tui(tui::Intent::EditLaunch {
             field: LaunchField::Program
-        }]
+        })]
     );
 
     ui.set(Props {
@@ -291,9 +328,9 @@ fn mounted_a_pasted_path_is_typed_kept_and_copied() {
     assert!(ui.paste("/bin/ls\n"));
     assert_eq!(
         ui.sent(),
-        [Intent::SetLaunchDraft {
+        [Request::Tui(tui::Intent::SetLaunchDraft {
             text: "/bin/ls".into()
-        }]
+        })]
     );
 
     ui.set(Props {
@@ -301,18 +338,21 @@ fn mounted_a_pasted_path_is_typed_kept_and_copied() {
         ..empty.clone()
     });
     assert!(ui.press(KeyCode::Enter));
-    assert_eq!(ui.sent(), [Intent::FinishLaunchEdit { keep: true }]);
+    assert_eq!(
+        ui.sent(),
+        [Request::Tui(tui::Intent::FinishLaunchEdit { keep: true })]
+    );
 
     ui.set(Props {
-        launch: app::launch::spec("/bin/ls", &[] as &[&str], None, &[] as &[&str]).unwrap(),
+        launch: support::spec("/bin/ls", &[] as &[&str], None, &[] as &[&str]).unwrap(),
         ..empty
     });
     assert!(ui.press(KeyCode::Char('y')));
     assert_eq!(
         ui.sent(),
-        [Intent::Copy {
+        [Request::App(Intent::Copy {
             text: "/bin/ls".into()
-        }]
+        })]
     );
 }
 
@@ -324,17 +364,17 @@ fn mounted_a_field_is_selected_edited_and_kept() {
     assert!(ui.press(KeyCode::Char('j')));
     assert_eq!(
         ui.sent(),
-        [Intent::SelectLaunchField {
+        [Request::Tui(tui::Intent::SelectLaunchField {
             field: LaunchField::Args
-        }]
+        })]
     );
     ui.set(props(LaunchField::Args, None));
     assert!(ui.press(KeyCode::Enter));
     assert_eq!(
         ui.sent(),
-        [Intent::EditLaunch {
+        [Request::Tui(tui::Intent::EditLaunch {
             field: LaunchField::Args
-        }]
+        })]
     );
 
     // Each key sends the whole text so far, from the draft in the props.
@@ -342,7 +382,12 @@ fn mounted_a_field_is_selected_edited_and_kept() {
     ui.set(props(LaunchField::Args, Some(&draft)));
     let type_key = |code, now: &str| {
         assert!(ui.press(code));
-        assert_eq!(ui.sent(), [Intent::SetLaunchDraft { text: now.into() }]);
+        assert_eq!(
+            ui.sent(),
+            [Request::Tui(tui::Intent::SetLaunchDraft {
+                text: now.into()
+            })]
+        );
         ui.set(props(LaunchField::Args, Some(now)));
     };
     while draft.pop().is_some() {
@@ -353,13 +398,16 @@ fn mounted_a_field_is_selected_edited_and_kept() {
         type_key(KeyCode::Char(c), &draft.clone());
     }
     assert!(ui.press(KeyCode::Enter));
-    assert_eq!(ui.sent(), [Intent::FinishLaunchEdit { keep: true }]);
+    assert_eq!(
+        ui.sent(),
+        [Request::Tui(tui::Intent::FinishLaunchEdit { keep: true })]
+    );
 }
 
 #[test]
 fn a_field_too_long_for_the_panel_shows_its_end() {
     let long = Props {
-        launch: app::launch::spec(
+        launch: support::spec(
             "/a/very/long/path/to/somewhere/deep/demo-target",
             &[] as &[&str],
             None,

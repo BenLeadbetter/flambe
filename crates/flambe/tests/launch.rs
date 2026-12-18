@@ -10,10 +10,11 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use flambe_app as app;
+use flambe_core as core;
 use flambe_remote as remote;
+use flambe_tui as tui;
 
-use app::Intent;
+use core::Intent;
 use remote::Client;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -223,8 +224,8 @@ async fn a_launched_program_is_traced_from_its_first_call_to_its_exit() {
 
     // What it recorded can be looked at after it has gone.
     client
-        .intent(Intent::Focus {
-            pane: app::Pane::Timeline,
+        .intent(tui::Intent::Focus {
+            pane: tui::model::Pane::Timeline,
         })
         .await
         .unwrap();

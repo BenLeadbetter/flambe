@@ -16,13 +16,18 @@
 
 use std::sync::{Arc, Mutex};
 
+use flambe_core as core;
+
 use crate::{
-    Module, ModuleMap, ProbeCost, ResolvedFrame, RunState, Session, StackRef, ThreadId,
-    ThreadIdSpace,
+    Module, ModuleMap, ResolvedFrame, Session,
     backend::{
-        AcquisitionError, Backend, BackendInfo, Capabilities, DrainReport, EventSink, FunctionSpec,
-        InstrumentedFunction, ProbeId, RawEvent, Result, SchedulingFidelity,
+        AcquisitionError, Backend, DrainReport, EventSink, FunctionSpec, InstrumentedFunction,
+        RawEvent, Result,
     },
+};
+use core::{
+    BackendInfo, Capabilities, ProbeCost, ProbeId, RunState, SchedulingFidelity, StackRef,
+    ThreadId, ThreadIdSpace,
 };
 
 /// Base of the fake target's only module.

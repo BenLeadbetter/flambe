@@ -21,6 +21,7 @@ memmap2 = { workspace = true }
 rustc-demangle = { workspace = true }
 cpp_demangle = { workspace = true }
 strum = { workspace = true }
+flambe-core = { workspace = true }
 flambe-walk = { workspace = true }
 flambe-flat = { workspace = true, features = ["serde"] }
 
@@ -38,6 +39,9 @@ testing = []
 [dev-dependencies]
 # NOTE: the crate depends on itself so its own integration tests get `testing`.
 flambe-acquisition = { path = ".", features = ["testing"] }
+# NOTE: for `flambe_core::testing`'s fixture captures, which
+# `tests/fixtures.rs` holds to what a session makes of the same script.
+flambe-core = { workspace = true, features = ["testing"] }
 tracing-subscriber = "0.3"
 criterion = { workspace = true }
 

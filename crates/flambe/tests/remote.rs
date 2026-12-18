@@ -9,10 +9,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use flambe_app as app;
+use flambe_core as core;
 use flambe_remote as remote;
+use flambe_tui as tui;
 
-use app::Intent;
+use core::Intent;
 use remote::Client;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -184,8 +185,8 @@ async fn serve_records_and_freezes_a_live_process_by_remote_control() {
 
     // A remote focus change lands on the model, as `T` does.
     client
-        .intent(Intent::Focus {
-            pane: app::Pane::Timeline,
+        .intent(tui::Intent::Focus {
+            pane: tui::model::Pane::Timeline,
         })
         .await
         .unwrap();
@@ -197,7 +198,7 @@ async fn serve_records_and_freezes_a_live_process_by_remote_control() {
     // A remote zoom is kept on the grid and a step, as a key's is.
     client
         .intent(Intent::SetViewport {
-            viewport: app::viewport::Viewport::At {
+            viewport: core::viewport::Viewport::At {
                 start: Duration::from_millis(47),
                 per_column: Duration::from_millis(9),
             },
@@ -631,8 +632,8 @@ async fn callers_chosen_from_a_calls_stack_are_traced_in_the_next_recording() {
     // Both chosen from the stack as one range, as the tab's `j`, `J` then `i`
     // would.
     client
-        .intent(Intent::Focus {
-            pane: app::Pane::CallStack,
+        .intent(tui::Intent::Focus {
+            pane: tui::model::Pane::CallStack,
         })
         .await
         .unwrap();

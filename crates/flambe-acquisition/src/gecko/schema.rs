@@ -12,7 +12,7 @@
 //! Not merely because it is current. Version 71 moved `stackTable`,
 //! `frameTable`, `funcTable` and `stringArray` out of each thread and into one
 //! profile-global [`Shared`] object — which is exactly the shape of
-//! [`Tables`](crate::capture::Tables). Flambé interns strings, functions and
+//! [`Tables`](flambe_core::capture::Tables). Flambé interns strings, functions and
 //! stacks once per capture, not once per thread, so an older per-thread-table
 //! version would mean splitting one interner into N and reconciling them on the
 //! way back. The alignment is the reason for the choice.
@@ -128,7 +128,7 @@ pub struct FlambeMeta {
     /// `shared.funcTable`.
     ///
     /// This is part of a function's identity (see
-    /// [`FunctionTable`](crate::intern::FunctionTable)), so it has to come back.
+    /// [`FunctionTable`](flambe_core::intern::FunctionTable)), so it has to come back.
     /// The standard place for it is `frameTable.address`, but in v71 an address
     /// only counts when it comes with a `lib`, and Flambé writes no libs, so
     /// the offset goes here instead.

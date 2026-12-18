@@ -5,12 +5,12 @@ mod support;
 
 use crossterm::event::KeyCode;
 
-use flambe_acquisition as acquisition;
-use flambe_app as app;
+use flambe_core as core;
 use flambe_tui as tui;
 
-use acquisition::testing::Scripted;
+use core::testing::Scripted;
 use tui::Component;
+use tui::State;
 use tui::inspector::{Inspector, Props};
 
 use support::harness::Harness;
@@ -25,7 +25,7 @@ const NAME: &str = "com.example.render-pipeline.worker";
 /// calls 0x20 from 100 to 600 ms, which calls 0x40 from 200 to 400 ms.
 /// Thread 515, unnamed, returns from 0x40 at 300 ms without having entered it
 /// in the capture.
-fn called() -> app::Model {
+fn called() -> State {
     let script = vec![
         Scripted::ThreadName {
             thread: 259,
@@ -34,7 +34,7 @@ fn called() -> app::Model {
         Scripted::ThreadState {
             thread: 259,
             timestamp: 0,
-            state: acquisition::RunState::Running,
+            state: core::RunState::Running,
         },
         Scripted::Enter(0, 259, 100 * MS),
         Scripted::Enter(1, 259, 200 * MS),
@@ -44,28 +44,22 @@ fn called() -> app::Model {
         Scripted::ThreadState {
             thread: 259,
             timestamp: 999 * MS,
-            state: acquisition::RunState::Running,
+            state: core::RunState::Running,
         },
     ];
     recorded_with(&[0x20, 0x40], script, 0, true)
 }
 
-fn call(thread: u32, depth: usize, index: usize) -> acquisition::CallRef {
-    acquisition::CallRef {
-        thread: acquisition::ThreadId(thread),
+fn call(thread: u32, depth: usize, index: usize) -> core::CallRef {
+    core::CallRef {
+        thread: core::ThreadId(thread),
         depth,
         index,
     }
 }
 
-fn selecting(call: acquisition::CallRef) -> app::Model {
-    apply(
-        called(),
-        [app::Action::SelectCall {
-            call: Some(call),
-            viewport: None,
-        }],
-    )
+fn selecting(call: core::CallRef) -> State {
+    apply(called(), [support::select(call, None)])
 }
 
 fn screen(props: &Props, width: u16, height: u16) -> String {
@@ -81,7 +75,7 @@ fn props_are_the_capture_and_the_selection() {
     assert_eq!(props.selected, Some(call(259, 1, 0)));
     assert!(props.capture.is_some());
     assert_eq!(
-        support::props::inspector(&app::Model::default()),
+        support::props::inspector(&State::default()),
         Props::default()
     );
 }
@@ -185,7 +179,7 @@ fn an_unnamed_thread_is_its_id_and_a_half_seen_call_runs_to_the_capture_edge() {
 fn it_takes_no_keys() {
     let model = apply(
         selecting(call(259, 1, 0)),
-        [app::Action::Focus(app::Pane::Timeline)],
+        [support::focus(tui::model::Pane::Timeline)],
     );
     let props = support::props::inspector(&model);
     for code in [
@@ -212,10 +206,7 @@ fn mounted_it_follows_the_selection_as_its_props_change() {
 
     ui.set(support::props::inspector(&support::apply(
         called(),
-        [app::Action::SelectCall {
-            call: Some(call(259, 0, 0)),
-            viewport: None,
-        }],
+        [support::select(call(259, 0, 0), None)],
     )));
     let drawn = text(&ui.draw(50, 12));
     assert!(drawn.contains("fake+0x20"), "{drawn}");

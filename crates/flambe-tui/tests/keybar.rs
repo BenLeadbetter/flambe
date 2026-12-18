@@ -4,12 +4,13 @@ mod support;
 
 use crossterm::event::{KeyCode, KeyModifiers};
 
-use flambe_app as app;
+use flambe_core as core;
 use flambe_tui as tui;
 
-use app::Pane;
 use tui::Component;
+use tui::Request;
 use tui::keybar::{KeyBar, KeyBarAction, Props};
+use tui::model::Pane;
 
 use support::{buffer, press, row, with_kind};
 
@@ -67,15 +68,18 @@ fn holding_space_does_not_toggle_again() {
 #[test]
 fn its_actions_are_the_intents_of_the_same_name() {
     assert_eq!(
-        app::Intent::from(KeyBarAction::ToggleRecording),
-        app::Intent::ToggleRecording
+        Request::from(KeyBarAction::ToggleRecording),
+        Request::App(core::Intent::ToggleRecording)
     );
-    assert_eq!(app::Intent::from(KeyBarAction::Quit), app::Intent::Quit);
     assert_eq!(
-        app::Intent::from(KeyBarAction::Focus(Pane::Timeline)),
-        app::Intent::Focus {
+        Request::from(KeyBarAction::Quit),
+        Request::App(core::Intent::Quit)
+    );
+    assert_eq!(
+        Request::from(KeyBarAction::Focus(Pane::Timeline)),
+        Request::Tui(tui::Intent::Focus {
             pane: Pane::Timeline
-        }
+        })
     );
 }
 
@@ -191,13 +195,14 @@ fn the_bar_lists_what_the_keys_do_now() {
 /// keys reach the context as intents.
 #[test]
 fn mounted_it_lists_the_keys_of_whichever_pane_has_the_focus() {
-    use app::{Action, Intent, Model};
+    use core::Intent;
     use support::harness::Harness;
+    use tui::State;
 
-    let ui = Harness::<KeyBar>::new(support::props::keys(&Model::default()));
+    let ui = Harness::<KeyBar>::new(support::props::keys(&State::default()));
     assert!(row(&ui.draw(100, 1), 0).contains("[T] timeline"));
 
-    let model = support::apply(Model::default(), [Action::Focus(Pane::Timeline)]);
+    let model = support::apply(State::default(), [support::focus(Pane::Timeline)]);
     ui.set(support::props::keys(&model));
     let drawn = row(&ui.draw(100, 1), 0);
     assert!(drawn.contains("[B] symbols"), "{drawn}");
@@ -209,10 +214,10 @@ fn mounted_it_lists_the_keys_of_whichever_pane_has_the_focus() {
     assert_eq!(
         sent,
         [
-            Intent::Focus {
+            Request::Tui(tui::Intent::Focus {
                 pane: Pane::Browser
-            },
-            Intent::ToggleRecording
+            }),
+            Request::App(Intent::ToggleRecording)
         ]
     );
     ui.set(support::props::keys(&support::then(model, sent)));
@@ -234,7 +239,10 @@ fn capital_p_shows_the_launch_panel_and_x_kills() {
         on(KeyCode::Char('X'), KeyModifiers::SHIFT),
         Some(KeyBarAction::Kill)
     );
-    assert_eq!(app::Intent::from(KeyBarAction::Kill), app::Intent::Kill);
+    assert_eq!(
+        Request::from(KeyBarAction::Kill),
+        Request::App(core::Intent::Kill)
+    );
 }
 
 #[test]
@@ -271,6 +279,14 @@ fn the_bar_says_space_runs_or_runs_again_and_x_kills() {
         ..Props::default()
     });
     assert!(panel.contains("[jk] field  [enter] edit"), "{panel}");
+    let locked = bar(Props {
+        attached: true,
+        launch_locked: true,
+        focus: Pane::Launch,
+        ..Props::default()
+    });
+    assert!(locked.contains("[jk] field  [y] copy"), "{locked}");
+    assert!(!locked.contains("[enter] edit"), "{locked}");
     let typing = bar(Props {
         editing_launch: true,
         ..Props::default()

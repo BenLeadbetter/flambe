@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 rpds = { workspace = true }
+flambe-core = { workspace = true }
 flambe-acquisition = { workspace = true }
 uniflow = { workspace = true }
 tokio = { workspace = true }

@@ -1,6 +1,6 @@
 //! A component mounted exactly as its parent mounts it: on a reader of props
 //! the test holds in a `uniflow::State`, with a context that records the
-//! intents it dispatches.
+//! requests it dispatches.
 //!
 //! This is the whole of a component's boundary. It sees nothing but its props,
 //! and asks for nothing but intents, so a test gives it props and checks what
@@ -11,16 +11,14 @@
 //! let ui = Harness::<Timeline>::new(frozen());
 //! ui.draw(67, 12);
 //! assert!(ui.press(KeyCode::Char('+')));
-//! assert_eq!(ui.sent(), [Intent::SetViewport { viewport: expected }]);
+//! assert_eq!(ui.sent(), [Request::App(Intent::SetViewport { viewport: expected })]);
 //! ```
 
 use std::sync::{Arc, Mutex, Once};
 
-use flambe_app as app;
 use flambe_tui as tui;
 
-use app::Intent;
-use tui::{Component, Mounted};
+use tui::{Component, Mounted, Request};
 
 use super::press;
 
@@ -37,14 +35,14 @@ pub fn init() {
     });
 }
 
-/// A context that keeps every intent dispatched into it, in order.
+/// A context that keeps every request dispatched into it, in order.
 ///
 /// uniflow's `Context` is made only by a store, so this is a store that
-/// reduces nothing and writes each intent down.
+/// reduces nothing and writes each request down.
 pub struct Sent {
     // NOTE: held so its channel stays open: the context sends into it.
-    store: uniflow::Store<(), Intent>,
-    log: Arc<Mutex<Vec<Intent>>>,
+    store: uniflow::Store<(), Request>,
+    log: Arc<Mutex<Vec<Request>>>,
 }
 
 impl Sent {
@@ -52,19 +50,19 @@ impl Sent {
         init();
         let log = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&log);
-        let store = uniflow::Store::new((), move |(), intent: Intent| {
-            sink.lock().expect("log").push(intent);
+        let store = uniflow::Store::new((), move |(), request: Request| {
+            sink.lock().expect("log").push(request);
         });
         Sent { store, log }
     }
 
-    pub fn context(&self) -> uniflow::Context<Intent> {
+    pub fn context(&self) -> uniflow::Context<Request> {
         self.store.context()
     }
 
     /// Everything dispatched since the last call. Runs the executor first, so
     /// what was sent has arrived.
-    pub fn take(&self) -> Vec<Intent> {
+    pub fn take(&self) -> Vec<Request> {
         uniflow::manual_spawner::step();
         std::mem::take(&mut *self.log.lock().expect("log"))
     }
@@ -102,8 +100,8 @@ impl<C: Component> Harness<C> {
         C::Props::clone(&self.mounted.props())
     }
 
-    /// The intents dispatched since the last call.
-    pub fn sent(&self) -> Vec<Intent> {
+    /// The requests dispatched since the last call.
+    pub fn sent(&self) -> Vec<Request> {
         self.sent.take()
     }
 

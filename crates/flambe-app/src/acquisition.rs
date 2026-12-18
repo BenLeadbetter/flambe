@@ -22,10 +22,11 @@ use std::time::{Duration, Instant};
 use futures::channel::oneshot;
 
 use flambe_acquisition as acquisition;
+use flambe_core as core;
 
 use acquisition::AcquisitionError;
 
-use crate::model::{Function, Target, TargetKind};
+use core::model::{Function, Target, TargetKind};
 
 /// How often, with nothing recording, the thread checks that a launched
 /// target is still there: no drain would notice it go.
@@ -35,12 +36,9 @@ const WATCH_INTERVAL: Duration = Duration::from_millis(100);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Placed {
     /// On the live target, at `address`.
-    On {
-        probe: acquisition::ProbeId,
-        address: u64,
-    },
+    On { probe: core::ProbeId, address: u64 },
     /// Waiting for its module to load (issue #18).
-    Waiting(acquisition::ProbeId),
+    Waiting(core::ProbeId),
 }
 
 /// Looking a process up by name, which the binary does before it attaches.
@@ -55,11 +53,8 @@ pub type Connector =
 
 /// How a program is launched. [`Session::launch`](flambe_acquisition::Session::launch)
 /// in the binary; a session over `FakeBackend::launched` in tests.
-pub type Launcher = Arc<
-    dyn Fn(&acquisition::LaunchSpec) -> Result<acquisition::Session, AcquisitionError>
-        + Send
-        + Sync,
->;
+pub type Launcher =
+    Arc<dyn Fn(&core::LaunchSpec) -> Result<acquisition::Session, AcquisitionError> + Send + Sync>;
 
 /// An acquisition failure, as the model will show it. Errors are transient, but
 /// these go straight into a `Notice`, so the message is an `Arc<str>` from the
@@ -73,7 +68,7 @@ pub enum Failure {
     /// back frozen, with everything drained before the end.
     Ended {
         message: Arc<str>,
-        capture: Option<Arc<acquisition::Capture>>,
+        capture: Option<Arc<core::Capture>>,
         why: Ended,
     },
 }
@@ -91,10 +86,10 @@ pub enum Ended {
 /// One drain of the capture being recorded.
 #[derive(Debug, Clone)]
 pub struct Polled {
-    pub capture: Arc<acquisition::Capture>,
+    pub capture: Arc<core::Capture>,
     /// Probes that were waiting for their module and went on as it loaded,
     /// since the last poll, with their addresses.
-    pub placed: Vec<(acquisition::ProbeId, u64)>,
+    pub placed: Vec<(core::ProbeId, u64)>,
 }
 
 /// Where a function asked for went, or why it could not go on.
@@ -105,7 +100,7 @@ pub type Placement = (Function, Result<Placed, Arc<str>>);
 pub struct Launched {
     pub target: Target,
     /// The capture started before it ran.
-    pub capture: acquisition::CaptureId,
+    pub capture: core::CaptureId,
     /// Where each function asked for went, or why it could not.
     pub placed: Arc<[Placement]>,
 }
@@ -118,13 +113,13 @@ enum Request {
         reply: Reply<Target>,
     },
     Start {
-        reply: Reply<acquisition::CaptureId>,
+        reply: Reply<core::CaptureId>,
     },
     Poll {
         reply: Reply<Option<Polled>>,
     },
     Freeze {
-        reply: Reply<Arc<acquisition::Capture>>,
+        reply: Reply<Arc<core::Capture>>,
     },
     MainModule {
         reply: Reply<acquisition::Module>,
@@ -134,19 +129,19 @@ enum Request {
         reply: Reply<Placed>,
     },
     Uninstrument {
-        probe: acquisition::ProbeId,
+        probe: core::ProbeId,
         reply: Reply<()>,
     },
     Detach {
         reply: oneshot::Sender<()>,
     },
     Launch {
-        spec: acquisition::LaunchSpec,
+        spec: core::LaunchSpec,
         functions: Vec<Function>,
         reply: Reply<Launched>,
     },
     Kill {
-        reply: Reply<Option<Arc<acquisition::Capture>>>,
+        reply: Reply<Option<Arc<core::Capture>>>,
     },
     /// Answered once the session ends: with how, if it went while nothing
     /// was recording, which only this notices; with `Ok` if anything else let
@@ -199,7 +194,7 @@ impl Acquisition {
     /// capture, then let it run.
     pub async fn launch(
         &self,
-        spec: acquisition::LaunchSpec,
+        spec: core::LaunchSpec,
         functions: Vec<Function>,
     ) -> Result<Launched, Failure> {
         self.ask(|reply| Request::Launch {
@@ -211,7 +206,7 @@ impl Acquisition {
     }
 
     /// Kill the program Flambé launched, freezing what it recorded.
-    pub async fn kill(&self) -> Result<Option<Arc<acquisition::Capture>>, Failure> {
+    pub async fn kill(&self) -> Result<Option<Arc<core::Capture>>, Failure> {
         self.ask(|reply| Request::Kill { reply }).await
     }
 
@@ -226,7 +221,7 @@ impl Acquisition {
         self.ask(|reply| Request::Attach { pid, reply }).await
     }
 
-    pub async fn start(&self) -> Result<acquisition::CaptureId, Failure> {
+    pub async fn start(&self) -> Result<core::CaptureId, Failure> {
         self.ask(|reply| Request::Start { reply }).await
     }
 
@@ -235,7 +230,7 @@ impl Acquisition {
         self.ask(|reply| Request::Poll { reply }).await
     }
 
-    pub async fn freeze(&self) -> Result<Arc<acquisition::Capture>, Failure> {
+    pub async fn freeze(&self) -> Result<Arc<core::Capture>, Failure> {
         self.ask(|reply| Request::Freeze { reply }).await
     }
 
@@ -253,7 +248,7 @@ impl Acquisition {
     }
 
     /// Remove a probe from the instrumented set.
-    pub async fn uninstrument(&self, probe: acquisition::ProbeId) -> Result<(), Failure> {
+    pub async fn uninstrument(&self, probe: core::ProbeId) -> Result<(), Failure> {
         self.ask(|reply| Request::Uninstrument { probe, reply })
             .await
     }
@@ -438,7 +433,9 @@ fn run(connector: Connector, launcher: Launcher, inbox: mpsc::Receiver<Request>)
             }
             Request::Instrument { function, reply } => {
                 let result = in_session(&mut attached, |session| {
-                    session.instrument_when_loaded(&function.spec()).map(placed)
+                    session
+                        .instrument_when_loaded(&acquisition::FunctionSpec::from(&function))
+                        .map(placed)
                 });
                 let _ = reply.send(settle(&mut attached, result, "could not instrument"));
             }
@@ -516,7 +513,7 @@ fn launch(
     launcher: &Launcher,
     attached: &mut Attached,
     polls: &mut PollTimes,
-    spec: &acquisition::LaunchSpec,
+    spec: &core::LaunchSpec,
     functions: Vec<Function>,
 ) -> Result<Launched, Failure> {
     if attached.is_some() {
@@ -557,7 +554,7 @@ fn launch(
 /// go on.
 fn place_all(
     session: &mut acquisition::Session,
-    spec: &acquisition::LaunchSpec,
+    spec: &core::LaunchSpec,
     functions: Vec<Function>,
 ) -> Vec<Placement> {
     let main = main_module_alias(session, spec);
@@ -565,12 +562,13 @@ fn place_all(
         .into_iter()
         .map(|function| {
             let spec = match &main {
-                Some((file, main)) if function.module == *file => Function {
-                    module: Arc::clone(main),
-                    ..function.clone()
+                Some((file, main)) if function.module == *file => {
+                    acquisition::FunctionSpec::from(&Function {
+                        module: Arc::clone(main),
+                        ..function.clone()
+                    })
                 }
-                .spec(),
-                _ => function.spec(),
+                _ => acquisition::FunctionSpec::from(&function),
             };
             let result = session
                 .instrument_when_loaded(&spec)
@@ -585,7 +583,7 @@ fn place_all(
 /// file's and the module's: functions chosen from the file are the module's.
 fn main_module_alias(
     session: &acquisition::Session,
-    spec: &acquisition::LaunchSpec,
+    spec: &core::LaunchSpec,
 ) -> Option<(Arc<str>, Arc<str>)> {
     let path = std::fs::canonicalize(&*spec.program).ok()?;
     let file: Arc<str> = path.file_name()?.to_string_lossy().into();
@@ -602,7 +600,7 @@ fn main_module_alias(
 fn kill(
     attached: &mut Attached,
     polls: &mut PollTimes,
-) -> Result<Option<Arc<acquisition::Capture>>, Failure> {
+) -> Result<Option<Arc<core::Capture>>, Failure> {
     let result = in_session(attached, |session| session.kill());
     settle(attached, result, "could not kill the launched program")?;
     let Some((mut session, span)) = attached.take() else {

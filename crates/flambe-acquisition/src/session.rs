@@ -17,18 +17,24 @@ use flambe_flat as flat;
 
 use flat::{FlatMap, FlatSet};
 
+use flambe_core as core;
+
 use crate::{
     backend::{
-        AcquisitionError, Backend, BackendInfo, DrainReport, EventSink, FunctionSpec,
-        InstrumentedFunction, LaunchSpec, ProbeId, RawEvent, Result,
+        AcquisitionError, Backend, DrainReport, EventSink, FunctionSpec, InstrumentedFunction,
+        RawEvent, Result,
     },
+    clock,
+    symbols::{Module, ModuleMap, ResolvedFrame, SymbolIndex},
+};
+use core::{
+    backend::{BackendInfo, LaunchSpec, ProbeId},
     callers::{Callers, StackRef},
     callindex::CallIndex,
     capture::{Capture, CaptureId, CaptureMeta, Recorder, RecorderCounters},
-    clock::{self, Nanos},
+    clock::Nanos,
     event::{Event, EventKind},
     intern::{FuncId, Function, StackId, Symbol},
-    symbols::{Module, ModuleMap, ResolvedFrame, SymbolIndex},
     thread::ThreadId,
 };
 
@@ -615,7 +621,7 @@ impl Session {
     /// Stop recording and publish the final capture.
     ///
     /// This is when the stacks of the capture's calls are interned, from what
-    /// the probes sent (see [`crate::callers`]): every call's stack has arrived
+    /// the probes sent (see [`flambe_core::callers`]): every call's stack has arrived
     /// by the last drain, which a drain during recording cannot promise.
     pub fn freeze(&mut self) -> Result<Arc<Capture>> {
         self.backend.stop()?;

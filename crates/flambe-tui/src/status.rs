@@ -5,8 +5,7 @@ use std::sync::Arc;
 
 use ratatui::text::Span;
 
-use flambe_acquisition as acquisition;
-use flambe_app as app;
+use flambe_core as core;
 
 use crate::component::{Component, NoAction};
 
@@ -14,9 +13,9 @@ pub struct StatusLine;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Props {
-    pub phase: app::Phase,
-    pub target: Option<app::Target>,
-    pub capture: Option<Arc<acquisition::Capture>>,
+    pub phase: core::Phase,
+    pub target: Option<core::Target>,
+    pub capture: Option<Arc<core::Capture>>,
 }
 
 impl Component for StatusLine {
@@ -39,26 +38,26 @@ impl Component for StatusLine {
 /// The status, then the dropped-events warning if there is one.
 pub fn line(props: &Props) -> ratatui::text::Line<'static> {
     let process = match (&props.target, props.phase) {
-        (Some(t), _) if t.kind == app::TargetKind::Launched => {
+        (Some(t), _) if t.kind == core::TargetKind::Launched => {
             format!("Process: {} ({}, launched)", t.pid, t.backend.name)
         }
         (Some(t), _) => format!("Process: {} ({})", t.pid, t.backend.name),
-        (None, app::Phase::Attaching { pid }) => format!("Process: attaching to {pid}…"),
-        (None, app::Phase::Launching) => "Process: launching…".to_string(),
-        (None, app::Phase::Exited { pid }) => format!("Process: {pid} exited"),
+        (None, core::Phase::Attaching { pid }) => format!("Process: attaching to {pid}…"),
+        (None, core::Phase::Launching) => "Process: launching…".to_string(),
+        (None, core::Phase::Exited { pid }) => format!("Process: {pid} exited"),
         (None, _) => "Process: none".to_string(),
     };
     let recording = match props.phase {
-        app::Phase::Recording { .. } => Span::styled(
+        core::Phase::Recording { .. } => Span::styled(
             "Recording: ON",
             ratatui::style::Style::default()
                 .fg(ratatui::style::Color::Red)
                 .add_modifier(ratatui::style::Modifier::BOLD),
         ),
-        app::Phase::Starting => Span::raw("Recording: starting…"),
-        app::Phase::Freezing => Span::raw("Recording: freezing…"),
-        app::Phase::Detaching => Span::raw("Detaching…"),
-        app::Phase::Killing => Span::raw("Killing…"),
+        core::Phase::Starting => Span::raw("Recording: starting…"),
+        core::Phase::Freezing => Span::raw("Recording: freezing…"),
+        core::Phase::Detaching => Span::raw("Detaching…"),
+        core::Phase::Killing => Span::raw("Killing…"),
         _ => Span::raw("Recording: OFF"),
     };
 

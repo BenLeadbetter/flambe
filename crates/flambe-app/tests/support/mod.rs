@@ -4,9 +4,9 @@
 use std::sync::Arc;
 
 use flambe_acquisition as acquisition;
-use flambe_app as app;
+use flambe_core as core;
 
-use app::Target;
+use core::Target;
 
 /// Three polled thread states on one thread: enough for a capture to have a
 /// span and a thread, and a count a test can check exactly.
@@ -15,7 +15,7 @@ pub fn three_states() -> Vec<acquisition::testing::Scripted> {
         .map(|i| acquisition::testing::Scripted::ThreadState {
             thread: 259,
             timestamp: 1_000 + i * 1_000,
-            state: acquisition::RunState::Running,
+            state: core::RunState::Running,
         })
         .collect()
 }
@@ -28,12 +28,12 @@ pub fn target(session: &acquisition::Session) -> Target {
     Target {
         pid: session.pid(),
         backend: session.backend_info().clone(),
-        kind: app::TargetKind::Attached,
+        kind: core::TargetKind::Attached,
     }
 }
 
 /// A recording session, plus the snapshot from its first poll.
-pub fn recording() -> (acquisition::Session, Arc<acquisition::Capture>) {
+pub fn recording() -> (acquisition::Session, Arc<core::Capture>) {
     let mut session = session();
     session.start_capture().expect("start");
     let snapshot = session.poll().expect("poll");

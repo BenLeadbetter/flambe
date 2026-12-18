@@ -3,7 +3,7 @@
 //! A [`Window`] is the `<------ selected window ------>` of the interaction
 //! sketch: a time range and a set of threads. Every projection in this crate —
 //! [`calls`](crate::calls::calls), [`function_stats`](crate::capture::function_stats),
-//! [`CallTree`](crate::calltree::CallTree), the Gecko exporter — takes one, so
+//! `flambe-acquisition`'s `CallTree`, the Gecko exporter — takes one, so
 //! "zoom in" and "select this thread" are one concept applied uniformly rather
 //! than a parameter each projection invents for itself.
 //!

@@ -11,6 +11,15 @@ Its structure is the part of Flambé that is hardest to change later, so these r
 load-bearing. The crate is spelt `flambe-acquisition` on disk; match that rather than
 correcting it.
 
+The values it produces are `flambe-core`'s, not its own: the event and capture model
+(`Event`, `EventLog`, `Capture`, the `Recorder` that writes one, interning, the call and
+state indexes) and the projections over a capture live in `flambe-core`, so a crate can
+read a capture without depending on acquisition. Acquisition keeps the services: the
+`Backend` trait and backends, `Session` and its ingest, symbols, the call tree and the
+formats. `flambe_core::testing` writes fixture captures for crates that cannot run a
+session; `tests/fixtures.rs` here holds them to what a session makes of the same script,
+so a change to how a session records a capture must be mirrored there.
+
 ## Every event is on one timeline
 
 Instrumentation events and polled thread states are `EventKind`s in one event stream,

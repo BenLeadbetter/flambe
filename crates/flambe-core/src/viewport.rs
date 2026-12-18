@@ -37,7 +37,7 @@
 
 use std::time::Duration;
 
-use flambe_acquisition as acquisition;
+use crate::{clock::Nanos, lanes::TimeScale};
 
 /// The zoom a recording starts at.
 // TODO: a setting, once Flambé has a configuration (issue #23).
@@ -115,7 +115,7 @@ fn from_nanos(n: u128) -> Duration {
 ///
 /// ```
 /// use std::time::Duration;
-/// use flambe_app::viewport::step;
+/// use flambe_core::viewport::step;
 ///
 /// assert_eq!(step(Duration::from_millis(10)), Duration::from_millis(10));
 /// assert_eq!(step(Duration::from_millis(3)), Duration::from_millis(2));
@@ -144,7 +144,7 @@ impl Viewport {
     ///
     /// ```
     /// use std::time::Duration;
-    /// use flambe_app::viewport::Viewport;
+    /// use flambe_core::viewport::Viewport;
     ///
     /// let ms = Duration::from_millis;
     /// let snapped = Viewport::At { start: ms(47), per_column: ms(9) }.snapped();
@@ -174,7 +174,7 @@ impl Viewport {
     ///
     /// ```
     /// use std::time::Duration;
-    /// use flambe_app::viewport::{Resolved, Viewport};
+    /// use flambe_core::viewport::{Resolved, Viewport};
     ///
     /// let ms = Duration::from_millis;
     /// // 1.5 s over 100 columns: 10 ms is too fine, 20 ms fits.
@@ -224,7 +224,7 @@ impl Resolved {
     ///
     /// ```
     /// use std::time::Duration;
-    /// use flambe_app::viewport::Resolved;
+    /// use flambe_core::viewport::Resolved;
     ///
     /// let ms = Duration::from_millis;
     /// let at = |start| Resolved { start, per_column: ms(10), columns: 50, lead: 0 };
@@ -243,7 +243,7 @@ impl Resolved {
     ///
     /// ```
     /// use std::time::Duration;
-    /// use flambe_app::viewport::Resolved;
+    /// use flambe_core::viewport::Resolved;
     ///
     /// let ms = Duration::from_millis;
     /// let view = Resolved { start: ms(70), per_column: ms(10), columns: 50, lead: 0 }.led(18);
@@ -264,7 +264,7 @@ impl Resolved {
     ///
     /// ```
     /// use std::time::Duration;
-    /// use flambe_app::viewport::Resolved;
+    /// use flambe_core::viewport::Resolved;
     ///
     /// let view = Resolved {
     ///     start: Duration::from_micros(30),
@@ -276,10 +276,10 @@ impl Resolved {
     /// assert_eq!(scale.range(), (1_030_000, 1_069_999));
     /// assert_eq!((scale.start_of(1), scale.end_of(1)), (1_040_000, 1_049_999));
     /// ```
-    pub fn scale(&self, origin: acquisition::Nanos) -> Option<acquisition::TimeScale> {
+    pub fn scale(&self, origin: Nanos) -> Option<TimeScale> {
         let from = u128::from(origin) + nanos(self.first());
         let to = u128::from(origin) + nanos(self.end()) - 1;
-        acquisition::TimeScale::new(
+        TimeScale::new(
             (
                 u64::try_from(from).ok()?,
                 u64::try_from(to).unwrap_or(u64::MAX),
@@ -296,7 +296,7 @@ impl Resolved {
     ///
     /// ```
     /// use std::time::Duration;
-    /// use flambe_app::viewport::{Resolved, Viewport};
+    /// use flambe_core::viewport::{Resolved, Viewport};
     ///
     /// let ms = Duration::from_millis;
     /// let view = Resolved { start: ms(100), per_column: ms(10), columns: 50, lead: 0 };
@@ -329,7 +329,7 @@ impl Resolved {
     ///
     /// ```
     /// use std::time::Duration;
-    /// use flambe_app::viewport::{Resolved, Viewport, Zoom};
+    /// use flambe_core::viewport::{Resolved, Viewport, Zoom};
     ///
     /// let ms = Duration::from_millis;
     /// let view = Resolved { start: ms(0), per_column: ms(10), columns: 100, lead: 0 };
@@ -370,7 +370,7 @@ impl Resolved {
     ///
     /// ```
     /// use std::time::Duration;
-    /// use flambe_app::viewport::{Resolved, Viewport};
+    /// use flambe_core::viewport::{Resolved, Viewport};
     ///
     /// let us = Duration::from_micros;
     /// let view = Resolved { start: us(0), per_column: us(10_000), columns: 100, lead: 0 };
@@ -412,7 +412,7 @@ impl Resolved {
     ///
     /// ```
     /// use std::time::Duration;
-    /// use flambe_app::viewport::{Resolved, Viewport};
+    /// use flambe_core::viewport::{Resolved, Viewport};
     ///
     /// let ms = Duration::from_millis;
     /// // Columns 100–199.

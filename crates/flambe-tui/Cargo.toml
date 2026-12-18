@@ -11,17 +11,19 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-flambe-acquisition = { workspace = true }
-flambe-app = { workspace = true }
+flambe-core = { workspace = true }
 uniflow = { workspace = true }
 ratatui = { workspace = true }
 throbber-widgets-tui = { workspace = true }
 rpds = { workspace = true }
 crossterm = { workspace = true }
+serde = { workspace = true }
+schemars = { workspace = true }
 
 [dev-dependencies]
-flambe-acquisition = { workspace = true, features = ["testing"] }
+flambe-core = { workspace = true, features = ["testing"] }
 criterion = { workspace = true }
+serde_json = { workspace = true }
 
 [[bench]]
 name = "components"

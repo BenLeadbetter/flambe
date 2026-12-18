@@ -92,8 +92,8 @@ impl CallIndex {
     /// ```
     /// # use std::sync::Arc;
     /// # use rpds::VectorSync;
-    /// # use flambe_acquisition::{CaptureMeta, Event, EventKind, Function, ProbeCost, Recorder};
-    /// use flambe_acquisition::{CallRef, Grid, Step, ThreadId};
+    /// # use flambe_core::{CaptureMeta, Event, EventKind, Function, ProbeCost, Recorder};
+    /// use flambe_core::{CallRef, Grid, Step, ThreadId};
     ///
     /// # let mut r = Recorder::new(CaptureMeta {
     /// #     pid: 1, backend: Arc::from("test"), started_at: 0, frozen_at: None,

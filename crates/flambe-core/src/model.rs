@@ -3,7 +3,8 @@
 //! Every field is plain data, an `Arc`, or a persistent structure, so cloning a
 //! [`Model`] is reference-count bumps and comparing one is cheap. The capture in
 //! particular compares by `(id, generation)`, never by its events — see
-//! [`Capture`](flambe_acquisition::Capture)'s `PartialEq`. `tests/value.rs` asserts both properties.
+//! [`Capture`]'s `PartialEq`. `flambe-app`'s `tests/value.rs` asserts both
+//! properties.
 //!
 //! The model is also what remote control reports: it derives `Serialize`, so a
 //! new field reaches remote clients with no further work. A capture serialises
@@ -13,9 +14,15 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use flambe_acquisition as acquisition;
-
-use crate::{browser::Browser, callstack::CallStack, viewport::Viewport};
+use crate::{
+    backend::{BackendInfo, LaunchSpec, ProbeId},
+    browser::Browser,
+    callstack::CallStack,
+    capture::{Capture, CaptureId},
+    functions::FunctionList,
+    navigate::CallRef,
+    viewport::Viewport,
+};
 
 /// Where the attachment and the recording are.
 ///
@@ -37,7 +44,7 @@ pub enum Phase {
     Idle,
     Starting,
     Recording {
-        capture: acquisition::CaptureId,
+        capture: CaptureId,
     },
     Freezing,
     /// Killing a program Flambé launched, and freezing what it recorded.
@@ -67,7 +74,7 @@ impl Phase {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Target {
     pub pid: u32,
-    pub backend: acquisition::BackendInfo,
+    pub backend: BackendInfo,
     pub kind: TargetKind,
 }
 
@@ -126,54 +133,18 @@ pub enum Functions {
     NotLoaded,
     /// Being read from the executable on disk.
     Loading,
-    /// Serialises as a summary: see [`FunctionList`](flambe_acquisition::FunctionList).
-    Loaded(acquisition::FunctionList),
+    /// Serialises as a summary: see [`FunctionList`].
+    Loaded(FunctionList),
     Failed(Arc<str>),
 }
 
 impl Functions {
-    pub fn loaded(&self) -> Option<&acquisition::FunctionList> {
+    pub fn loaded(&self) -> Option<&FunctionList> {
         match self {
             Functions::Loaded(list) => Some(list),
             _ => None,
         }
     }
-}
-
-/// The panes that take keys: one has the focus at a time.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, serde::Deserialize, schemars::JsonSchema,
-)]
-pub enum Pane {
-    /// The thread lanes and the flame chart.
-    Timeline,
-    /// The symbol browser.
-    #[default]
-    Browser,
-    /// The call-stack tab: how the selected call was reached.
-    CallStack,
-    /// The launch panel: the program to run, its arguments, directory and
-    /// environment.
-    Launch,
-}
-
-/// Which of the tabs beside the inspector is shown: the last of them to have
-/// had the focus.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
-pub enum Tab {
-    #[default]
-    Symbols,
-    CallStack,
-    Launch,
-}
-
-/// The launch panel's state: the field selected, and the text being typed
-/// into it.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
-pub struct LaunchPanel {
-    pub field: crate::launch::LaunchField,
-    /// The field's text while it is being edited, `None` when it is not.
-    pub draft: Option<Arc<str>>,
 }
 
 /// A function, by where it is in its module: the same in every run of a
@@ -183,8 +154,7 @@ pub struct LaunchPanel {
 /// It serialises, and displays, as `module+0xoffset`.
 ///
 /// ```
-/// use flambe_acquisition::{FunctionEntry, FunctionList};
-/// use flambe_app::Function;
+/// use flambe_core::{FunctionEntry, FunctionList, model::Function};
 ///
 /// let entry = FunctionEntry { name: "update".into(), address: 0x1_0000_3f5c };
 /// let list = FunctionList::new("demo".into(), vec![entry]).with_base(0x1_0000_0000);
@@ -203,7 +173,7 @@ pub struct Function {
 impl Function {
     /// The function at `address` in `list`, a module's functions as read at
     /// its base.
-    pub fn listed(list: &acquisition::FunctionList, address: u64) -> Function {
+    pub fn listed(list: &FunctionList, address: u64) -> Function {
         Function {
             module: Arc::clone(list.module()),
             offset: address.wrapping_sub(list.base()),
@@ -211,16 +181,8 @@ impl Function {
     }
 
     /// Where it is in `list`, if `list` is its module's.
-    pub fn address_in(&self, list: &acquisition::FunctionList) -> Option<u64> {
+    pub fn address_in(&self, list: &FunctionList) -> Option<u64> {
         (*self.module == **list.module()).then(|| list.base() + self.offset)
-    }
-
-    /// How the acquisition layer names it.
-    pub fn spec(&self) -> acquisition::FunctionSpec {
-        acquisition::FunctionSpec::ModuleOffset {
-            module: Arc::clone(&self.module),
-            offset: self.offset,
-        }
     }
 }
 
@@ -245,16 +207,16 @@ pub enum Probe {
     /// Asked for; the target has not answered yet.
     Adding,
     /// On the live target.
-    On(#[serde(serialize_with = "probe_index")] acquisition::ProbeId),
+    On(#[serde(serialize_with = "probe_index")] ProbeId),
     /// Waiting for its module to load, and goes on as it does (issue #18).
-    Waiting(#[serde(serialize_with = "probe_index")] acquisition::ProbeId),
+    Waiting(#[serde(serialize_with = "probe_index")] ProbeId),
     /// Asked to come off; the target has not answered yet.
-    Removing(#[serde(serialize_with = "probe_index")] acquisition::ProbeId),
+    Removing(#[serde(serialize_with = "probe_index")] ProbeId),
 }
 
 impl Probe {
     /// The probe on the target, placed or waiting, that is not on its way out.
-    pub fn standing(&self) -> Option<acquisition::ProbeId> {
+    pub fn standing(&self) -> Option<ProbeId> {
         match self {
             Probe::On(probe) | Probe::Waiting(probe) => Some(*probe),
             Probe::Chosen | Probe::Adding | Probe::Removing(_) => None,
@@ -270,10 +232,7 @@ fn by_function<S: serde::Serializer>(
     serializer.collect_map(set.iter().map(|(f, p)| (f.to_string(), p)))
 }
 
-fn probe_index<S: serde::Serializer>(
-    probe: &acquisition::ProbeId,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
+fn probe_index<S: serde::Serializer>(probe: &ProbeId, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_u32(probe.0)
 }
 
@@ -281,7 +240,7 @@ fn probe_index<S: serde::Serializer>(
 ///
 /// A value, shared: a copy is one reference count however large the state is,
 /// and the reducer changes it by copy on write
-/// ([`reduce`](crate::reducer::reduce)). Read through it as through the
+/// (`flambe_app::reduce`). Read through it as through the
 /// [`ModelInner`] it shares.
 pub type Model = Arc<ModelInner>;
 
@@ -291,17 +250,13 @@ pub struct ModelInner {
     pub phase: Phase,
     pub target: Option<Target>,
     /// The latest snapshot while recording, or the last frozen capture.
-    pub capture: Option<Arc<acquisition::Capture>>,
+    pub capture: Option<Arc<Capture>>,
     /// The call selected in the flame chart, in the capture on screen. Only
     /// ever one, and only in a frozen capture.
-    pub selected: Option<acquisition::CallRef>,
+    pub selected: Option<CallRef>,
     /// How the selected call was reached, for the call-stack tab. Built
     /// when a call is selected, and `None` when none is.
     pub call_stack: Option<CallStack>,
-    /// The pane the keys go to.
-    pub focus: Pane,
-    /// The tab shown below the inspector.
-    pub tab: Tab,
     /// What part of the capture the timeline shows. Kept snapped to the grid
     /// and the zoom steps.
     pub viewport: Viewport,
@@ -310,8 +265,12 @@ pub struct ModelInner {
     pub functions: Functions,
     pub browser: Browser,
     /// The program to launch, and how. Kept to run it again.
-    pub launch: acquisition::LaunchSpec,
-    pub launch_panel: LaunchPanel,
+    pub launch: LaunchSpec,
+    /// Why the last change to [`ModelInner::launch`] was refused, or `None`
+    /// if it was taken. Every `SetLaunch` and `SetLaunchField` sets or clears
+    /// it, so a frontend that sent one reads its answer here: the launch panel
+    /// keeps text the config could not take, to be put right.
+    pub launch_refused: Option<Arc<str>>,
     /// The instrumented set. It serialises as a map from `module+0xoffset`.
     #[serde(serialize_with = "by_function")]
     pub instrumented: rpds::HashTrieMapSync<Function, Probe>,

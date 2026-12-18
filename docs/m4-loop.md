@@ -1,5 +1,13 @@
 # M4 — close the loop
 
+> **Where the code is now.** Since this was written the values moved to `flambe-core`:
+> the capture model and its projections (`navigate`, `flame`, `lanes`, `states`,
+> `callindex`, `calls`), the application's model, `viewport`, `callstack` and the
+> intents. Paths below are written as they are now. State only the TUI needs (focus, the
+> tab shown, typing into the filter, the launch panel's draft) moved out of the model
+> into `flambe-tui`'s own model and reducer (`crates/flambe-tui/src/store.rs`); see
+> [design.md](design.md#ui-components).
+
 M4 adds the second way to choose what to instrument: from the call stack of a call
 the flame chart shows, rather than by name. The stacks come from the probes, which take
 one at every instrumented call's entry (docs/m1-acquisition.md, "Stacks at probe
@@ -21,16 +29,16 @@ recording then shows that caller's calls.
 
 ## What exists
 
-| Piece                           | What it does                                                                                                                                                                               | Tested by                                                              |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- |
-| `flambe_app::CallStack`         | the selected call's function, its `ways` (most common first: calls, `this_call`, frames nearest first, or `None` if not captured), the frame selected                                      | its doctest, `tests/reducer.rs`                                        |
-| `Model::call_stack`             | built by the reducer when a call is selected, from the frozen capture's `callers`. Reselecting the same call keeps the frame                                                               | `tests/reducer.rs`                                                     |
-| `Model::tab`, `Pane::CallStack` | the browser and the tab share their place, and the last of them to have the focus is shown                                                                                                 | `tests/reducer.rs`, `flambe-tui/tests/shell.rs`                        |
-| `SelectFrame`, `ClearFrame`     | intents; only a frame the stack lists can be selected. With `extend`, a range from `call_stack.anchor`, across stacks                                                                      | `intent.rs` unit tests, `CallStack::range` doctest, `tests/reducer.rs` |
-| `flambe-tui::callstack`         | each way's header (calls, share, `this call`, `stack not captured`) over its frames, marked `X` `+` `-` as in the browser                                                                  | `flambe-tui/tests/callstack.rs`, pure and mounted                      |
-| keys                            | `C` focuses the tab. In it, `jk` move by frame, `JK` (or shift-arrows) extend a range, `{}` move by stack, `Home` `End`, `esc` none, `i` toggles a frame or the range, `I` the whole stack | `tests/callstack.rs`, `tests/keybar.rs`                                |
-| `Function::address`             | set only where the function's start is known. A frame without one is drawn dim and cannot be instrumented                                                                                  | `tests/reducer.rs`, `crates/flambe/tests/remote.rs`                    |
-| the whole loop, live            | instrument `c`, select a call, take `b` and `a` from its stack as a range, instrument them as one batch; the next recording's outermost calls are `a`'s, reached from `demo_target::work`  | `crates/flambe/tests/remote.rs`                                        |
+| Piece                               | What it does                                                                                                                                                                               | Tested by                                                              |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- |
+| `flambe_core::callstack::CallStack` | the selected call's function, its `ways` (most common first: calls, `this_call`, frames nearest first, or `None` if not captured), the frame selected                                      | `flambe-acquisition/tests/session_model.rs`, `tests/reducer.rs`        |
+| `Model::call_stack`                 | built by the reducer when a call is selected, from the frozen capture's `callers`. Reselecting the same call keeps the frame                                                               | `tests/reducer.rs`                                                     |
+| `Model::tab`, `Pane::CallStack`     | the TUI's: the browser and the tab share their place, and the last of them to have the focus is shown                                                                                      | `flambe-tui/tests/store.rs`, `flambe-tui/tests/shell.rs`               |
+| `SelectFrame`, `ClearFrame`         | intents; only a frame the stack lists can be selected. With `extend`, a range from `call_stack.anchor`, across stacks                                                                      | `intent.rs` unit tests, `CallStack::range` doctest, `tests/reducer.rs` |
+| `flambe-tui::callstack`             | each way's header (calls, share, `this call`, `stack not captured`) over its frames, marked `X` `+` `-` as in the browser                                                                  | `flambe-tui/tests/callstack.rs`, pure and mounted                      |
+| keys                                | `C` focuses the tab. In it, `jk` move by frame, `JK` (or shift-arrows) extend a range, `{}` move by stack, `Home` `End`, `esc` none, `i` toggles a frame or the range, `I` the whole stack | `tests/callstack.rs`, `tests/keybar.rs`                                |
+| `Function::address`                 | set only where the function's start is known. A frame without one is drawn dim and cannot be instrumented                                                                                  | `tests/reducer.rs`, `crates/flambe/tests/remote.rs`                    |
+| the whole loop, live                | instrument `c`, select a call, take `b` and `a` from its stack as a range, instrument them as one batch; the next recording's outermost calls are `a`'s, reached from `demo_target::work`  | `crates/flambe/tests/remote.rs`                                        |
 
 - **Built at selection, not at draw.** A selection happens at UI rate, and one
   function's stacks are bounded by its callers and 64 frames each. So the reducer

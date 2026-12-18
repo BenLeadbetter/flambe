@@ -4,10 +4,9 @@
 
 use ratatui::style::{Modifier, Style};
 
-use flambe_app as app;
-
 use crate::{
     component::{Component, NoAction},
+    model::Tab,
     timeline::FOCUS,
 };
 
@@ -15,7 +14,7 @@ pub struct TabBar;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Props {
-    pub shown: app::Tab,
+    pub shown: Tab,
     /// Whether the tab shown has the keys, rather than the timeline.
     pub focused: bool,
 }
@@ -23,10 +22,10 @@ pub struct Props {
 /// The tabs in the order the bar lists them, which is the order of the loop:
 /// launch a program, choose functions, follow their callers. Each title has
 /// the key that shows its tab, as the key bar writes it.
-pub const TITLES: [(app::Tab, &str); 3] = [
-    (app::Tab::Launch, "[P] Launch"),
-    (app::Tab::Symbols, "[B] Symbols"),
-    (app::Tab::CallStack, "[C] Call stack"),
+pub const TITLES: [(Tab, &str); 3] = [
+    (Tab::Launch, "[P] Launch"),
+    (Tab::Symbols, "[B] Symbols"),
+    (Tab::CallStack, "[C] Call stack"),
 ];
 
 impl Component for TabBar {

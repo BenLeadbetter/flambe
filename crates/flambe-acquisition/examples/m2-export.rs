@@ -23,7 +23,8 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use flambe_acquisition::gecko::export;
-use flambe_acquisition::{CallTree, FunctionSpec, RenderOptions, Session, Window, render};
+use flambe_acquisition::{CallTree, FunctionSpec, RenderOptions, Session, render};
+use flambe_core::Window;
 
 struct Options {
     pid: Option<u32>,

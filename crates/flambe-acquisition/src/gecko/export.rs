@@ -12,15 +12,17 @@ use flambe_flat as flat;
 
 use flat::{FlatMap, FlatSet};
 
-use crate::{
+use flambe_core as core;
+
+use crate::gecko::{
+    Result,
+    schema::{self, *},
+};
+use core::{
     calls::calls,
     capture::{Capture, Tables},
     clock::Nanos,
     event::{EventKind, RunState},
-    gecko::{
-        Result,
-        schema::{self, *},
-    },
     intern::{FuncId, Function, Symbol},
     thread::ThreadId,
     window::Window,
@@ -222,7 +224,7 @@ impl<'a> Exporter<'a> {
     /// A half-seen call is shown as the half we saw, not invented into a whole
     /// one and not dropped.
     fn call_markers(&mut self) -> FlatMap<ThreadId, MarkerTable> {
-        use crate::calls::UnclosedReason::*;
+        use core::calls::UnclosedReason::*;
 
         let matched = calls(self.capture, self.window);
         let mut markers: FlatMap<ThreadId, MarkerTable> = FlatMap::default();

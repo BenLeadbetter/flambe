@@ -9,8 +9,7 @@ use std::time::Duration;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
-use flambe_acquisition as acquisition;
-use flambe_app as app;
+use flambe_core as core;
 
 use crate::timeline::{FOCUS, Props, columns_of};
 
@@ -29,8 +28,8 @@ pub fn draw(
     area: Rect,
     track: Rect,
     props: &Props,
-    scale: Option<acquisition::TimeScale>,
-    resolved: Option<app::viewport::Resolved>,
+    scale: Option<core::TimeScale>,
+    resolved: Option<core::viewport::Resolved>,
 ) {
     let block = ratatui::widgets::Block::default().borders(ratatui::widgets::Borders::BOTTOM);
     let inner = block.inner(area);
@@ -64,12 +63,7 @@ pub fn draw(
 }
 
 /// `<---->` under the selected call's columns, or `|` when it fits in one.
-fn ruler(
-    buffer: &mut ratatui::buffer::Buffer,
-    area: Rect,
-    props: &Props,
-    scale: acquisition::TimeScale,
-) {
+fn ruler(buffer: &mut ratatui::buffer::Buffer, area: Rect, props: &Props, scale: core::TimeScale) {
     let Some((from, to)) = props
         .selected_call()
         .and_then(|(_, slot)| columns_of(scale, slot))

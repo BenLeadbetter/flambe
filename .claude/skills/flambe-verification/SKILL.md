@@ -14,12 +14,13 @@ once.
 
 **Unit tests** are the default. They cover:
 
-- reducer behaviour (`crates/flambe-app/tests/reducer.rs`)
+- reducer behaviour (`crates/flambe-app/tests/reducer.rs`; the TUI's own reducer in
+  `crates/flambe-tui/tests/store.rs`)
 - projections and the profile model
 - UI components, each from its props alone, as the `flambe-ui-components` skill
   describes. `crates/flambe-tui/tests/timeline.rs` shows the pattern.
 
-`flambe_acquisition::testing` has `Scripted` backends and `session_with` for building sessions without a process.
+`flambe_acquisition::testing` has `Scripted` backends and `session_with` for building sessions without a process. Crates that may not depend on acquisition (`flambe-tui`) build captures with `flambe_core::testing` instead.
 
 **Doctests are not tests.** A doctest is a live code example: it shows how to use an
 item, and `cargo test` keeps it compiling. Write one only where an example explains the
@@ -53,8 +54,10 @@ them for what the lower rungs can't reach:
 example (cargo builds it beside the binary, under `examples/`), runs
 `flambe serve --attach <pid> --socket <tmp>`, and drives it with `flambe_remote::Client`:
 
-- `client.intent(Intent::…)` sends what a keypress would. It returns at once.
-- `client.wait_until(timeout, |model| …)` polls the model, which is JSON, until a
+- `client.intent(Intent::…)` sends what a keypress would: an application
+  `flambe_core::Intent`, or a TUI one (`flambe_tui::Intent::Focus`). It returns at once.
+- `client.wait_until(timeout, |model| …)` polls the state (the application's model and
+  the TUI's, flattened into one JSON object), until a
   condition holds. **Never `sleep` and then assert.** Wait for a condition with a
   deadline, and wait for an error `notice` too, so a failed attach fails fast with the
   model in the message.

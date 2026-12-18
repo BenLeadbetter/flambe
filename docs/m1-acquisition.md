@@ -723,7 +723,7 @@ copy-on-write, so an idle frame copies nothing.
 
 **Everything a capture holds is a value.** Not just cheap to clone — free.
 Publishing a capture is reference-count bumps and nothing else, which
-`tests/value_semantics.rs` asserts by counting allocations through a wrapping
+`flambe-core/tests/value_semantics.rs` asserts by counting allocations through a wrapping
 global allocator. That is why the collections inside a capture are `rpds`
 persistent structures and its strings are `Arc<str>`; see
 [design.md](design.md#value-semantics-everywhere-state-is-stored) for the

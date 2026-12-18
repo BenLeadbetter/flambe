@@ -6,8 +6,8 @@
 //!
 //! This is a thin adapter over the `flambe-remote` socket, not a second way into
 //! the store. Each tool is one or two [`Client`](flambe_remote::Client) calls,
-//! and the arguments and results are the same derived JSON the socket speaks: an
-//! `Intent` in, the model out. Without `--socket` it starts a headless
+//! and the arguments and results are the same derived JSON the socket speaks: a
+//! `Request` (an application intent or a TUI one) in, the state out. Without `--socket` it starts a headless
 //! `flambe serve` of its own and stops it on exit; with one, it drives a Flambé
 //! that is already running, such as a TUI started with `FLAMBE_REMOTE`.
 //!
@@ -21,8 +21,9 @@ use std::time::Duration;
 
 use rmcp::handler::server::wrapper::Parameters;
 
-use flambe_app as app;
+use flambe_core as core;
 use flambe_remote as remote;
+use flambe_tui as tui;
 
 /// How long to wait for a Flambé to start listening, or to exit when told to.
 const STARTUP: Duration = Duration::from_secs(10);
@@ -30,7 +31,7 @@ const STARTUP: Duration = Duration::from_secs(10);
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct IntentArgs {
     /// What to ask for, as the user would by a keypress.
-    pub intent: app::Intent,
+    pub intent: tui::Request,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -137,7 +138,7 @@ impl Owned {
     }
 
     async fn stop(mut self, client: &tokio::sync::Mutex<remote::Client>) {
-        if let Err(e) = client.lock().await.intent(app::Intent::Quit).await {
+        if let Err(e) = client.lock().await.intent(core::Intent::Quit).await {
             tracing::warn!("could not ask flambe serve to quit: {e}");
         }
         let deadline = tokio::time::Instant::now() + STARTUP;
@@ -199,6 +200,6 @@ async fn serve(tools: Tools) -> std::io::Result<()> {
 // The instructions are what an agent is shown when it connects.
 #[rmcp::tool_handler(
     name = "flambe",
-    instructions = "Flambé is an interactive profiler for macOS. These tools drive a running Flambé exactly as a user at its terminal would. Typical use: `intent` with {\"Attach\":{\"pid\":N}}, `wait_for` phase Idle, `intent` \"ToggleRecording\" to record, wait a moment, `intent` \"ToggleRecording\" again to freeze, `wait_for` Idle, then `state` for the numbers or `screen` for what a user would see. Or run a program under Flambé: `intent` with {\"SetLaunch\":{\"program\":\"/path\",\"args\":[...]}}, choose functions with \"SetFilter\" and \"Instrument\" (marked Chosen), `intent` \"Launch\", then `wait_for` Exited: the capture holds the whole run. \"Launch\" again runs it again with the same functions. Intents are asynchronous: they return at once, and `wait_for` or `state` shows their effect. A failure shows up as the model's `notice`."
+    instructions = "Flambé is an interactive profiler for macOS. These tools drive a running Flambé exactly as a user at its terminal would. Typical use: `intent` with {\"Attach\":{\"pid\":N}}, `wait_for` phase Idle, `intent` \"ToggleRecording\" to record, wait a moment, `intent` \"ToggleRecording\" again to freeze, `wait_for` Idle, then `state` for the numbers or `screen` for what a user would see. Or run a program under Flambé: `intent` with {\"SetLaunch\":{\"program\":\"/path\",\"args\":[...]}}, choose functions with \"SetFilter\" and \"Instrument\" (marked Chosen), `intent` \"Launch\", then `wait_for` Exited: the capture holds the whole run. \"Launch\" again runs it again with the same functions. Intents are asynchronous: they return at once, and `wait_for` or `state` shows their effect. A failure shows up as the state's `notice`."
 )]
 impl rmcp::ServerHandler for Tools {}

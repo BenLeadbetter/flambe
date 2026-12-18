@@ -10,7 +10,7 @@
 //!                        └→ "Open in Firefox Profiler"
 //! ```
 //!
-//! [`schema`] holds the format, [`export`] turns a [`Capture`](crate::Capture)
+//! [`schema`] holds the format, [`export`] turns a [`Capture`](flambe_core::Capture)
 //! into one, and [`import`] turns one back. The version targeted, and why, is in
 //! [`schema`]'s docs.
 //!

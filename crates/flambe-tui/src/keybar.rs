@@ -4,11 +4,9 @@
 
 use crossterm::event::KeyCode;
 
-use flambe_app as app;
+use flambe_core as core;
 
-use app::Pane;
-
-use crate::component::Component;
+use crate::{Intent, Request, component::Component, model::Pane};
 
 pub struct KeyBar;
 
@@ -28,6 +26,8 @@ pub struct Props {
     pub exited: bool,
     /// A program Flambé launched is running, so `X` kills it.
     pub can_kill: bool,
+    /// A process is attached, so the launch panel's fields cannot be edited.
+    pub launch_locked: bool,
     pub recording: bool,
     /// A frozen capture with calls is on screen and nothing is recording, so
     /// the timeline's keys select calls.
@@ -45,13 +45,13 @@ pub enum KeyBarAction {
     Quit,
 }
 
-impl From<KeyBarAction> for app::Intent {
-    fn from(action: KeyBarAction) -> app::Intent {
+impl From<KeyBarAction> for Request {
+    fn from(action: KeyBarAction) -> Request {
         match action {
-            KeyBarAction::ToggleRecording => app::Intent::ToggleRecording,
-            KeyBarAction::Focus(pane) => app::Intent::Focus { pane },
-            KeyBarAction::Kill => app::Intent::Kill,
-            KeyBarAction::Quit => app::Intent::Quit,
+            KeyBarAction::ToggleRecording => Request::App(core::Intent::ToggleRecording),
+            KeyBarAction::Focus(pane) => Request::Tui(Intent::Focus { pane }),
+            KeyBarAction::Kill => Request::App(core::Intent::Kill),
+            KeyBarAction::Quit => Request::App(core::Intent::Quit),
         }
     }
 }
@@ -142,9 +142,8 @@ pub fn line(props: &Props) -> ratatui::text::Line<'static> {
                 ]);
             }
         }
-        Pane::Launch => {
-            keys.extend(["[jk] field", "[enter] edit", "[y] copy"]);
-        }
+        Pane::Launch if props.launch_locked => keys.extend(["[jk] field", "[y] copy"]),
+        Pane::Launch => keys.extend(["[jk] field", "[enter] edit", "[y] copy"]),
         Pane::CallStack => {
             if props.selected {
                 keys.extend([

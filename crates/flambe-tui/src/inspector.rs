@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use ratatui::text::Line;
 
-use flambe_acquisition as acquisition;
+use flambe_core as core;
 
 use crate::{
     component::{Component, NoAction},
@@ -20,20 +20,14 @@ pub struct Inspector;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Props {
-    pub capture: Option<Arc<acquisition::Capture>>,
+    pub capture: Option<Arc<core::Capture>>,
     /// The selected call.
-    pub selected: Option<acquisition::CallRef>,
+    pub selected: Option<core::CallRef>,
 }
 
 impl Props {
     /// The selected call, with the capture it is in.
-    pub fn selected_call(
-        &self,
-    ) -> Option<(
-        &acquisition::Capture,
-        acquisition::CallRef,
-        acquisition::Slot,
-    )> {
+    pub fn selected_call(&self) -> Option<(&core::Capture, core::CallRef, core::Slot)> {
         let capture = self.capture.as_deref()?;
         let call = self.selected?;
         Some((capture, call, *capture.calls().call(call)?))
@@ -99,12 +93,12 @@ pub fn lines(props: &Props) -> Vec<Line<'static>> {
 /// the microsecond. A half-seen call's open end is the capture's edge, as far
 /// as it was seen: `≤` where it began before the capture, `≥` where it had
 /// not returned.
-pub fn when(capture: &acquisition::Capture, slot: acquisition::Slot) -> (String, String) {
+pub fn when(capture: &core::Capture, slot: core::Slot) -> (String, String) {
     let (first, _) = capture.span().unwrap_or_default();
     let (start, end) = seen(capture, slot);
     // Calls are often microseconds long, so their times are said to the
     // microsecond.
-    let precise = |t: acquisition::Nanos| format!("{:.6}s", t.saturating_sub(first) as f64 / 1e9);
+    let precise = |t: core::Nanos| format!("{:.6}s", t.saturating_sub(first) as f64 / 1e9);
     (
         format!(
             "{}{}",
@@ -116,17 +110,14 @@ pub fn when(capture: &acquisition::Capture, slot: acquisition::Slot) -> (String,
 }
 
 /// How long a call ran, as far as it was seen.
-fn span(capture: &acquisition::Capture, slot: acquisition::Slot) -> acquisition::Nanos {
+fn span(capture: &core::Capture, slot: core::Slot) -> core::Nanos {
     let (start, end) = seen(capture, slot);
     end.saturating_sub(start)
 }
 
 /// A call's start and end, clamped to the capture: a half-seen call's open
 /// end is the clock's extreme.
-fn seen(
-    capture: &acquisition::Capture,
-    slot: acquisition::Slot,
-) -> (acquisition::Nanos, acquisition::Nanos) {
+fn seen(capture: &core::Capture, slot: core::Slot) -> (core::Nanos, core::Nanos) {
     let (first, last) = capture.span().unwrap_or((slot.start, slot.end));
     (slot.start.max(first), slot.end.min(last))
 }

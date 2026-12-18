@@ -24,11 +24,18 @@ the architecture and the settled design questions. What is planned and what is o
 the `flambe-issues` skill. [README.md](README.md) is the user-facing pitch.
 
 **Where the code is.** `spikes/m0/` holds the (finished) viability spike. The repo root
-is the cargo workspace, with crates under `crates/`. `flambe-acquisition` is implemented
-(M0–M2 — see [docs/m1-acquisition.md](docs/m1-acquisition.md)). `flambe-app`, `flambe-tui`
-and the `flambe` binary exist as M3: the store, logging, a shell that records and
-freezes, the thread lanes, the symbol browser, and a flame chart of instrumented calls
-with zoom, scroll and one selected call (see [docs/m3-app.md](docs/m3-app.md)). M4 is
+is the cargo workspace, with crates under `crates/`. `flambe-core` holds the values every
+other crate speaks in: the capture model (and the `Recorder` that writes it), the pure
+projections over it, the application's model and the intents that change it.
+`flambe-acquisition` (sessions, backends, symbols, formats) is implemented (M0–M2 — see
+[docs/m1-acquisition.md](docs/m1-acquisition.md)). `flambe-app`, `flambe-tui` and the
+`flambe` binary exist as M3: the store, logging, a shell that records and freezes, the
+thread lanes, the symbol browser, and a flame chart of instrumented calls with zoom,
+scroll and one selected call (see [docs/m3-app.md](docs/m3-app.md)). `flambe-app`,
+`flambe-acquisition` and `flambe-tui` each depend on `flambe-core`, and `flambe-tui`
+depends on nothing else of ours, tests included: it keeps its own model (focus, the tab
+shown, text being typed) and a reducer that wraps the application's, and the binary
+composes the two into one store. M4 is
 under way: the probes take the stack of every instrumented call (`Capture::callers`),
 and the call-stack tab shows the selected call's and instruments its callers (see
 [docs/m4-loop.md](docs/m4-loop.md)). The probe's stack walk lives in `flambe-walk`, in

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use flambe_acquisition as acquisition;
+use flambe_core as core;
 
 use crate::acquisition::Acquisition;
 
@@ -15,7 +16,7 @@ use crate::acquisition::Acquisition;
 /// thread, so it stalls neither the acquisition thread's polls nor a tokio
 /// worker.
 pub type FunctionSource =
-    Arc<dyn Fn(&acquisition::Module) -> Result<acquisition::FunctionList, String> + Send + Sync>;
+    Arc<dyn Fn(&acquisition::Module) -> Result<core::FunctionList, String> + Send + Sync>;
 
 /// How text goes on the system clipboard: `pbcopy` in the binary, a
 /// recorder in tests. It blocks, so the effect runs it on a blocking thread.
@@ -54,7 +55,7 @@ pub fn pbcopy(text: &str) -> Result<(), String> {
 /// A scan's ticket is the reducer's count ([`Browser::scan`]), not the order
 /// the scans happen to start in: effects start on any worker, in any order.
 ///
-/// [`Browser::scan`]: crate::Browser::scan
+/// [`Browser::scan`]: flambe_core::browser::Browser::scan
 ///
 /// ```
 /// use flambe_app::deps::FilterScans;

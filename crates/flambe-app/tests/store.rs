@@ -13,10 +13,12 @@ use uniflow::Dispatch;
 
 use flambe_acquisition as acquisition;
 use flambe_app as app;
+use flambe_core as core;
 
 use acquisition::testing::{BASE, session_with};
 use app::reducer::FIRST_MATCHES;
-use app::{Acquisition, Action, Deps, Functions, Model, Phase, Probe, Severity, Store, store};
+use app::{Acquisition, Action, Deps, Store, store};
+use core::{Functions, Model, Phase, Probe, Severity};
 
 fn start_executor() {
     // NOTE: the executor is process-global and every test calls this; only the
@@ -206,11 +208,11 @@ async fn attaching_reads_the_functions_and_i_instruments_one_on_the_session() {
     deps.functions = Arc::new(move |module| {
         *seen.lock().unwrap() = Some(module.name.to_string());
         // NOTE: at the module's base, as the real reader reads them.
-        let entry = acquisition::FunctionEntry {
+        let entry = core::FunctionEntry {
             name: "update_scene".into(),
             address: BASE + 0x1000,
         };
-        Ok(acquisition::FunctionList::new(module.name.clone(), vec![entry]).with_base(module.base))
+        Ok(core::FunctionList::new(module.name.clone(), vec![entry]).with_base(module.base))
     });
     let store = store(deps);
 
@@ -249,18 +251,14 @@ async fn a_batch_puts_a_probe_on_each_function_and_takes_them_all_off() {
     let mut deps = Deps::new(acquisition);
     let addresses = [BASE + 0x1000, BASE + 0x2000, BASE + 0x3000];
     deps.functions = Arc::new(move |module| {
-        let entries =
-            addresses
-                .iter()
-                .enumerate()
-                .map(|(i, &address)| acquisition::FunctionEntry {
-                    name: format!("f{i}").into(),
-                    address,
-                });
-        Ok(
-            acquisition::FunctionList::new(module.name.clone(), entries.collect())
-                .with_base(module.base),
-        )
+        let entries = addresses
+            .iter()
+            .enumerate()
+            .map(|(i, &address)| core::FunctionEntry {
+                name: format!("f{i}").into(),
+                address,
+            });
+        Ok(core::FunctionList::new(module.name.clone(), entries.collect()).with_base(module.base))
     });
     let store = store(deps);
 
@@ -305,14 +303,11 @@ async fn a_filter_is_scanned_off_the_store_and_its_answer_arrives_in_two_parts()
     // Enough functions that a scan reports its first matches before the rest:
     // `f00000` to `f19999`.
     deps.functions = Arc::new(|module| {
-        let entries = (0..20_000u64).map(|i| acquisition::FunctionEntry {
+        let entries = (0..20_000u64).map(|i| core::FunctionEntry {
             name: format!("f{i:05}").into(),
             address: BASE + i,
         });
-        Ok(
-            acquisition::FunctionList::new(module.name.clone(), entries.collect())
-                .with_base(module.base),
-        )
+        Ok(core::FunctionList::new(module.name.clone(), entries.collect()).with_base(module.base))
     });
     let store = store(deps);
 
@@ -360,8 +355,8 @@ async fn a_filter_is_scanned_off_the_store_and_its_answer_arrives_in_two_parts()
 }
 
 /// The function `offset` into the fake target's module.
-fn fake(offset: u64) -> app::Function {
-    app::Function {
+fn fake(offset: u64) -> core::model::Function {
+    core::model::Function {
         module: "fake".into(),
         offset,
     }
@@ -379,18 +374,18 @@ async fn a_program_to_launch_has_its_functions_read_from_its_file_at_0() {
     let seen = asked.clone();
     deps.functions = Arc::new(move |module| {
         *seen.lock().unwrap() = Some(module.clone());
-        let entry = acquisition::FunctionEntry {
+        let entry = core::FunctionEntry {
             name: "main".into(),
             address: 0x3f00,
         };
-        Ok(acquisition::FunctionList::new(module.name.clone(), vec![entry]).with_base(module.base))
+        Ok(core::FunctionList::new(module.name.clone(), vec![entry]).with_base(module.base))
     });
     let store = store(deps);
 
     // Any file will do: the reader above stands in for reading it.
     let program = std::env::current_exe().expect("this test's own path");
     let program = program.to_str().expect("a UTF-8 path");
-    store.dispatch(Action::from(app::Intent::SetLaunch {
+    store.dispatch(Action::from(core::Intent::SetLaunch {
         program: program.into(),
         args: vec![],
         cwd: None,
@@ -408,7 +403,7 @@ async fn a_program_to_launch_has_its_functions_read_from_its_file_at_0() {
 
     store.dispatch(Action::Instrument(0x3f00));
     let model = wait_until(&store, "the choice", |m| !m.instrumented.is_empty()).await;
-    let chosen = app::Function {
+    let chosen = core::model::Function {
         module: module.name.clone(),
         offset: 0x3f00,
     };
@@ -444,17 +439,17 @@ async fn launching_store_listing(
     .expect("acquisition thread");
     let mut deps = Deps::new(acquisition);
     deps.functions = Arc::new(move |read| {
-        let entry = acquisition::FunctionEntry {
+        let entry = core::FunctionEntry {
             name: "main".into(),
             address: 0x1000,
         };
         let name = module.map_or_else(|| read.name.clone(), Arc::from);
-        Ok(acquisition::FunctionList::new(name, vec![entry]).with_base(read.base))
+        Ok(core::FunctionList::new(name, vec![entry]).with_base(read.base))
     });
     let store = store(deps);
 
     let program = std::env::current_exe().expect("this test's own path");
-    store.dispatch(Action::from(app::Intent::SetLaunch {
+    store.dispatch(Action::from(core::Intent::SetLaunch {
         program: program.to_str().expect("a UTF-8 path").into(),
         args: vec![],
         cwd: None,
@@ -552,11 +547,10 @@ async fn a_launch_that_fails_says_why() {
     }))
     .expect("acquisition thread");
     let mut deps = Deps::new(acquisition);
-    deps.functions =
-        Arc::new(|module| Ok(acquisition::FunctionList::new(module.name.clone(), vec![])));
+    deps.functions = Arc::new(|module| Ok(core::FunctionList::new(module.name.clone(), vec![])));
     let store = store(deps);
     let program = std::env::current_exe().expect("this test's own path");
-    store.dispatch(Action::from(app::Intent::SetLaunch {
+    store.dispatch(Action::from(core::Intent::SetLaunch {
         program: program.to_str().expect("a UTF-8 path").into(),
         args: vec![],
         cwd: None,
@@ -577,7 +571,7 @@ async fn a_function_in_a_library_not_yet_loaded_waits_then_goes_on() {
     store.dispatch(Action::Instrument(0x1000));
     store.dispatch(Action::Launch);
     let model = wait_until(&store, "the run", |m| m.phase.is_recording()).await;
-    let plugin = app::Function {
+    let plugin = core::model::Function {
         module: "libplugin.dylib".into(),
         offset: 0x1000,
     };

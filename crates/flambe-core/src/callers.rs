@@ -6,7 +6,7 @@
 //! sends a stack's frames once, the first time its thread reaches it, and from
 //! then on each call carries only the id. So a call knows its stack by
 //! reference, and the reference is turned into an interned [`StackId`] when the
-//! capture freezes: see [`Session::freeze`](crate::Session::freeze).
+//! capture freezes: see `flambe-acquisition`'s `Session::freeze`.
 //!
 //! A stack holds the **callers** of the function, leaf first: the innermost
 //! frame is the function that made the call, not the function called. Callers
@@ -41,13 +41,13 @@ impl StackRef {
     /// A backend hands ids out from a counter starting at 1 (see
     /// `new_stack_id` in the Frida probe), so a session's ids are dense and a
     /// `Vec` indexed by them needs no hashing.
-    pub(crate) fn index(self) -> usize {
+    pub fn index(self) -> usize {
         (self.get() - 1) as usize
     }
 
     /// The stack at `index` in a table indexed by id: the inverse of
     /// [`StackRef::index`].
-    pub(crate) fn from_index(index: usize) -> StackRef {
+    pub fn from_index(index: usize) -> StackRef {
         let id = u32::try_from(index + 1).expect("a stack index from a u32 id");
         StackRef::new(id).expect("index + 1 is not 0")
     }
@@ -76,9 +76,7 @@ impl Callers {
     ///
     /// Two references to the same interned stack are one stack: threads each
     /// send their own copy of a stack they share.
-    pub(crate) fn new(
-        counted: impl IntoIterator<Item = (FuncId, Option<StackId>, u64)>,
-    ) -> Callers {
+    pub fn new(counted: impl IntoIterator<Item = (FuncId, Option<StackId>, u64)>) -> Callers {
         let mut grouped: flat::FlatMap<FuncId, Vec<Caller>> = Default::default();
         for (func, stack, calls) in counted {
             let callers = grouped.entry(func).or_default();

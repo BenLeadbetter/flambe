@@ -16,14 +16,34 @@ two points, both uniflow types:
   ┌────────────────────────┐   Reader<Props>     ┌─────────────────────────┐
   │ props, as a value      │ ──────────────────▶ │ Props   (a stored value)│
   │                        │                     │   on_key(props, key)    │
-  │ Intent ◀───────────────┼── Context.map ◀──── │   render(props, frame)  │
+  │ Request ◀──────────────┼── Context.map ◀──── │   render(props, frame)  │
   └────────────────────────┘                     │ Action  (its own enum)  │
                                                  └─────────────────────────┘
 ```
 
-This crate never sees the model, the reducer or the store. The binary maps the model to
-the root's props (`crates/flambe/src/select.rs`) and the intents onto the store's
+No component sees the model, the reducer or the store. The binary maps the store's state
+to the root's props (`crates/flambe/src/select.rs`) and the requests onto the store's
 actions; `flambe-app` knows nothing of any UI.
+
+**The crate depends on `flambe-core` alone,** for the values its props hold and the
+intents it sends: never on `flambe-app` or `flambe-acquisition`, its tests and
+benchmarks included.
+
+## The TUI's own state
+
+What only a terminal UI cares about is the TUI's, not the application's: which pane has
+the keys, the tab shown, whether the filter is being typed, and the launch panel's field
+and draft. It lives in this crate's [`Model`](src/model.rs), changed by its own
+[`Intent`](src/intent.rs)s, so a GUI over the same application would not inherit it.
+
+[`store::wrap`](src/store.rs) is the reducer for them. It wraps the application's
+reducer, whatever that is, with `uniflow::StoreBuilder::wrap`, so the store holds a
+[`State`](src/store.rs): the application's model and the TUI's, flattened side by side
+when serialised. An application action passes through, effects and all; a TUI intent
+changes only the TUI's model. The one crossing is finishing a launch-panel edit: the
+draft goes to the application as the intent `SetLaunchField`, and stays to be put right
+if the application refused it. A component sends a [`Request`](src/intent.rs): an
+application intent or one of the TUI's, which is also what remote control takes.
 
 - **Data goes down as props.** A component declares a `Props` type and is mounted
   on a `Reader<Props>` (`Mounted::new(props, context)`). It does not know where its
@@ -38,8 +58,8 @@ actions; `flambe-app` knows nothing of any UI.
   and the instrumented set, all shared values. `render` builds only the rows that fit
   on screen, and finding the selected row is a binary search.
 - **Actions go up as the component's own enum.** Each component declares an `Action`
-  enum of what it can ask for, and `impl From<ItsAction> for Intent`. `Mounted` maps a
-  component action onto an `Intent` with uniflow's `Context::map`. An intent is all a
+  enum of what it can ask for, and `impl From<ItsAction> for Request`. `Mounted` maps a
+  component action onto a `Request` with uniflow's `Context::map`. A request is all a
   component can send, so it can ask for nothing a remote client cannot, and can never
   forge a result such as `Attached`. A component that asks for nothing uses `NoAction`.
 - **Actions are explicit.** A component resolves a key against its props before it
@@ -51,10 +71,10 @@ actions; `flambe-app` knows nothing of any UI.
 - **`View` is layout only.** It holds what the last draw learned that a key needs, such
   as how many columns the lanes were drawn across. It is never model state.
 
-**Props are a tree of values.** The binary's `select::shell` maps the model to the
-root's props, and a composite mounts each child on a zoom of its own:
-`Model → shell::Props → tab::Props → (launch::Props, browser::Props,
-callstack::Props)`. A selector zooms into each part of the model it shows with a lens,
+**Props are a tree of values.** The binary's `select::shell` maps the store's state to
+the root's props, and a composite mounts each child on a zoom of its own:
+`State → shell::Props → tab::Props → (launch::Props, browser::Props,
+callstack::Props)`. A selector zooms into each part of the state it shows with a lens,
 narrows it to what it reads of it, and composes the props with `uniflow::with`. uniflow
 rebuilds a derived reader only when a reader it is built from changed, and stops when
 the result is `==` to the last one: while recording the model changes at about 30 Hz,
@@ -83,12 +103,14 @@ remote client sees exactly what the terminal shows.
 
 ## Testing
 
-A component is tested completely at its own boundary: it is given props and its intents
-are checked, with no store, no backend and no process. The how is in
+A component is tested completely at its own boundary: it is given props and its
+requests are checked, with no store, no backend and no process. Fixture captures come
+from `flambe_core::testing`, which writes them with the `Recorder` as a session would
+(`flambe-acquisition`'s `tests/fixtures.rs` holds the two to each other). The how is in
 [CONTRIBUTING.md](CONTRIBUTING.md#testing-a-component).
 
 **This is why E2E tests do not test the UI.** The tests in `crates/flambe/tests/` drive
-the real binary over its socket and assert on the **model**. The UI is covered here,
+the real binary over its socket and assert on the **state**. The UI is covered here,
 exhaustively, across the props and intent boundary, and what each selector selects is
 tested beside it in the binary. Some older E2E tests still read the `screen` as a smoke
 check. Don't add new ones.

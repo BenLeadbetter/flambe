@@ -8,9 +8,9 @@
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 
-use flambe_app as app;
+use flambe_core as core;
 
-use app::Phase;
+use core::Phase;
 
 use crate::timeline::Props;
 

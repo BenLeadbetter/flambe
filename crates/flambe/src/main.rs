@@ -1,7 +1,10 @@
 //! `flambe`: the binary. CLI parsing, logging, and wiring the store to the
 //! terminal. Everything with behaviour lives in `flambe-app` and `flambe-tui`,
-//! and [`select`] is where they meet: it maps the model to the UI's props.
+//! which know nothing of each other: the store composes their reducers
+//! ([`store`]), and [`select`] maps its state to the UI's props.
 
+#[cfg(test)]
+mod composed;
 mod logging;
 mod mcp;
 mod select;
@@ -12,10 +15,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flambe_app as app;
+use flambe_core as core;
 use flambe_remote as remote;
 use flambe_tui as tui;
 
-/// Redraws are coalesced to this. The model can change faster (a keypress and
+/// What the store's reducer takes: an application action, or a TUI intent.
+type Action = tui::store::Action<app::Action>;
+
+/// The store: the application's reducer, wrapped in the TUI's.
+type Store = uniflow::Store<tui::State, Action, app::Deps>;
+
+/// Redraws are coalesced to this. The state can change faster (a keypress and
 /// a snapshot in the same frame) and drawing each change would be wasted work.
 const FRAME: Duration = Duration::from_millis(33);
 
@@ -122,7 +132,7 @@ fn main() -> ExitCode {
         }
     };
     let result = match cli.command {
-        None => runtime.block_on(tui(cli.socket, vec![app::Action::Focus(app::Pane::Launch)])),
+        None => runtime.block_on(tui(cli.socket, vec![focus_launch()])),
         Some(Command::Launch {
             program,
             cwd,
@@ -134,7 +144,7 @@ fn main() -> ExitCode {
             Err(e) => Err(e),
         },
         Some(Command::Attach { pid, socket }) => {
-            runtime.block_on(tui(socket, vec![app::Action::Attach(pid)]))
+            runtime.block_on(tui(socket, vec![Action::App(app::Action::Attach(pid))]))
         }
         Some(Command::Serve { attach, socket }) => runtime.block_on(serve(
             attach,
@@ -216,7 +226,7 @@ fn launch_actions(
     cwd: Option<PathBuf>,
     env: &[String],
     args: &[String],
-) -> std::io::Result<Vec<app::Action>> {
+) -> std::io::Result<Vec<Action>> {
     let cwd = cwd
         .map(|cwd| cwd.into_os_string().into_string())
         .transpose()
@@ -224,9 +234,16 @@ fn launch_actions(
     let spec = app::launch::spec(program, args, cwd.as_deref(), env)
         .map_err(|e| std::io::Error::other(e.to_string()))?;
     Ok(vec![
-        app::Action::SetLaunch(Ok(spec)),
-        app::Action::Focus(app::Pane::Launch),
+        Action::App(app::Action::SetLaunch(Ok(spec))),
+        focus_launch(),
     ])
+}
+
+/// Bring the launch panel forward, as Flambé opens with no process.
+fn focus_launch() -> Action {
+    Action::Tui(tui::Intent::Focus {
+        pane: tui::model::Pane::Launch,
+    })
 }
 
 /// Restores the terminal however we leave, including by `?`.
@@ -242,27 +259,40 @@ impl Drop for Teardown {
 }
 
 /// The store over live acquisition. Needs to run inside the tokio runtime.
-fn live_store() -> std::io::Result<app::Store> {
+fn live_store() -> std::io::Result<Store> {
     uniflow::any_spawner::Executor::init_tokio()
         .map_err(|e| std::io::Error::other(format!("uniflow executor: {e}")))?;
-    Ok(app::store(app::Deps::new(app::Acquisition::live()?)))
+    Ok(store(app::Deps::new(app::Acquisition::live()?)))
+}
+
+/// The application's reducer over `deps`, wrapped in the TUI's.
+fn store(deps: app::Deps) -> Store {
+    uniflow::Store::builder_with_deps(core::Model::default(), app::reducer, deps)
+        .with_capacity(app::DISPATCH_CAPACITY)
+        .wrap(tui::store::wrap)
+        .build()
+}
+
+/// The store's context, taking what a component or a remote client asks for.
+fn requests(store: &Store) -> uniflow::Context<tui::Request, app::Deps> {
+    store.context().map(Action::from)
 }
 
 /// Accept remote control of `store` on `socket`.
-fn remote_control(store: &app::Store, socket: &Path) -> std::io::Result<remote::Server> {
+fn remote_control(store: &Store, socket: &Path) -> std::io::Result<remote::Server> {
     remote::Server::bind(
         socket,
         store.reader(),
-        store.context().map(app::Action::from),
-        Arc::new(|model, width, height| remote::Screen {
-            text: tui::screen_text(&select::shell_of(model), width, height),
+        requests(store),
+        Arc::new(|state, width, height| remote::Screen {
+            text: tui::screen_text(&select::shell_of(state), width, height),
         }),
     )
 }
 
 /// Flag a change of the model. Watchers run on the reducer's task, so this is
 /// all one may do there; the waiting happens elsewhere.
-fn notify_on_change(store: &app::Store) -> Arc<tokio::sync::Notify> {
+fn notify_on_change(store: &Store) -> Arc<tokio::sync::Notify> {
     use uniflow::Read;
 
     let changed = Arc::new(tokio::sync::Notify::new());
@@ -278,19 +308,19 @@ async fn serve(pid: Option<u32>, socket: PathBuf) -> std::io::Result<()> {
     let _server = remote_control(&store, &socket)?;
     let changed = notify_on_change(&store);
     if let Some(pid) = pid {
-        store.dispatch(app::Action::Attach(pid));
+        store.dispatch(Action::App(app::Action::Attach(pid)));
     }
 
     let mut signals = QuitSignals::new()?;
     loop {
-        if store.get().finished() {
+        if store.get().app.finished() {
             return Ok(());
         }
         tokio::select! {
             () = changed.notified() => {}
             signal = signals.recv() => {
                 tracing::info!(signal, "asked to quit; detaching before exit");
-                store.dispatch(app::Action::Quit);
+                store.dispatch(Action::App(app::Action::Quit));
             }
         }
     }
@@ -332,7 +362,7 @@ impl QuitSignals {
 
 /// Run the TUI over live acquisition, dispatching `initial` first, until the
 /// user quits.
-async fn tui(socket: Option<PathBuf>, initial: Vec<app::Action>) -> std::io::Result<()> {
+async fn tui(socket: Option<PathBuf>, initial: Vec<Action>) -> std::io::Result<()> {
     use futures::StreamExt;
     use uniflow::{Dispatch, Read};
 
@@ -354,10 +384,7 @@ async fn tui(socket: Option<PathBuf>, initial: Vec<app::Action>) -> std::io::Res
     // A paste arrives whole, as one event, rather than as keys: a line break
     // in it would otherwise press `enter`.
     crossterm::execute!(std::io::stdout(), crossterm::event::EnableBracketedPaste)?;
-    let shell = tui::Shell::new(
-        select::shell(&store.reader()),
-        store.context().map(app::Action::from),
-    );
+    let shell = tui::Shell::new(select::shell(&store.reader()), requests(&store));
     let mut input = crossterm::event::EventStream::new();
     let mut frames = tokio::time::interval(FRAME);
     frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -372,13 +399,13 @@ async fn tui(socket: Option<PathBuf>, initial: Vec<app::Action>) -> std::io::Res
             terminal.draw(|f| shell.draw(f))?;
             dirty = false;
         }
-        if store.get().finished() {
+        if store.get().app.finished() {
             return Ok(());
         }
         tokio::select! {
             signal = signals.recv() => {
                 tracing::info!(signal, "asked to quit; detaching before exit");
-                store.dispatch(app::Action::Quit);
+                store.dispatch(Action::App(app::Action::Quit));
                 quitting = true;
             }
             event = input.next(), if !quitting => match event {
@@ -451,8 +478,11 @@ mod tests {
         assert_eq!(args, ["-v", "x"]);
 
         let actions = launch_actions(&program, None, &env, &args).expect("a launch config");
-        assert!(matches!(actions[0], app::Action::SetLaunch(Ok(_))));
-        assert_eq!(actions[1], app::Action::Focus(app::Pane::Launch));
+        assert!(matches!(
+            actions[0],
+            Action::App(app::Action::SetLaunch(Ok(_)))
+        ));
+        assert_eq!(actions[1], focus_launch());
     }
 
     #[test]

@@ -5,11 +5,9 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use flambe_app as app;
-
 use crate::{Request, Screen};
 
-/// How often [`Client::wait_until`] asks again. The model changes at most
+/// How often [`Client::wait_until`] asks again. The state changes at most
 /// once a poll interval (33 ms), so faster gains nothing.
 const POLL: Duration = Duration::from_millis(10);
 
@@ -56,7 +54,10 @@ impl Client {
 
     /// Send a request; the `ok` value of its reply, or the `error` as an
     /// error.
-    pub async fn request(&mut self, request: &Request) -> std::io::Result<Value> {
+    pub async fn request<I: serde::Serialize>(
+        &mut self,
+        request: &Request<I>,
+    ) -> std::io::Result<Value> {
         let line = serde_json::to_string(request).map_err(std::io::Error::other)?;
         let mut reply = self.raw(&line).await?;
         if let Some(error) = reply.get("error") {
@@ -65,22 +66,25 @@ impl Client {
         Ok(reply.get_mut("ok").map(Value::take).unwrap_or(Value::Null))
     }
 
-    pub async fn intent(&mut self, intent: app::Intent) -> std::io::Result<()> {
+    /// Send an intent, of whatever type the server takes.
+    pub async fn intent(&mut self, intent: impl serde::Serialize) -> std::io::Result<()> {
         self.request(&Request::Intent { intent }).await.map(drop)
     }
 
-    /// The model, as JSON.
+    /// The state, as JSON.
     pub async fn state(&mut self) -> std::io::Result<Value> {
-        self.request(&Request::State).await
+        self.request(&Request::<()>::State).await
     }
 
     pub async fn screen(&mut self, width: u16, height: u16) -> std::io::Result<Screen> {
-        let value = self.request(&Request::Screen { width, height }).await?;
+        let value = self
+            .request(&Request::<()>::Screen { width, height })
+            .await?;
         serde_json::from_value(value).map_err(std::io::Error::other)
     }
 
-    /// Poll the model until `pred` holds, and return it. Times out with the
-    /// last model seen in the error, so a failure says what it looked like.
+    /// Poll the state until `pred` holds, and return it. Times out with the
+    /// last state seen in the error, so a failure says what it looked like.
     pub async fn wait_until(
         &mut self,
         timeout: Duration,
@@ -95,7 +99,7 @@ impl Client {
             if tokio::time::Instant::now() >= deadline {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
-                    format!("timed out; the model is {state}"),
+                    format!("timed out; the state is {state}"),
                 ));
             }
             tokio::time::sleep(POLL).await;

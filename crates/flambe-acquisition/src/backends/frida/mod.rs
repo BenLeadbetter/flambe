@@ -85,20 +85,25 @@ use tracing::{debug, error, info, warn};
 
 use flambe_walk as walk;
 
+use flambe_core as core;
+
 use crate::{
     backend::{
-        AcquisitionError, Backend, BackendInfo, Capabilities, DrainReport, EventSink, FunctionSpec,
-        InstrumentedFunction, LaunchSpec, ProbeId, RawEvent, Result, SchedulingFidelity,
+        AcquisitionError, Backend, DrainReport, EventSink, FunctionSpec, InstrumentedFunction,
+        RawEvent, Result,
     },
-    callers::StackRef,
-    clock::Nanos,
-    cost::ProbeCost,
-    event::RunState,
     shared::{
         SharedRegion,
         ring::{self, Record, RingLayout, RingReader, Uncommitted},
     },
     symbols::{Module, ModuleMap, ResolvedFrame, SymbolIndex, demangle},
+};
+use core::{
+    backend::{BackendInfo, Capabilities, LaunchSpec, ProbeId, SchedulingFidelity},
+    callers::StackRef,
+    clock::Nanos,
+    cost::ProbeCost,
+    event::RunState,
     thread::{ThreadId, ThreadIdSpace},
 };
 

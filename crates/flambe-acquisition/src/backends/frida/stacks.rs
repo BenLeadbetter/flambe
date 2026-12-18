@@ -22,12 +22,13 @@
 //! throws one away or the ring is lapped, and the probe sends again whatever it
 //! sent before the bump.
 
+use flambe_core as core;
+
 use crate::{
     backend::{EventSink, RawEvent},
-    callers::StackRef,
     shared::ring::Record,
-    thread::ThreadId,
 };
+use core::{callers::StackRef, thread::ThreadId};
 
 /// The most frames the probe walks. Baked into the probe's C, and the most a
 /// head record may claim.

@@ -7,12 +7,12 @@
 //! the hold is worked out here, from the thread's polled states by time.
 //!
 //! The lanes are built at draw time
-//! ([`Lanes::build`](flambe_acquisition::Lanes::build)), over the time the view
+//! ([`Lanes::build`](flambe_core::Lanes::build)), over the time the view
 //! shows, on the flame chart's scale.
 
 use ratatui::style::{Color, Style};
 
-use flambe_acquisition as acquisition;
+use flambe_core as core;
 
 use crate::timeline::label;
 
@@ -23,15 +23,14 @@ pub fn draw(
     buffer: &mut ratatui::buffer::Buffer,
     rows: ratatui::layout::Rect,
     track: ratatui::layout::Rect,
-    capture: &acquisition::Capture,
-    scale: acquisition::TimeScale,
+    capture: &core::Capture,
+    scale: core::TimeScale,
 ) -> bool {
     // A window over the scale's range, in as many columns, makes the
     // lanes' scale the same value as the chart's.
     let (from, to) = scale.range();
-    let window = acquisition::Window::all().between(from, to);
-    let Some(lanes) = acquisition::Lanes::build(capture, &window, scale.columns().min(track.width))
-    else {
+    let window = core::Window::all().between(from, to);
+    let Some(lanes) = core::Lanes::build(capture, &window, scale.columns().min(track.width)) else {
         return false;
     };
     // One row is kept back to say how many threads did not fit, rather
@@ -78,10 +77,10 @@ pub const HELD: &str = "╌";
 #[derive(Debug, Clone, Copy)]
 enum Column<'a> {
     /// The thread was polled in the column.
-    Polled(&'a acquisition::Bucket),
+    Polled(&'a core::Bucket),
     /// The thread was not polled in the column, but was before and after it:
     /// the state polled last before it, held until the next poll.
-    Held(acquisition::RunState),
+    Held(core::RunState),
     /// Nothing to show: no poll in the column, and none before or none after.
     Blank,
 }
@@ -90,13 +89,13 @@ enum Column<'a> {
 /// polled, and otherwise the state held across it, from `states`, the
 /// thread's polled states.
 fn columns<'a>(
-    lane: &'a acquisition::Lane,
-    states: Option<&'a acquisition::StateRow>,
-    scale: acquisition::TimeScale,
+    lane: &'a core::Lane,
+    states: Option<&'a core::StateRow>,
+    scale: core::TimeScale,
 ) -> impl Iterator<Item = Column<'a>> {
     // NOTE: no poll falls in a run of empty columns, so one state is held
     // across the whole run. It is looked up once, at the run's first column.
-    let mut run: Option<Option<acquisition::RunState>> = None;
+    let mut run: Option<Option<core::RunState>> = None;
     (0u16..)
         .zip(lane.buckets.iter())
         .map(move |(column, bucket)| {
@@ -111,7 +110,7 @@ fn columns<'a>(
 
 /// The state held at `at`: the one polled last before it, if the thread is
 /// polled again at or after it.
-fn held(states: &acquisition::StateRow, at: acquisition::Nanos) -> Option<acquisition::RunState> {
+fn held(states: &core::StateRow, at: core::Nanos) -> Option<core::RunState> {
     let before = states.before(at)?;
     states.from(at).next()?;
     Some(before.state)
@@ -129,7 +128,7 @@ fn column_glyph(column: Column<'_>) -> &'static str {
 
 /// How much of a column was on a core, as a glyph: solid for all of it, light
 /// shade for none of it, blank for no evidence at all.
-pub fn glyph(bucket: &acquisition::Bucket) -> &'static str {
+pub fn glyph(bucket: &core::Bucket) -> &'static str {
     match bucket.on_cpu() {
         None => " ",
         Some(f) if f >= 1.0 => "█",
@@ -145,10 +144,10 @@ pub fn legend() -> ratatui::text::Line<'static> {
 
     let mut spans = Vec::new();
     for (glyph, state, name) in [
-        ("█", acquisition::RunState::Running, "running"),
-        ("░", acquisition::RunState::Waiting, "waiting"),
-        ("░", acquisition::RunState::Uninterruptible, "blocked"),
-        ("▓", acquisition::RunState::Running, "mixed"),
+        ("█", core::RunState::Running, "running"),
+        ("░", core::RunState::Waiting, "waiting"),
+        ("░", core::RunState::Uninterruptible, "blocked"),
+        ("▓", core::RunState::Running, "mixed"),
     ] {
         if !spans.is_empty() {
             spans.push(ratatui::text::Span::raw("  "));
@@ -162,20 +161,20 @@ pub fn legend() -> ratatui::text::Line<'static> {
     spans.push(ratatui::text::Span::raw("  "));
     spans.push(ratatui::text::Span::styled(
         HELD,
-        held_style(acquisition::RunState::Running),
+        held_style(core::RunState::Running),
     ));
     spans.push(ratatui::text::Span::raw(" held").dim());
     ratatui::text::Line::from(spans).right_aligned()
 }
 
 /// What a column was mostly doing, as a colour.
-pub fn state_color(state: acquisition::RunState) -> Color {
+pub fn state_color(state: core::RunState) -> Color {
     match state {
-        acquisition::RunState::Running => Color::Green,
-        acquisition::RunState::Waiting => Color::Blue,
-        acquisition::RunState::Uninterruptible => Color::Red,
-        acquisition::RunState::Halted => Color::Magenta,
-        acquisition::RunState::Unknown => Color::DarkGray,
+        core::RunState::Running => Color::Green,
+        core::RunState::Waiting => Color::Blue,
+        core::RunState::Uninterruptible => Color::Red,
+        core::RunState::Halted => Color::Magenta,
+        core::RunState::Unknown => Color::DarkGray,
     }
 }
 
@@ -190,11 +189,11 @@ fn column_style(column: Column<'_>) -> Style {
 }
 
 /// The style of a column across which `state` is held.
-fn held_style(state: acquisition::RunState) -> Style {
+fn held_style(state: core::RunState) -> Style {
     Style::default().fg(state_color(state)).dim()
 }
 
-fn bucket_style(bucket: &acquisition::Bucket) -> Style {
+fn bucket_style(bucket: &core::Bucket) -> Style {
     bucket
         .dominant()
         .map_or_else(Style::default, |s| Style::default().fg(state_color(s)))

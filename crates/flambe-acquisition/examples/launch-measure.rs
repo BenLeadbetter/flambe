@@ -20,9 +20,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flambe_acquisition as acquisition;
+use flambe_core as core;
 
 use acquisition::frida::{AttachOptions, FridaBackend, Transport};
-use acquisition::{Capture, EventKind, FunctionSpec, LaunchSpec, Nanos, Session, Window};
+use acquisition::{FunctionSpec, Session};
+use core::{Capture, EventKind, LaunchSpec, Nanos, Window};
 
 /// Runs per configuration. The medians are what the write-up quotes.
 const RUNS: usize = 5;
@@ -174,7 +176,7 @@ fn run_to_exit(session: &mut Session) -> Arc<Capture> {
 }
 
 fn calls_of(capture: &Capture, name: &str) -> u64 {
-    acquisition::capture::function_stats(capture, &Window::all())
+    core::capture::function_stats(capture, &Window::all())
         .iter()
         .find(|(f, _)| capture.function_name(**f) == name)
         .map_or(0, |(_, stats)| stats.calls)

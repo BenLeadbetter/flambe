@@ -2,22 +2,22 @@
 
 mod support;
 
-use flambe_acquisition as acquisition;
-use flambe_app as app;
+use flambe_core as core;
 use flambe_tui as tui;
 
 use tui::Component;
+use tui::State;
 use tui::status::{Props, StatusLine};
 
 use support::{buffer, recorded, text};
 
 /// Recording a capture of three thread states, with five events dropped.
-fn recording() -> app::Model {
+fn recording() -> State {
     let script = (0..3)
-        .map(|i| acquisition::testing::Scripted::ThreadState {
+        .map(|i| core::testing::Scripted::ThreadState {
             thread: 259,
             timestamp: 1_000_000_000 + i * 500_000_000,
-            state: acquisition::RunState::Running,
+            state: core::RunState::Running,
         })
         .collect();
     recorded(script, 5, false)
@@ -49,12 +49,12 @@ fn the_status_says_what_phase_it_is_in() {
             ..Props::default()
         })
     };
-    assert!(says(app::Phase::Detached).contains("Process: none"));
-    assert!(says(app::Phase::Detached).contains("Recording: OFF"));
-    assert!(says(app::Phase::Attaching { pid: 7 }).contains("attaching to 7"));
-    assert!(says(app::Phase::Starting).contains("Recording: starting"));
-    assert!(says(app::Phase::Freezing).contains("Recording: freezing"));
-    assert!(says(app::Phase::Detaching).contains("Detaching"));
+    assert!(says(core::Phase::Detached).contains("Process: none"));
+    assert!(says(core::Phase::Detached).contains("Recording: OFF"));
+    assert!(says(core::Phase::Attaching { pid: 7 }).contains("attaching to 7"));
+    assert!(says(core::Phase::Starting).contains("Recording: starting"));
+    assert!(says(core::Phase::Freezing).contains("Recording: freezing"));
+    assert!(says(core::Phase::Detaching).contains("Detaching"));
 }
 
 #[test]
@@ -65,13 +65,13 @@ fn the_status_says_a_program_was_launched_and_has_exited() {
             ..Props::default()
         })
     };
-    assert!(says(app::Phase::Launching).contains("Process: launching"));
-    assert!(says(app::Phase::Exited { pid: 7 }).contains("Process: 7 exited"));
-    assert!(says(app::Phase::Killing).contains("Killing"));
+    assert!(says(core::Phase::Launching).contains("Process: launching"));
+    assert!(says(core::Phase::Exited { pid: 7 }).contains("Process: 7 exited"));
+    assert!(says(core::Phase::Killing).contains("Killing"));
 
     let mut launched = support::props::status(&recording());
     if let Some(target) = &mut launched.target {
-        target.kind = app::TargetKind::Launched;
+        target.kind = core::TargetKind::Launched;
     }
     assert!(screen(&launched).contains("Process: 4242 (fake, launched)"));
 }

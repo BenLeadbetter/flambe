@@ -14,18 +14,19 @@ use std::time::Duration;
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
 
-use flambe_acquisition as acquisition;
-use flambe_app as app;
+use flambe_core as core;
 use flambe_tui as tui;
 
-use acquisition::testing::Scripted;
-use acquisition::{CallRef, RunState};
-use app::viewport::Viewport;
-use app::{Action, Intent, Model, Pane};
+use core::Intent;
+use core::testing::Scripted;
+use core::viewport::Viewport;
+use core::{CallRef, RunState};
+use tui::model::Pane;
 use tui::timeline::empty::{LOGO, LOGO_COLOR};
 use tui::timeline::flame::{DENSE, TITLE, color_of};
 use tui::timeline::{FOCUS, GUTTER_MAX, GUTTER_MIN, Props, RAMP, Timeline, TimelineAction, View};
 use tui::{Component, draw_props};
+use tui::{Request, State};
 
 use support::{apply, buffer, press, recorded, recorded_with, row, text};
 
@@ -44,7 +45,7 @@ fn at(thread: u32, ms: u64, state: RunState) -> Scripted {
 /// Thread 259, column by column: all running, half and half, all waiting, one
 /// in three running (running last), nothing at all, then one running state in
 /// the last column. Thread 515 has one uninterruptible state in column 5.
-fn frozen() -> Model {
+fn frozen() -> State {
     use RunState::{Running, Uninterruptible, Waiting};
     let script = vec![
         at(259, 0, Running),
@@ -64,7 +65,7 @@ fn frozen() -> Model {
 /// Draw only the timeline, [`WIDTH`] wide: the gutter at its widest and ten
 /// columns of time. Twelve rows: the lanes in 0–3 (a title, a row per thread,
 /// then the footer), the flame chart in 4–8, then the axis's ruler, info line and border.
-fn draw(model: &Model) -> (Buffer, View) {
+fn draw(model: &State) -> (Buffer, View) {
     draw_at(model, WIDTH, 12)
 }
 
@@ -76,7 +77,7 @@ fn lane(label: &str, track: &str) -> String {
     format!("{label:<width$}{track}", width = usize::from(GUTTER_MAX))
 }
 
-fn draw_at(model: &Model, width: u16, height: u16) -> (Buffer, View) {
+fn draw_at(model: &State, width: u16, height: u16) -> (Buffer, View) {
     let mut view = View::default();
     let props = support::props::timeline(model);
     let drawn = buffer(width, height, |f, area| {
@@ -138,7 +139,7 @@ fn a_column_between_polls_holds_the_last_polled_state_dimmed() {
 fn zoomed_in_between_polls_a_lane_holds_the_state_polled_before_the_view() {
     // About 540–570 ms, a millisecond a column: thread 259 was last polled at
     // 360 ms, running, and next at 999 ms; thread 515 only at 550 ms.
-    let model = apply(frozen(), [Action::SetViewport(at_ms(560, 1))]);
+    let model = apply(frozen(), [support::viewport(at_ms(560, 1))]);
     let (buffer, view) = draw(&model);
     let scale = view.scale.expect("scale");
     let (from, to) = scale.range();
@@ -239,7 +240,7 @@ fn without_lanes_there_is_no_legend() {
 #[test]
 fn with_the_focus_the_frame_is_drawn_in_the_accent_colour() {
     let (unfocused, _) = draw(&frozen());
-    let (focused, _) = draw(&apply(frozen(), [Action::Focus(Pane::Timeline)]));
+    let (focused, _) = draw(&apply(frozen(), [support::focus(Pane::Timeline)]));
     for y in [0, BORDER] {
         for x in 0..WIDTH {
             assert_eq!(focused[(x, y)].fg, FOCUS, "({x}, {y})");
@@ -261,7 +262,7 @@ fn the_footer_titles_the_timeline_with_the_key_that_focuses_it() {
             .collect::<Vec<_>>()
     };
     let (unfocused, _) = draw(&frozen());
-    let (focused, _) = draw(&apply(frozen(), [Action::Focus(Pane::Timeline)]));
+    let (focused, _) = draw(&apply(frozen(), [support::focus(Pane::Timeline)]));
     assert!(row(&unfocused, INFO).starts_with("[T] Timeline  "));
     for cell in title(&unfocused) {
         assert!(cell.modifier.contains(Modifier::BOLD));
@@ -312,7 +313,7 @@ fn draw_empty(props: &Props, width: u16, height: u16) -> (Buffer, View) {
 
 fn idle() -> Props {
     Props {
-        phase: app::Phase::Idle,
+        phase: core::Phase::Idle,
         ..Props::default()
     }
 }
@@ -431,17 +432,17 @@ fn without_calls_the_flame_chart_counts_the_instrumented_set() {
 #[test]
 fn props_count_only_probes_on_the_target_as_instrumented() {
     let mut model = recorded(vec![], 0, false);
-    let function = |offset| app::Function {
+    let function = |offset| core::model::Function {
         module: "fake".into(),
         offset,
     };
-    let on = app::Probe::On(acquisition::ProbeId(0));
-    std::sync::Arc::make_mut(&mut model)
+    let on = core::Probe::On(core::ProbeId(0));
+    std::sync::Arc::make_mut(&mut model.app)
         .instrumented
         .insert_mut(function(1), on);
-    std::sync::Arc::make_mut(&mut model)
+    std::sync::Arc::make_mut(&mut model.app)
         .instrumented
-        .insert_mut(function(2), app::Probe::Adding);
+        .insert_mut(function(2), core::Probe::Adding);
     let props = support::props::timeline(&model);
     assert_eq!((props.instrumented, props.pending), (1, 1));
     assert!(props.attached());
@@ -450,7 +451,7 @@ fn props_count_only_probes_on_the_target_as_instrumented() {
 #[test]
 fn its_actions_are_the_call_selection_intents() {
     let call = CallRef {
-        thread: acquisition::ThreadId(7),
+        thread: core::ThreadId(7),
         depth: 2,
         index: 3,
     };
@@ -459,24 +460,24 @@ fn its_actions_are_the_call_selection_intents() {
         per_column: Duration::from_millis(1),
     };
     assert_eq!(
-        app::Intent::from(TimelineAction::Select {
+        Request::from(TimelineAction::Select {
             call,
             viewport: Some(there)
         }),
-        app::Intent::SelectCall {
+        Request::App(core::Intent::SelectCall {
             thread: 7,
             depth: 2,
             index: 3,
             viewport: Some(there),
-        }
+        })
     );
     assert_eq!(
-        app::Intent::from(TimelineAction::ClearSelection),
-        app::Intent::ClearCall
+        Request::from(TimelineAction::ClearSelection),
+        Request::App(core::Intent::ClearCall)
     );
     assert_eq!(
-        app::Intent::from(TimelineAction::Show(there)),
-        app::Intent::SetViewport { viewport: there }
+        Request::from(TimelineAction::Show(there)),
+        Request::App(core::Intent::SetViewport { viewport: there })
     );
 }
 
@@ -497,7 +498,7 @@ fn exit(probe: u32, thread: u32, ms: u64) -> Scripted {
 /// Frozen, with 0x20 and 0x40 instrumented. Thread 259 calls 0x20 from 100 to
 /// 600 ms (columns 5–30 of [`WIDE`]), which calls 0x40 from 200 to 400 ms
 /// (10–20). Thread 515 calls 0x40 three times inside column 35.
-fn called() -> Model {
+fn called() -> State {
     use RunState::Running;
     let script = vec![
         at(259, 0, Running),
@@ -530,7 +531,7 @@ fn from(buffer: &Buffer, x: u16, y: u16) -> String {
         .collect()
 }
 
-fn func_named(capture: &acquisition::Capture, name: &str) -> acquisition::FuncId {
+fn func_named(capture: &core::Capture, name: &str) -> core::FuncId {
     capture
         .tables()
         .functions
@@ -566,7 +567,7 @@ fn a_call_is_named_inside_its_columns_on_its_functions_colour() {
     );
     assert_eq!(&track(&buffer, 6)[..22], "          [fake+0x40] ", "{all}");
 
-    let capture = model.capture.as_ref().expect("capture");
+    let capture = model.app.capture.as_ref().expect("capture");
     let (a, b) = (
         func_named(capture, "fake+0x20"),
         func_named(capture, "fake+0x40"),
@@ -609,7 +610,7 @@ fn a_call_two_or_three_columns_across_is_brackets_on_its_functions_colour() {
     );
     assert!(!all.contains(DENSE), "{all}");
 
-    let capture = model.capture.as_ref().expect("capture");
+    let capture = model.app.capture.as_ref().expect("capture");
     let func = func_named(capture, "fake+0x20");
     let bg = |column: u16| buffer[(GUTTER_MAX + column, 5)].bg;
     for c in [5, 6, 15, 16, 17] {
@@ -652,7 +653,7 @@ fn a_call_the_capture_cut_is_open_at_that_end() {
     // recording follows.
     let model = apply(
         recorded_with(&[0x20, 0x40], script, 0, false),
-        [Action::SetViewport(Viewport::Fit)],
+        [support::viewport(Viewport::Fit)],
     );
     let (buffer, _) = draw_at(&model, WIDE, 12);
     let calls = track(&buffer, 5);
@@ -707,20 +708,14 @@ fn bands_and_depths_that_do_not_fit_are_counted_not_dropped() {
 
 fn call(thread: u32, depth: usize, index: usize) -> CallRef {
     CallRef {
-        thread: acquisition::ThreadId(thread),
+        thread: core::ThreadId(thread),
         depth,
         index,
     }
 }
 
-fn select(model: Model, call: CallRef) -> Model {
-    apply(
-        model,
-        [Action::SelectCall {
-            call: Some(call),
-            viewport: None,
-        }],
-    )
+fn select(model: State, call: CallRef) -> State {
+    apply(model, [support::select(call, None)])
 }
 
 #[test]
@@ -748,7 +743,7 @@ fn a_selected_call_is_reversed_on_its_row_and_its_time_shaded_in_the_lanes() {
         }
         assert_eq!(cell(9, y).bg, Color::Reset, "lane {y}");
     }
-    let capture = model.capture.as_ref().expect("capture");
+    let capture = model.app.capture.as_ref().expect("capture");
     assert_eq!(
         cell(10, 5).bg,
         color_of(capture, func_named(capture, "fake+0x20"))
@@ -787,8 +782,8 @@ fn a_selected_call_too_short_for_a_column_reverses_the_one_it_is_in() {
 }
 
 /// The keys over `model` with the focus on the timeline.
-fn on(model: &Model, code: KeyCode) -> Option<TimelineAction> {
-    let model = apply(model.clone(), [Action::Focus(Pane::Timeline)]);
+fn on(model: &State, code: KeyCode) -> Option<TimelineAction> {
+    let model = apply(model.clone(), [support::focus(Pane::Timeline)]);
     Timeline::on_key(
         &support::props::timeline(&model),
         &View::default(),
@@ -888,7 +883,7 @@ fn at_ms(start: u64, per_column: u64) -> Viewport {
 /// at [`WIDE`]: the whole second at 20 ms a column.
 fn mounted(selected: CallRef) -> support::Driven<Timeline> {
     let ui = support::Driven::<Timeline>::new(
-        select(apply(called(), [Action::Focus(Pane::Timeline)]), selected),
+        select(apply(called(), [support::focus(Pane::Timeline)]), selected),
         support::props::timeline,
     );
     ui.draw(WIDE, 12);
@@ -908,9 +903,9 @@ fn plus_zooms_in_about_the_selected_call_and_names_what_was_too_short() {
     assert!(ui.press(KeyCode::Char('+')));
     assert_eq!(
         ui.settle(),
-        [Intent::SetViewport {
+        [Request::App(Intent::SetViewport {
             viewport: at_ms(100, 10)
-        }]
+        })]
     );
 
     let buffer = ui.draw(WIDE, 12);
@@ -934,9 +929,9 @@ fn plus_zooms_in_about_the_selected_call_and_names_what_was_too_short() {
     assert!(ui.press(KeyCode::Char('-')));
     assert_eq!(
         ui.sent(),
-        [Intent::SetViewport {
+        [Request::App(Intent::SetViewport {
             viewport: at_ms(0, 20)
-        }]
+        })]
     );
 }
 
@@ -949,7 +944,10 @@ fn z_fits_the_view_to_a_call_too_short_to_see() {
         start: Duration::from_micros(701_300),
         per_column: Duration::from_micros(50),
     };
-    assert_eq!(ui.settle(), [Intent::SetViewport { viewport: fitted }]);
+    assert_eq!(
+        ui.settle(),
+        [Request::App(Intent::SetViewport { viewport: fitted })]
+    );
 
     let buffer = ui.draw(WIDE, 12);
     let all = text(&buffer);
@@ -976,24 +974,24 @@ fn capital_h_and_l_scroll_half_a_view_and_0_shows_the_whole_capture() {
     assert!(ui.press(KeyCode::Char('L')));
     assert_eq!(
         ui.sent(),
-        [Intent::SetViewport {
+        [Request::App(Intent::SetViewport {
             viewport: at_ms(350, 10)
-        }]
+        })]
     );
     assert!(ui.press(KeyCode::Char('H')));
     assert_eq!(
         ui.sent(),
-        [Intent::SetViewport {
+        [Request::App(Intent::SetViewport {
             viewport: at_ms(0, 10)
-        }],
+        })],
         "no further back than the start"
     );
     assert!(ui.press(KeyCode::Char('0')));
     assert_eq!(
         ui.sent(),
-        [Intent::SetViewport {
+        [Request::App(Intent::SetViewport {
             viewport: Viewport::Fit
-        }]
+        })]
     );
     assert!(
         !ui.press(KeyCode::Char('G')),
@@ -1022,7 +1020,7 @@ fn walking_onto_a_call_off_screen_scrolls_to_it() {
 fn mounted_at(selected: CallRef, viewport: Viewport) -> support::Driven<Timeline> {
     let model = apply(
         called(),
-        [Action::Focus(Pane::Timeline), Action::SetViewport(viewport)],
+        [support::focus(Pane::Timeline), support::viewport(viewport)],
     );
     let ui = support::Driven::<Timeline>::new(select(model, selected), support::props::timeline);
     ui.draw(WIDE, 12);
@@ -1051,10 +1049,10 @@ fn selecting_a_call_wider_than_the_view_scrolls_its_start_to_the_left_edge() {
 }
 
 /// Recording, focused on the timeline, with thread states up to `last` ms.
-fn recording_to(last: u64) -> Model {
+fn recording_to(last: u64) -> State {
     use RunState::Running;
     let script = vec![at(259, 0, Running), at(259, last, Running)];
-    apply(recorded(script, 0, false), [Action::Focus(Pane::Timeline)])
+    apply(recorded(script, 0, false), [support::focus(Pane::Timeline)])
 }
 
 #[test]
@@ -1086,9 +1084,9 @@ fn while_recording_the_view_follows_the_newest_time_as_it_arrives() {
     assert!(ui.press(KeyCode::Char('H')));
     assert_eq!(
         support::follow(&ui, &mut model, support::props::timeline),
-        [Intent::SetViewport {
+        [Request::App(Intent::SetViewport {
             viewport: at_ms(1_250, 10)
-        }]
+        })]
     );
     let buffer = ui.draw(WIDE, 12);
     assert!(
@@ -1099,9 +1097,9 @@ fn while_recording_the_view_follows_the_newest_time_as_it_arrives() {
     assert!(ui.press(KeyCode::Char('G')));
     assert_eq!(
         ui.sent(),
-        [Intent::SetViewport {
+        [Request::App(Intent::SetViewport {
             viewport: Viewport::Follow { per_column: ms(10) }
-        }]
+        })]
     );
 }
 
@@ -1111,7 +1109,7 @@ fn a_view_cut_through_a_call_runs_its_name_to_the_edge() {
     // way: 0x20 (100–600 ms) began before the view and 0x40 (200–400 ms) too,
     // so neither has an opening bracket.
     let ui = support::Driven::<Timeline>::new(
-        apply(called(), [Action::SetViewport(at_ms(400, 10))]),
+        apply(called(), [support::viewport(at_ms(400, 10))]),
         support::props::timeline,
     );
     let buffer = ui.draw(WIDE, 12);
@@ -1132,7 +1130,7 @@ fn a_view_cut_through_a_call_runs_its_name_to_the_edge() {
 /// Frozen and focused, with 0x20 called 500 times on thread 259: 1 ms long,
 /// every 2 ms from 0 to 998 ms. Fitted at [`WIDE`], a column is 20 ms and
 /// holds ten of them.
-fn dense() -> Model {
+fn dense() -> State {
     use RunState::Running;
     let mut script = vec![at(259, 0, Running)];
     for start in (0..1_000).step_by(2) {
@@ -1142,7 +1140,7 @@ fn dense() -> Model {
     script.push(at(259, 999, Running));
     apply(
         recorded_with(&[0x20], script, 0, true),
-        [Action::Focus(Pane::Timeline)],
+        [support::focus(Pane::Timeline)],
     )
 }
 
@@ -1150,14 +1148,14 @@ fn selects(ui: &support::Driven<Timeline>, code: KeyCode) -> CallRef {
     assert!(ui.press(code), "{code:?} was not taken");
     match ui.sent().as_slice() {
         [
-            Intent::SelectCall {
+            Request::App(Intent::SelectCall {
                 thread,
                 depth,
                 index,
                 ..
-            },
+            }),
         ] => CallRef {
-            thread: acquisition::ThreadId(*thread),
+            thread: core::ThreadId(*thread),
             depth: *depth,
             index: *index,
         },
@@ -1179,11 +1177,8 @@ fn the_first_key_selects_in_the_middle_of_the_view_not_at_the_start() {
     model = support::apply(
         model.clone(),
         [
-            Action::SelectCall {
-                call: Some(call(259, 0, 249)),
-                viewport: None,
-            },
-            Action::SetViewport(at_ms(800, 1)),
+            support::select(call(259, 0, 249), None),
+            support::viewport(at_ms(800, 1)),
         ],
     );
     ui.set(support::props::timeline(&model));
@@ -1220,7 +1215,7 @@ fn h_and_l_step_a_column_at_a_time_and_one_call_once_each_has_its_own() {
     );
 
     // At 1 ms a column every call has a column of its own.
-    ui.apply([Action::SetViewport(at_ms(480, 1))]);
+    ui.apply([support::viewport(at_ms(480, 1))]);
     ui.draw(WIDE, 12);
     assert_eq!(selects(&ui, KeyCode::Char('l')), call(259, 0, 251));
     assert_eq!(selects(&ui, KeyCode::Char('h')), call(259, 0, 249));
@@ -1235,7 +1230,7 @@ const NAME: &str = "tokio-runtime-worker";
 /// every 10 ms in a pattern that differs from one column to the next, and
 /// calls 0x20 from 100 to 600 ms, which calls 0x40 from 200 to 400 ms. Thread
 /// 515 is unnamed and calls 0x40 at 700 ms.
-fn ramped() -> Model {
+fn ramped() -> State {
     use RunState::{Running, Uninterruptible, Waiting};
     let mut script = vec![Scripted::ThreadName {
         thread: 259,
@@ -1257,7 +1252,7 @@ fn ramped() -> Model {
     ]);
     apply(
         recorded_with(&[0x20, 0x40], script, 0, true),
-        [Action::Focus(Pane::Timeline)],
+        [support::focus(Pane::Timeline)],
     )
 }
 
@@ -1269,7 +1264,7 @@ fn along(p: u64) -> Viewport {
 /// [`ramped`] with the view `p` columns along, mounted and drawn at [`WIDE`].
 fn ramped_along(p: u64) -> (support::Driven<Timeline>, Buffer) {
     let ui = support::Driven::<Timeline>::new(
-        apply(ramped(), [Action::SetViewport(along(p))]),
+        apply(ramped(), [support::viewport(along(p))]),
         support::props::timeline,
     );
     let buffer = ui.draw(WIDE, 12);
@@ -1366,7 +1361,7 @@ fn scrolling_there_and_back_gives_back_the_same_screen() {
         assert!(ui.press(KeyCode::Char('H')), "{p}");
         assert_eq!(
             ui.settle(),
-            [Intent::SetViewport { viewport: along(p) }],
+            [Request::App(Intent::SetViewport { viewport: along(p) })],
             "{p}"
         );
         assert_eq!(ui.draw(WIDE, 12), before, "{p} along");
@@ -1380,9 +1375,9 @@ fn half_a_view_across_the_end_of_the_ramp_lands_where_single_steps_would() {
     assert!(ui.press(KeyCode::Char('L')));
     assert_eq!(
         ui.settle(),
-        [Intent::SetViewport {
+        [Request::App(Intent::SetViewport {
             viewport: along(30)
-        }]
+        })]
     );
     let scrolled = ui.draw(WIDE, 12);
     let (stepped_ui, stepped) = ramped_along(30);
@@ -1436,7 +1431,7 @@ fn every_part_of_the_timeline_draws_on_the_one_track_part_way_down_the_ramp() {
     let ui = support::Driven::<Timeline>::new(
         apply(
             select(ramped(), call(259, 0, 0)),
-            [Action::SetViewport(along(9))],
+            [support::viewport(along(9))],
         ),
         support::props::timeline,
     );
@@ -1472,7 +1467,7 @@ fn zooming_on_the_ramp_keeps_the_selected_call_in_its_screen_column() {
     // column 40 of the grid, and the view 25 along puts it in column 44.
     let mut model = apply(
         select(ramped(), call(259, 1, 0)),
-        [Action::SetViewport(along(5))],
+        [support::viewport(along(5))],
     );
     let ui = support::Driven::<Timeline>::new(model.clone(), support::props::timeline);
     let before = ui.draw(WIDE, 12);
@@ -1480,9 +1475,9 @@ fn zooming_on_the_ramp_keeps_the_selected_call_in_its_screen_column() {
     assert!(ui.press(KeyCode::Char('+')));
     assert_eq!(
         support::follow(&ui, &mut model, support::props::timeline),
-        [Intent::SetViewport {
+        [Request::App(Intent::SetViewport {
             viewport: at_ms(125, 5)
-        }]
+        })]
     );
     let after = ui.draw(WIDE, 12);
     assert_eq!(ruler_at(&after), Some(44), "{}", text(&after));
@@ -1495,7 +1490,7 @@ fn zooming_about_a_call_where_the_gutter_gave_way_keeps_it_there() {
     // is in the lead, before `start`: column 24.
     let mut model = apply(
         select(ramped(), call(259, 0, 0)),
-        [Action::SetViewport(along(15))],
+        [support::viewport(along(15))],
     );
     let ui = support::Driven::<Timeline>::new(model.clone(), support::props::timeline);
     let before = ui.draw(WIDE, 12);
@@ -1504,9 +1499,9 @@ fn zooming_about_a_call_where_the_gutter_gave_way_keeps_it_there() {
     assert!(ui.press(KeyCode::Char('+')));
     assert_eq!(
         support::follow(&ui, &mut model, support::props::timeline),
-        [Intent::SetViewport {
+        [Request::App(Intent::SetViewport {
             viewport: at_ms(125, 5)
-        }]
+        })]
     );
     let after = ui.draw(WIDE, 12);
     assert_eq!(ruler_at(&after), Some(24), "{}", text(&after));
@@ -1549,7 +1544,7 @@ fn a_timeline_too_narrow_for_its_gutter_draws_without_time() {
         for p in [0, 100] {
             let (ui, _) = {
                 let ui = support::Driven::<Timeline>::new(
-                    apply(ramped(), [Action::SetViewport(along(p))]),
+                    apply(ramped(), [support::viewport(along(p))]),
                     support::props::timeline,
                 );
                 let buffer = ui.draw(width, 12);
@@ -1568,7 +1563,7 @@ fn zooming_out_and_back_in_with_no_call_selected_keeps_the_capture_in_view() {
     // Thread states only, so no call to zoom about. Far out, the
     // capture fills the left of the view; zooming back in must not keep the
     // empty middle of the view and leave nothing of the capture on screen.
-    let model = apply(frozen(), [Action::Focus(Pane::Timeline)]);
+    let model = apply(frozen(), [support::focus(Pane::Timeline)]);
     let length = support::props::timeline(&model)
         .length()
         .expect("a capture");
@@ -1605,11 +1600,11 @@ fn zooming_out_and_back_in_with_no_call_selected_keeps_the_capture_in_view() {
 }
 
 /// The intent that selects `call`, scrolling to `viewport` if it has one.
-fn picked(call: CallRef, viewport: Option<Viewport>) -> Intent {
-    Intent::SelectCall {
+fn picked(call: CallRef, viewport: Option<Viewport>) -> Request {
+    Request::App(Intent::SelectCall {
         thread: call.thread.0,
         depth: call.depth,
         index: call.index,
         viewport,
-    }
+    })
 }

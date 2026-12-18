@@ -4,8 +4,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use flambe_app as app;
-
 use crate::{Renderer, Request};
 
 /// Where to listen when the user names no path: `$TMPDIR/flambe-<pid>.sock`.
@@ -31,18 +29,23 @@ impl Server {
     /// A socket file nothing listens on, as a crashed Flambé leaves behind, is
     /// replaced. One that something does listen on is refused with
     /// `AddrInUse`. Dropping the server removes the socket.
-    pub fn bind<D: uniflow::Deps>(
+    pub fn bind<S, I, D>(
         path: &Path,
-        model: uniflow::Reader<app::Model>,
-        intents: uniflow::Context<app::Intent, D>,
-        render: Renderer,
-    ) -> std::io::Result<Server> {
+        state: uniflow::Reader<S>,
+        intents: uniflow::Context<I, D>,
+        render: Renderer<S>,
+    ) -> std::io::Result<Server>
+    where
+        S: uniflow::Value + serde::Serialize,
+        I: uniflow::Action + serde::de::DeserializeOwned + std::fmt::Debug,
+        D: uniflow::Deps,
+    {
         remove_stale(path)?;
         let listener = tokio::net::UnixListener::bind(path)?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
         tracing::info!(socket = %path.display(), "remote control listening");
 
-        let model = Arc::new(model);
+        let state = Arc::new(state);
         let accept = tokio::spawn(async move {
             loop {
                 match listener.accept().await {
@@ -50,7 +53,7 @@ impl Server {
                         tracing::debug!("remote client connected");
                         tokio::spawn(connection(
                             stream,
-                            model.clone(),
+                            state.clone(),
                             intents.clone(),
                             render.clone(),
                         ));
@@ -93,12 +96,16 @@ fn remove_stale(path: &Path) -> std::io::Result<()> {
     std::fs::remove_file(path)
 }
 
-async fn connection<D: uniflow::Deps>(
+async fn connection<S, I, D>(
     stream: tokio::net::UnixStream,
-    model: Arc<uniflow::Reader<app::Model>>,
-    intents: uniflow::Context<app::Intent, D>,
-    render: Renderer,
-) {
+    state: Arc<uniflow::Reader<S>>,
+    intents: uniflow::Context<I, D>,
+    render: Renderer<S>,
+) where
+    S: uniflow::Value + serde::Serialize,
+    I: uniflow::Action + serde::de::DeserializeOwned + std::fmt::Debug,
+    D: uniflow::Deps,
+{
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
     let (read, mut write) = stream.into_split();
@@ -112,8 +119,8 @@ async fn connection<D: uniflow::Deps>(
                 break;
             }
         };
-        let reply = match serde_json::from_str::<Request>(&line) {
-            Ok(request) => answer(request, &model, &intents, &render),
+        let reply = match serde_json::from_str::<Request<I>>(&line) {
+            Ok(request) => answer(request, &state, &intents, &render),
             Err(e) => {
                 tracing::warn!("malformed remote request: {e}");
                 serde_json::json!({ "error": format!("malformed request: {e}") })
@@ -129,12 +136,17 @@ async fn connection<D: uniflow::Deps>(
     tracing::debug!("remote client disconnected");
 }
 
-fn answer<D: uniflow::Deps>(
-    request: Request,
-    model: &uniflow::Reader<app::Model>,
-    intents: &uniflow::Context<app::Intent, D>,
-    render: &Renderer,
-) -> serde_json::Value {
+fn answer<S, I, D>(
+    request: Request<I>,
+    state: &uniflow::Reader<S>,
+    intents: &uniflow::Context<I, D>,
+    render: &Renderer<S>,
+) -> serde_json::Value
+where
+    S: uniflow::Value + serde::Serialize,
+    I: uniflow::Action + std::fmt::Debug,
+    D: uniflow::Deps,
+{
     use uniflow::Read;
 
     let ok = match request {
@@ -143,9 +155,9 @@ fn answer<D: uniflow::Deps>(
             intents.dispatch(intent);
             Ok(serde_json::Value::Null)
         }
-        Request::State => serde_json::to_value(model.get()),
+        Request::State => serde_json::to_value(state.get()),
         Request::Screen { width, height } => {
-            serde_json::to_value(render(&model.get(), width, height))
+            serde_json::to_value(render(&state.get(), width, height))
         }
     };
     match ok {

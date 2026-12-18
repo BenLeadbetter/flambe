@@ -167,18 +167,14 @@ evidence.
 ## 4. Architecture
 
 ```
-                            flambe                    the binary: CLI, logging, wiring
-                              │
-                          flambe-tui                  ratatui + crossterm
-             ┌───────────────┼───────────────┐
-          flame          timeline           threads   projections of one event stream
-             └───────────────┼───────────────┘
-                              │   Reader<T> down, Action up
-                          flambe-app                  uniflow store · tokio · rpds
-                              │   acquisition driven as an Effect
-                      flambe-acquisition               capture model · formats
-             ┌───────────────┼───────────────┐
-      thread-state poll    Frida             DTrace   behind the Backend trait
+                            flambe                    the binary: composes the store, CLI, logging
+                 ┌────────────┴────────────┐
+             flambe-tui                flambe-app     ratatui + crossterm │ uniflow store · tokio
+     its own model, wraps app's            │          acquisition driven as an Effect
+     reducer; Reader<Props> down,  flambe-acquisition sessions · backends · symbols · formats
+     Context<Request> up                   │          behind the Backend trait
+                 └────────────┬────────────┘
+                         flambe-core                  the values: capture model, model, intents
 ```
 
 The **profile model** is the load-bearing abstraction, and the design rule is:
@@ -213,14 +209,21 @@ the target's symbol tables.
 ### Crate layout
 
 ```
-flambe-acquisition   Backend trait + Frida / DTrace implementations.
-                    The capture and event model, symbolication, the projections over
-                    it (window, call matching, call tree), and the formats that carry
-                    a capture (Gecko import/export, on-disk).
-flambe-app          The application proper: tokio runtime, uniflow store, the app
-                    data model, acquisition driven as a side effect.
-flambe-tui          ratatui/crossterm frontend over flambe-app's model, including
-                    the zoomable flamegraph widget.
+flambe-core         The values every other crate speaks in: the capture and event
+                    model (with the `Recorder` that writes it) and the pure
+                    projections over it (window, call matching, lanes, flame chart,
+                    call stacks), the application's model, and the intents that
+                    change it. Plain old data, rpds and Arc; no behaviour that needs
+                    a service.
+flambe-acquisition   Backend trait + Frida / DTrace implementations. Sessions,
+                    symbolication, the call tree, and the formats that carry a
+                    capture (Gecko import/export, on-disk).
+flambe-app          The application proper: tokio runtime, the reducer over
+                    flambe-core's model, acquisition driven as a side effect.
+flambe-tui          ratatui/crossterm frontend, including the zoomable flamegraph
+                    widget. Knows only flambe-core: its own model (focus, the tab
+                    shown, text being typed) and a reducer that wraps whatever
+                    reducer it is given over flambe-core's model.
 flambe-remote       Remote control of a running store: intents in, the model and
                     screen text out, over a Unix socket. See "Remote control"
                     under the milestones.
@@ -229,20 +232,24 @@ flambe              The binary: CLI parsing, logging setup, wiring; `serve`
 ```
 
 The split that _matters_ is `app` from `tui`. It is what lets the application model be
-tested without a terminal, and what a future GUI would reuse. The capture model and the
-formats that carry it are one concern, so both live in `flambe-acquisition`.
+tested without a terminal, and what a future GUI would reuse. Neither depends on the
+other: both depend on `flambe-core`, and the binary composes them into one store (§
+[UI components](#ui-components)). State a UI alone cares about (which pane has the keys,
+the tab shown, text half typed) is the TUI's, not the application's, so a GUI would not
+inherit it.
 
 Note the crate name is spelt `flambe-acquisition` on disk today, missing the second `c`
 ([#25](https://github.com/BenLeadbetter/flambe/issues/25)).
 
-Keeping the model there does **not** relax the rule that nothing above `flambe-acquisition`
-knows which backend produced an event. The backends stay private to the crate; only the
-`Backend` trait and the capture model are public.
+The capture model living in `flambe-core` does **not** relax the rule that nothing above
+`flambe-acquisition` knows which backend produced an event. The backends stay private to
+that crate; only the `Backend` trait is public, and a capture carries no backend type.
 
 ### Application model
 
 `flambe-app` is a [uniflow](https://github.com/BenLeadbetter/uniflow) store — Redux/Elm
-by way of lager — on a multi-threaded tokio runtime.
+by way of lager — on a multi-threaded tokio runtime. Its model and intents are
+`flambe-core`'s; its actions, reducer, effects and `Deps` are its own.
 
 - **Every user interaction is an action.** A keypress becomes an `Action`, the reducer is
   a pure function of `(State, Action) -> (State, Effect)`, and there is no second path
@@ -257,7 +264,7 @@ by way of lager — on a multi-threaded tokio runtime.
 - **Acquisition is a side effect, not a subsystem the UI talks to.** The live session,
   the `Backend` and its symbol tables live in uniflow's `Deps`, reachable only from inside
   an `Effect`. The reducer stays pure and knows nothing about Frida, pids or `task_for_pid`.
-- **The TUI's contract is `Reader<T>` down and `Context<Action>` up**, nothing more. A
+- **The TUI's contract is `Reader<T>` down and `Context<Request>` up**, nothing more. A
   widget takes readers and a context, so it can be driven from a plain `State` in tests.
 
 ### The reducer boundary
@@ -322,13 +329,14 @@ mutated again, so the persistent vector of chunks shares it freely. The rule it 
 "state is persistent"; the rule it keeps — and the one that actually matters — is "a
 published value is immutable".
 
-**How it is enforced.** `flambe-acquisition/tests/value_semantics.rs` counts real
+**How it is enforced.** `flambe-core/tests/value_semantics.rs` counts real
 allocations through a wrapping global allocator and asserts that cloning a `Capture`
 performs **zero**. Adding a `String` or a `Vec` anywhere inside a capture fails it. The
 same file asserts the trait bounds the store needs (`Clone + Send + Sync`), that the
 event-path types are `Copy`, and — with a compile-time probe — that `EventLog` and
 `Tables` still have _no_ `PartialEq`, so nobody can write the deep comparison by
-accident.
+accident. `flambe-acquisition/tests/value_semantics.rs` asserts the same bounds of the
+acquisition types that can reach the store.
 
 **What this bought in M1, concretely.** The interning tables were `HashMap`s. Because a
 capture is published by sharing its tables behind an `Arc`, the first interning after
@@ -342,16 +350,27 @@ convention was not a tax here; it removed a real leak.
 
 Every piece of the TUI is a **component** (`flambe_tui::Component`, policy in
 [crates/flambe-tui/README.md](../crates/flambe-tui/README.md)). It meets the rest of the
-program at two uniflow types only, and `flambe-tui` never sees the model or the store:
+program at two uniflow types only, and a component never sees the model or the store:
 
 - **props going down**: the `Reader` of its props it is mounted on, holding stored
-  values (`Arc`, `rpds`). The props form a tree: the binary selects the root's from
-  the model (`crates/flambe/src/select.rs`, the one place that knows both the app and
-  the UI; `flambe-app` knows no UI), and a composite (the shell, the tab area) mounts
-  each child on a zoom of its own;
-- **its own action enum going up**: mapped onto an `Intent` with `Context::map`, so a
-  component can ask for nothing a remote client cannot. The binary maps intents onto
-  the store's actions.
+  values (`Arc`, `rpds`), the types in them `flambe-core`'s. The props form a tree:
+  the binary selects the root's from the store's state
+  (`crates/flambe/src/select.rs`, the one place that knows both the app and the UI;
+  `flambe-app` knows no UI), and a composite (the shell, the tab area) mounts each
+  child on a zoom of its own;
+- **its own action enum going up**: mapped onto a `flambe_tui::Request` (an
+  application `Intent`, or one of the TUI's own) with `Context::map`, so a component
+  can ask for nothing a remote client cannot.
+
+**The composed store.** The TUI keeps its own state (the pane with the keys, the tab
+shown, whether the filter is being typed, the launch panel's draft) in its own model,
+changed by its own intents. Its reducer (`flambe_tui::store::wrap`) wraps the
+application's with `uniflow::StoreBuilder::wrap`: the store holds a `flambe_tui::State`
+(the application's model and the TUI's, side by side), an application action passes
+through to the application's reducer with its effects, and a TUI intent changes only
+the TUI's model. The one crossing is finishing a launch-panel edit, which the TUI hands
+to the application as the intent `SetLaunchField`, keeping the text if the application
+refused it. The binary builds the store and maps a `Request` onto it.
 
 Key handling and drawing are pure functions of the props. So every component is
 tested exhaustively from a props value, mounted on a `uniflow::State` of props with its
@@ -532,7 +551,7 @@ functions by own and total time.
 **Time zoom and scroll are shared by the lanes and the chart.** A column is a fixed span
 of time, so a resize shows more or less time rather than stretching what is there.
 
-- **A viewport in the model** (`flambe_app::viewport`): `Fit` (the whole capture),
+- **A viewport in the model** (`flambe_core::viewport`): `Fit` (the whole capture),
   `Follow` (the newest time) or `At` a start, each with a zoom as a `Duration` per
   column. Modes that need the terminal's width are resolved when drawn, so the model
   never holds layout. A key works out the new place from the last draw and asks for it

@@ -6,20 +6,23 @@ mod support;
 use crossterm::event::KeyCode;
 use ratatui::style::{Color, Modifier};
 
-use flambe_acquisition as acquisition;
-use flambe_app as app;
+use flambe_core as core;
 use flambe_tui as tui;
 
-use app::callstack::Way;
-use app::{Action, FrameRef, Intent, Probe};
+use core::Intent;
+use core::callstack::FrameRef;
+use core::callstack::Way;
+use core::model::Probe;
 use tui::Component;
+use tui::Request;
+use tui::State;
 use tui::callstack::{CallStackAction, CallStackTab, Props, View};
 
 use support::harness::Harness;
 use support::{buffer, press, row, text};
 
-fn frame(name: &str, address: Option<u64>) -> app::callstack::Frame {
-    app::callstack::Frame {
+fn frame(name: &str, address: Option<u64>) -> core::callstack::Frame {
+    core::callstack::Frame {
         name: name.into(),
         address,
         function: address.map(demo),
@@ -27,8 +30,8 @@ fn frame(name: &str, address: Option<u64>) -> app::callstack::Frame {
 }
 
 /// The function at `address` in the `demo` module.
-fn demo(address: u64) -> app::Function {
-    app::Function {
+fn demo(address: u64) -> core::model::Function {
+    core::model::Function {
         module: "demo".into(),
         offset: address,
     }
@@ -36,8 +39,8 @@ fn demo(address: u64) -> app::Function {
 
 /// `c`, reached three ways: through `b`, through `detour` past a frame
 /// nobody can name, and from a stack that was not captured.
-fn stack(selected: Option<FrameRef>) -> app::CallStack {
-    app::CallStack {
+fn stack(selected: Option<FrameRef>) -> core::callstack::CallStack {
+    core::callstack::CallStack {
         function: "c".into(),
         ways: [
             Way {
@@ -102,45 +105,42 @@ fn select(stack: usize, frame: usize) -> Option<CallStackAction> {
 #[test]
 fn props_are_the_models_call_stack_and_instrumented_set() {
     assert_eq!(
-        support::props::call_stack(&app::Model::default()),
+        support::props::call_stack(&State::default()),
         Props::default()
     );
 
-    let enter = |timestamp| acquisition::testing::Scripted::EnterFrom {
+    let enter = |timestamp| core::testing::Scripted::EnterFrom {
         probe: 0,
         thread: 259,
         timestamp,
         stack: 1,
     };
     let script = vec![
-        acquisition::testing::Scripted::Stack {
+        core::testing::Scripted::Stack {
             id: 1,
             parent: 0,
             thread: 259,
             frames: vec![0x1_0000_0210, 0x1_0000_0310],
         },
         enter(1_000),
-        acquisition::testing::Scripted::Exit(0, 259, 1_100),
+        core::testing::Scripted::Exit(0, 259, 1_100),
     ];
     let frozen = support::recorded_with(&[0x20], script, 0, true);
-    let call = acquisition::CallRef {
-        thread: acquisition::ThreadId(259),
+    let call = core::CallRef {
+        thread: core::ThreadId(259),
         depth: 0,
         index: 0,
     };
     let model = support::apply(
         frozen,
         [
-            Action::SelectCall {
-                call: Some(call),
-                viewport: None,
-            },
-            Action::Focus(app::Pane::CallStack),
+            support::select(call, None),
+            support::focus(tui::model::Pane::CallStack),
         ],
     );
     let props = support::props::call_stack(&model);
     assert!(props.focused);
-    assert_eq!(props.stack, model.call_stack);
+    assert_eq!(props.stack, model.app.call_stack);
     let stack = props.stack.expect("a call is selected");
     assert_eq!(stack.ways.len(), 1);
     assert_eq!(stack.ways[0].calls, 1);
@@ -250,7 +250,7 @@ fn ranged(anchor: FrameRef, selected: FrameRef, probes: &[(u64, Probe)]) -> Prop
 
 #[test]
 fn i_on_a_range_toggles_all_of_it_as_one_batch() {
-    let on = Probe::On(acquisition::ProbeId(1));
+    let on = Probe::On(core::ProbeId(1));
     // `main`, then `detour` and `<unmapped>` in the next stack.
     assert_eq!(
         key(&ranged(at(0, 1), at(1, 1), &[]), KeyCode::Char('i')),
@@ -310,7 +310,7 @@ fn home_end_and_esc() {
 
 #[test]
 fn i_toggles_the_selected_frames_function() {
-    let on = Probe::On(acquisition::ProbeId(1));
+    let on = Probe::On(core::ProbeId(1));
     assert_eq!(
         key(&props(Some(at(0, 0)), &[]), KeyCode::Char('i')),
         Some(CallStackAction::Instrument(0x20))
@@ -319,7 +319,7 @@ fn i_toggles_the_selected_frames_function() {
         key(&props(Some(at(0, 0)), &[(0x20, on)]), KeyCode::Char('i')),
         Some(CallStackAction::Uninstrument(0x20))
     );
-    for pending in [Probe::Adding, Probe::Removing(acquisition::ProbeId(1))] {
+    for pending in [Probe::Adding, Probe::Removing(core::ProbeId(1))] {
         assert_eq!(
             key(
                 &props(Some(at(0, 0)), &[(0x20, pending)]),
@@ -339,7 +339,7 @@ fn i_toggles_the_selected_frames_function() {
 
 #[test]
 fn shift_i_toggles_the_whole_stack_as_one_batch() {
-    let on = Probe::On(acquisition::ProbeId(1));
+    let on = Probe::On(core::ProbeId(1));
     assert_eq!(
         key(&props(Some(at(1, 1)), &[]), KeyCode::Char('I')),
         Some(CallStackAction::InstrumentAll(vec![0x40, 0x30])),
@@ -372,7 +372,7 @@ fn shift_i_toggles_the_whole_stack_as_one_batch() {
 #[test]
 fn a_function_a_stack_lists_twice_is_batched_once() {
     let recursive = Props {
-        stack: Some(app::CallStack {
+        stack: Some(core::callstack::CallStack {
             function: "f".into(),
             ways: [Way {
                 calls: 1,
@@ -445,7 +445,7 @@ fn with_no_call_it_says_how_to_choose_one() {
 
 #[test]
 fn each_stack_is_its_share_of_the_calls_then_its_frames() {
-    let on = Probe::On(acquisition::ProbeId(1));
+    let on = Probe::On(core::ProbeId(1));
     let drawn = draw(&props(None, &[(0x30, on), (0x40, Probe::Adding)]), 50, 14);
     let rows: Vec<String> = (1..12)
         .map(|y| row(&drawn, y).trim_end().to_string())
@@ -510,7 +510,7 @@ fn a_range_is_shaded_and_counted() {
 #[test]
 fn a_tiny_share_is_not_rounded_to_nothing() {
     let props = Props {
-        stack: Some(app::CallStack {
+        stack: Some(core::callstack::CallStack {
             function: "c".into(),
             ways: [
                 Way {
@@ -539,71 +539,71 @@ fn a_tiny_share_is_not_rounded_to_nothing() {
 #[test]
 fn each_action_is_the_intent_of_the_same_name() {
     assert_eq!(
-        Intent::from(CallStackAction::Select(Some(at(1, 2)))),
-        Intent::SelectFrame {
+        Request::from(CallStackAction::Select(Some(at(1, 2)))),
+        Request::App(Intent::SelectFrame {
             stack: 1,
             frame: 2,
             extend: false
-        }
+        })
     );
     assert_eq!(
-        Intent::from(CallStackAction::Extend(at(1, 2))),
-        Intent::SelectFrame {
+        Request::from(CallStackAction::Extend(at(1, 2))),
+        Request::App(Intent::SelectFrame {
             stack: 1,
             frame: 2,
             extend: true
-        }
+        })
     );
     assert_eq!(
-        Intent::from(CallStackAction::Select(None)),
-        Intent::ClearFrame
+        Request::from(CallStackAction::Select(None)),
+        Request::App(Intent::ClearFrame)
     );
     assert_eq!(
-        Intent::from(CallStackAction::Instrument(0x20)),
-        Intent::Instrument { address: 0x20 }
+        Request::from(CallStackAction::Instrument(0x20)),
+        Request::App(Intent::Instrument { address: 0x20 })
     );
     assert_eq!(
-        Intent::from(CallStackAction::Uninstrument(0x20)),
-        Intent::Uninstrument { address: 0x20 }
+        Request::from(CallStackAction::Uninstrument(0x20)),
+        Request::App(Intent::Uninstrument { address: 0x20 })
     );
     assert_eq!(
-        Intent::from(CallStackAction::InstrumentAll(vec![0x20, 0x30])),
-        Intent::InstrumentAll {
+        Request::from(CallStackAction::InstrumentAll(vec![0x20, 0x30])),
+        Request::App(Intent::InstrumentAll {
             addresses: vec![0x20, 0x30]
-        }
+        })
     );
     assert_eq!(
-        Intent::from(CallStackAction::UninstrumentAll(vec![0x20])),
-        Intent::UninstrumentAll {
+        Request::from(CallStackAction::UninstrumentAll(vec![0x20])),
+        Request::App(Intent::UninstrumentAll {
             addresses: vec![0x20]
-        }
+        })
     );
 }
 
 // ── mounted ──────────────────────────────────────────────────────────────────
 
-fn pick(at: FrameRef) -> Intent {
-    Intent::SelectFrame {
+fn pick(at: FrameRef) -> Request {
+    Request::App(Intent::SelectFrame {
         stack: at.stack,
         frame: at.frame,
         extend: false,
-    }
+    })
 }
 
-fn extend_to(at: FrameRef) -> Intent {
-    Intent::SelectFrame {
+fn extend_to(at: FrameRef) -> Request {
+    Request::App(Intent::SelectFrame {
         stack: at.stack,
         frame: at.frame,
         extend: true,
-    }
+    })
 }
 
-fn focused(stack: app::CallStack) -> app::Model {
-    app::Model::new(app::ModelInner {
+fn focused(stack: core::callstack::CallStack) -> State {
+    let state = support::state(core::Model::new(core::ModelInner {
         call_stack: Some(stack),
-        focus: app::Pane::CallStack,
-        ..app::ModelInner::default()
-    })
+        ..core::ModelInner::default()
+    }));
+    support::apply(state, [support::focus(tui::model::Pane::CallStack)])
 }
 
 #[test]
@@ -622,13 +622,16 @@ fn mounted_keys_reach_the_context_as_intents() {
         [pick(at(1, 0))]
     );
     assert!(ui.press(KeyCode::Char('i')));
-    assert_eq!(ui.sent(), [Intent::Instrument { address: 0x40 }]);
+    assert_eq!(
+        ui.sent(),
+        [Request::App(Intent::Instrument { address: 0x40 })]
+    );
     assert!(ui.press(KeyCode::Char('I')));
     assert_eq!(
         ui.sent(),
-        [Intent::InstrumentAll {
+        [Request::App(Intent::InstrumentAll {
             addresses: vec![0x40, 0x30]
-        }]
+        })]
     );
 
     // A range back up into the first stack, through the real reducer.
@@ -642,20 +645,20 @@ fn mounted_keys_reach_the_context_as_intents() {
         support::follow(&ui, &mut model, support::props::call_stack),
         [extend_to(at(0, 0))]
     );
-    let stack = model.call_stack.clone().unwrap();
+    let stack = model.app.call_stack.clone().unwrap();
     assert_eq!(stack.anchor, Some(at(1, 0)));
     assert_eq!(stack.range(), Some(0..=2));
     assert!(ui.press(KeyCode::Char('i')));
     assert_eq!(
         ui.sent(),
-        [Intent::InstrumentAll {
+        [Request::App(Intent::InstrumentAll {
             addresses: vec![0x20, 0x30, 0x40]
-        }]
+        })]
     );
     assert!(ui.press(KeyCode::Char('j')));
     support::follow(&ui, &mut model, support::props::call_stack);
     assert_eq!(
-        model.call_stack.clone().unwrap().anchor,
+        model.app.call_stack.clone().unwrap().anchor,
         None,
         "a plain move drops it"
     );
@@ -664,10 +667,10 @@ fn mounted_keys_reach_the_context_as_intents() {
 
 #[test]
 fn mounted_it_follows_its_props_underneath() {
-    let model = app::Model::new(app::ModelInner {
-        focus: app::Pane::CallStack,
-        ..app::ModelInner::default()
-    });
+    let model = support::apply(
+        State::default(),
+        [support::focus(tui::model::Pane::CallStack)],
+    );
     let ui = Harness::<CallStackTab>::new(support::props::call_stack(&model));
     assert!(text(&ui.draw(70, 6)).contains("Select a call"));
     assert!(!ui.press(KeyCode::Char('j')), "no call, no frames");
@@ -678,12 +681,15 @@ fn mounted_it_follows_its_props_underneath() {
     assert!(row(&drawn, 4).contains("main"));
     assert!(drawn[(5, 4)].modifier.contains(Modifier::REVERSED));
 
-    std::sync::Arc::make_mut(&mut model)
+    std::sync::Arc::make_mut(&mut model.app)
         .instrumented
-        .insert_mut(demo(0x30), Probe::On(acquisition::ProbeId(1)));
+        .insert_mut(demo(0x30), Probe::On(core::ProbeId(1)));
     ui.set(support::props::call_stack(&model));
     assert!(ui.press(KeyCode::Char('i')));
-    assert_eq!(ui.sent(), [Intent::Uninstrument { address: 0x30 }]);
+    assert_eq!(
+        ui.sent(),
+        [Request::App(Intent::Uninstrument { address: 0x30 })]
+    );
 }
 
 #[test]

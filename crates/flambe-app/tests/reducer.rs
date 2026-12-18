@@ -12,14 +12,16 @@ use std::time::Duration;
 
 use flambe_acquisition as acquisition;
 use flambe_app as app;
+use flambe_core as core;
 
-use acquisition::ProbeId;
 use acquisition::testing::{BASE, Scripted};
-use app::browser::{Shown, scan};
-use app::viewport::{self, Viewport};
-use app::{
-    Action, Command, FrameRef, Function, Functions, Model, ModelInner, Op, Pane, Phase, Placed,
-    Probe, Severity, Tab, reduce,
+use app::browser::scan;
+use app::{Action, Command, Op, Placed, reduce};
+use core::ProbeId;
+use core::browser::Shown;
+use core::viewport::{self, Viewport};
+use core::{
+    Functions, Model, ModelInner, Phase, Probe, Severity, callstack::FrameRef, model::Function,
 };
 
 /// Apply actions in turn, collecting the commands they asked for.
@@ -244,15 +246,15 @@ fn frozen() -> Model {
     model
 }
 
-fn call(depth: usize, index: usize) -> acquisition::CallRef {
-    acquisition::CallRef {
-        thread: acquisition::ThreadId(259),
+fn call(depth: usize, index: usize) -> core::CallRef {
+    core::CallRef {
+        thread: core::ThreadId(259),
         depth,
         index,
     }
 }
 
-fn select(call: acquisition::CallRef) -> Action {
+fn select(call: core::CallRef) -> Action {
     Action::SelectCall {
         call: Some(call),
         viewport: None,
@@ -281,8 +283,8 @@ fn a_call_the_capture_does_not_hold_is_not_selected() {
     for missing in [
         call(0, 2),
         call(2, 0),
-        acquisition::CallRef {
-            thread: acquisition::ThreadId(1),
+        core::CallRef {
+            thread: core::ThreadId(1),
             ..call(0, 0)
         },
     ] {
@@ -318,7 +320,7 @@ fn a_new_recording_forgets_the_selected_call() {
         selected,
         [
             Action::ToggleRecording,
-            Action::RecordingStarted(acquisition::CaptureId(999)),
+            Action::RecordingStarted(core::CaptureId(999)),
         ],
     );
     assert_eq!(model.selected, None);
@@ -521,46 +523,6 @@ fn the_frame_is_kept_for_the_same_call_and_dropped_for_another() {
     assert_eq!(none.call_stack, None);
 }
 
-#[test]
-fn the_tab_shown_is_the_last_of_the_two_to_have_the_focus() {
-    assert_eq!(Model::default().tab, Tab::Symbols);
-    let (model, _) = run(idle(), [Action::Focus(Pane::CallStack)]);
-    assert_eq!((model.focus, model.tab), (Pane::CallStack, Tab::CallStack));
-    let (model, _) = run(model, [Action::Focus(Pane::Timeline)]);
-    assert_eq!((model.focus, model.tab), (Pane::Timeline, Tab::CallStack));
-    let (model, _) = run(model, [Action::Focus(Pane::Browser)]);
-    assert_eq!((model.focus, model.tab), (Pane::Browser, Tab::Symbols));
-
-    let (model, _) = run(
-        idle(),
-        [Action::Focus(Pane::CallStack), Action::EditFilter(true)],
-    );
-    assert_eq!((model.focus, model.tab), (Pane::Browser, Tab::Symbols));
-}
-
-#[test]
-fn the_browser_has_the_focus_until_it_is_moved() {
-    assert_eq!(Model::default().focus, Pane::Browser);
-    let (model, commands) = run(idle(), [Action::Focus(Pane::Timeline)]);
-    assert_eq!(model.focus, Pane::Timeline);
-    assert!(commands.is_empty());
-}
-
-#[test]
-fn typing_a_filter_takes_the_focus_and_losing_it_stops_the_typing() {
-    let (model, _) = run(
-        idle(),
-        [Action::Focus(Pane::Timeline), Action::EditFilter(true)],
-    );
-    assert_eq!((model.focus, model.browser.editing), (Pane::Browser, true));
-
-    let (model, _) = run(model, [Action::Focus(Pane::Timeline)]);
-    assert_eq!(
-        (model.focus, model.browser.editing),
-        (Pane::Timeline, false)
-    );
-}
-
 // ── The viewport ─────────────────────────────────────────────────────────────
 
 fn ms(n: u64) -> Duration {
@@ -689,12 +651,12 @@ fn a_session_ending_keeps_the_capture_and_lets_a_waiting_quit_finish() {
 
 // ── The symbol browser and the instrumented set ──────────────────────────────
 
-fn functions() -> acquisition::FunctionList {
-    let entry = |name: &str, address| acquisition::FunctionEntry {
+fn functions() -> core::FunctionList {
+    let entry = |name: &str, address| core::FunctionEntry {
         name: name.into(),
         address,
     };
-    acquisition::FunctionList::new(
+    core::FunctionList::new(
         "demo".into(),
         vec![
             entry("render_frame", 0x10),
@@ -959,14 +921,6 @@ fn first_matches_do_not_move_a_selection_the_filter_shows() {
 }
 
 #[test]
-fn editing_the_filter_is_a_flag_in_the_model() {
-    let (model, _) = run(browsing(), [Action::EditFilter(true)]);
-    assert!(model.browser.editing);
-    let (model, _) = run(model, [Action::EditFilter(false)]);
-    assert!(!model.browser.editing);
-}
-
-#[test]
 fn instrumenting_is_pending_until_the_target_answers() {
     let (model, commands) = run(browsing(), [Action::Instrument(0x20)]);
     assert_eq!(commands, [Command::Instrument(vec![at(0x20)])]);
@@ -1050,15 +1004,15 @@ fn a_frame_of_the_call_stack_is_instrumented_by_its_function() {
         module: "fake".into(),
         offset: 0x300,
     };
-    let frame = app::callstack::Frame {
+    let frame = core::callstack::Frame {
         name: "main".into(),
         address: Some(BASE + 0x300),
         function: Some(main.clone()),
     };
     let model = Model::new(ModelInner {
-        call_stack: Some(app::CallStack {
+        call_stack: Some(core::callstack::CallStack {
             function: "c".into(),
-            ways: [app::callstack::Way {
+            ways: [core::callstack::Way {
                 calls: 1,
                 this_call: true,
                 frames: Some([frame].into()),
@@ -1587,7 +1541,7 @@ fn a_bad_launch_config_says_why_and_changes_nothing() {
     ));
     let (model, commands) = run(Model::default(), [bad]);
     assert!(commands.is_empty());
-    assert_eq!(model.launch, acquisition::LaunchSpec::default());
+    assert_eq!(model.launch, core::LaunchSpec::default());
     assert_eq!(
         model.notice.clone().map(|n| n.severity),
         Some(Severity::Warning)
@@ -1639,10 +1593,10 @@ fn launched(placed: &[(Function, Result<Placed, &str>)]) -> Action {
     let mut session = support::session();
     let capture = session.start_capture().expect("start capture");
     Action::Launched(app::Launched {
-        target: app::Target {
+        target: core::Target {
             pid: 777,
             backend: session.backend_info().clone(),
-            kind: app::TargetKind::Launched,
+            kind: core::TargetKind::Launched,
         },
         capture,
         placed: placed
@@ -1911,95 +1865,81 @@ fn a_waiting_probe_placed_as_its_library_loads_is_on() {
 
 // ── The launch panel ─────────────────────────────────────────────────────────
 
-use app::launch::LaunchField;
+use core::launch::LaunchField;
 
 #[test]
-fn editing_a_field_starts_from_its_text_and_brings_the_panel_forward() {
-    let (model, _) = run(choosing(), [Action::EditLaunch(LaunchField::Args)]);
-    assert_eq!(model.launch_panel.field, LaunchField::Args);
-    assert_eq!(model.launch_panel.draft.as_deref(), Some("--calls 10"));
-    assert_eq!((model.focus, model.tab), (Pane::Launch, Tab::Launch));
-}
-
-#[test]
-fn a_kept_edit_sets_the_field_and_a_dropped_one_does_not() {
-    let (model, commands) = run(
-        choosing(),
-        [
-            Action::EditLaunch(LaunchField::Args),
-            Action::SetLaunchDraft("'two words' -v".into()),
-            Action::FinishLaunchEdit { keep: true },
-        ],
-    );
+fn a_launch_field_is_set_from_its_text() {
+    let set = Action::SetLaunchField {
+        field: LaunchField::Args,
+        text: "'two words' -v".into(),
+    };
+    let (model, commands) = run(choosing(), [set]);
     assert!(commands.is_empty(), "the same program is not read again");
     let args: Vec<&str> = model.launch.args.iter().map(|a| &**a).collect();
     assert_eq!(args, ["two words", "-v"]);
-    assert_eq!(model.launch_panel.draft, None);
-
-    let (model, _) = run(
-        model,
-        [
-            Action::EditLaunch(LaunchField::Cwd),
-            Action::SetLaunchDraft("/tmp".into()),
-            Action::FinishLaunchEdit { keep: false },
-        ],
-    );
-    assert_eq!(model.launch.cwd, None);
-    assert_eq!(model.launch_panel.draft, None);
 }
 
 #[test]
-fn a_new_program_typed_in_is_read_from_disk() {
-    let (model, commands) = run(
-        choosing(),
-        [
-            Action::EditLaunch(LaunchField::Program),
-            Action::SetLaunchDraft("/bin/other".into()),
-            Action::FinishLaunchEdit { keep: true },
-        ],
-    );
+fn a_new_program_set_by_its_field_is_read_from_disk() {
+    let set = Action::SetLaunchField {
+        field: LaunchField::Program,
+        text: "/bin/other".into(),
+    };
+    let (model, commands) = run(choosing(), [set]);
     assert_eq!(commands, [Command::ReadProgram("/bin/other".into())]);
     assert_eq!(&*model.launch.program, "/bin/other");
 }
 
 #[test]
-fn text_no_field_can_take_stays_to_be_put_right() {
-    let (model, _) = run(
-        choosing(),
-        [
-            Action::EditLaunch(LaunchField::Env),
-            Action::SetLaunchDraft("NOEQUALS".into()),
-            Action::FinishLaunchEdit { keep: true },
-        ],
-    );
-    assert_eq!(model.launch_panel.draft.as_deref(), Some("NOEQUALS"));
+fn text_no_field_can_take_leaves_the_config_and_says_why() {
+    let set = Action::SetLaunchField {
+        field: LaunchField::Env,
+        text: "NOEQUALS".into(),
+    };
+    let (model, _) = run(choosing(), [set]);
     assert!(model.launch.env.is_empty());
     assert_eq!(
         model.notice.clone().map(|n| n.severity),
         Some(Severity::Warning)
     );
-}
-
-#[test]
-fn leaving_the_panel_drops_what_was_being_typed() {
-    let (model, _) = run(
-        choosing(),
-        [
-            Action::EditLaunch(LaunchField::Args),
-            Action::Focus(Pane::Browser),
-        ],
+    assert_eq!(
+        model.launch_refused,
+        model.notice.clone().map(|n| n.message),
+        "the sender is told why too"
     );
-    assert_eq!(model.launch_panel.draft, None);
 }
 
 #[test]
-fn the_launch_config_is_not_edited_under_an_attached_process() {
-    let (model, _) = run(browsing(), [Action::EditLaunch(LaunchField::Args)]);
-    assert_eq!(model.launch_panel.draft, None);
+fn a_change_that_is_taken_clears_the_last_refusal() {
+    let refused = Action::SetLaunchField {
+        field: LaunchField::Args,
+        text: "'unclosed".into(),
+    };
+    let (model, _) = run(choosing(), [refused]);
+    assert!(model.launch_refused.is_some());
+
+    // The same config again, which changes nothing, is still taken.
+    let same = Action::SetLaunchField {
+        field: LaunchField::Args,
+        text: core::launch::field_text(&model.launch, LaunchField::Args).into(),
+    };
+    let (model, _) = run(model, [same]);
+    assert_eq!(model.launch_refused, None);
+}
+
+#[test]
+fn the_launch_config_is_not_set_under_an_attached_process() {
+    let set = Action::SetLaunchField {
+        field: LaunchField::Args,
+        text: "-v".into(),
+    };
+    let (model, _) = run(browsing(), [set]);
+    assert!(model.launch.args.is_empty(), "the config is as it was");
     assert_eq!(
         model.notice.clone().map(|n| n.severity),
         Some(Severity::Warning)
     );
+    assert!(model.launch_refused.is_some());
 }
 
 #[test]

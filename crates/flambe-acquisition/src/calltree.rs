@@ -23,7 +23,7 @@
 //! A [`CallTree`] can be held in the application model, and `uniflow` dedupes
 //! `Reader` updates with `PartialEq`. A derived comparison here would walk the
 //! node array on every UI tick — the same mistake
-//! [`Capture`](crate::capture::Capture) avoids, for the same reason. So a tree
+//! [`Capture`] avoids, for the same reason. So a tree
 //! compares by the `(capture id, generation, window)` it was built from: two
 //! trees built from the same capture snapshot through the same window are the
 //! same tree, and nothing else needs to be established.
@@ -33,7 +33,9 @@ use std::fmt::Write as _;
 
 use flambe_flat as flat;
 
-use crate::{
+use flambe_core as core;
+
+use core::{
     capture::{Capture, CaptureId, FunctionStats, function_stats},
     clock::DurationNanos,
     event::EventKind,

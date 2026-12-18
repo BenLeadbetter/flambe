@@ -1,6 +1,6 @@
 ---
 name: flambe-architecture
-description: Flambé's store architecture and value-semantics rules. Use this whenever you write or change code in flambe-app or flambe-tui (actions, the reducer, effects, Deps, the model, views, key bindings), and whenever you define or change any type that could end up in the model, including types in flambe-acquisition such as Capture. Also use it for design questions like "where should this logic live?", "how does a keypress reach the model?" or "can I store X in the model?", even if the user never says "architecture".
+description: Flambé's store architecture and value-semantics rules. Use this whenever you write or change code in flambe-core, flambe-app or flambe-tui (actions, intents, the reducer, effects, Deps, the model, the TUI's own model and reducer, views, key bindings), and whenever you define or change any type that could end up in the model, such as Capture. Also use it for design questions like "where should this logic live?", "how does a keypress reach the model?" or "can I store X in the model?", even if the user never says "architecture".
 ---
 
 # Flambé architecture: the store and its values
@@ -8,6 +8,24 @@ description: Flambé's store architecture and value-semantics rules. Use this wh
 `flambe-app` is a [uniflow](https://crates.io/crates/uniflow) store. These rules keep it
 a store you can trust. If a request would break one of them, say so before you
 implement anything.
+
+## Where things live
+
+- **`flambe-core`** holds the values: the capture model (with the `Recorder` that
+  writes it), the pure projections over a capture (lanes, flame chart, call stacks), the
+  application's `Model` and the `Intent`s that change it. Plain data and inherent
+  accessors only: nothing that needs a service, an effect or a scan of the target.
+- **`flambe-app`** holds the application's behaviour over that model: its `Action`s
+  (intents plus the results effects report), the reducer, effects and `Deps`.
+- **`flambe-acquisition`** holds the services that make captures: sessions, backends,
+  symbols, formats.
+- **`flambe-tui`** depends on `flambe-core` alone, tests included. State only a terminal
+  UI needs (focus, the tab shown, text being typed) is in its own `Model`, changed by
+  its own `Intent`s; `flambe_tui::store::wrap` wraps the application's reducer with
+  `uniflow::StoreBuilder::wrap`, and the binary builds the composed store. Never put UI
+  state in `flambe_core::Model`, and never make the TUI reducer write the
+  application's model: hand the application an intent instead, as finishing a launch
+  edit does with `SetLaunchField`.
 
 ## All user interaction is an action
 
@@ -28,8 +46,8 @@ is what makes the model testable without a terminal or a process (see
 Anything Flambé _stores_ is one of three things: plain old data, `rpds` persistent
 structures, or `Arc`-wrapped shared data. All of it is cheap to clone, cheap to compare
 and `Send + Sync`. This is not limited to the app model. It applies to every type any
-crate defines that could end up in the store, including `flambe-acquisition`'s, so that
-bringing a crate into uniflow takes a re-export, not a rewrite.
+crate defines that could end up in the store, `flambe-core`'s first of all, so that
+bringing a type into uniflow takes a re-export, not a rewrite.
 
 | Instead of | Use                                           |
 | ---------- | --------------------------------------------- |
@@ -55,7 +73,7 @@ These do not need to be stored values, so `std` collections are fine for them:
 of POD rows sealed behind an `Arc`, and its module docs explain why. Do not widen this
 exception.
 
-`crates/flambe-acquisition/tests/value_semantics.rs` asserts that cloning a `Capture`
+`crates/flambe-core/tests/value_semantics.rs` asserts that cloning a `Capture`
 allocates nothing at all. If a field you add breaks that test, fix the field, not the
 test.
 

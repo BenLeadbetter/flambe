@@ -1,13 +1,15 @@
 //! The launch config: the program Flambé runs, with its arguments, working
 //! directory and extra environment (launch mode, issue #15).
 //!
-//! The config itself is an [`acquisition::LaunchSpec`], a value the model
+//! The config itself is an [`core::LaunchSpec`], a value the model
 //! keeps so that a program can be run again with the same instrumented set.
 //! This module turns what a user typed into one.
 
 use std::sync::Arc;
 
-use flambe_acquisition as acquisition;
+use flambe_core as core;
+
+use core::launch::LaunchField;
 
 /// A launch config from its parts, as text: `env` is `NAME=VALUE` pairs.
 ///
@@ -24,11 +26,11 @@ pub fn spec(
     args: &[impl AsRef<str>],
     cwd: Option<&str>,
     env: &[impl AsRef<str>],
-) -> Result<acquisition::LaunchSpec, Arc<str>> {
+) -> Result<core::LaunchSpec, Arc<str>> {
     if program.is_empty() {
         return Err("no program to launch".into());
     }
-    let mut spec = acquisition::LaunchSpec::new(program, args);
+    let mut spec = core::LaunchSpec::new(program, args);
     spec.cwd = cwd.filter(|cwd| !cwd.is_empty()).map(Arc::from);
     for pair in env {
         let (name, value) = env_pair(pair.as_ref())?;
@@ -48,77 +50,21 @@ fn env_pair(pair: &str) -> Result<(&str, &str), Arc<str>> {
     }
 }
 
-/// A field of the launch panel: one part of the launch config.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Default,
-    serde::Serialize,
-    serde::Deserialize,
-    schemars::JsonSchema,
-)]
-pub enum LaunchField {
-    /// The program's path.
-    #[default]
-    Program,
-    /// Its arguments, as a shell would split them.
-    Args,
-    /// Its working directory; empty is Flambé's own.
-    Cwd,
-    /// Extra environment, `NAME=VALUE` pairs as a shell would split them.
-    Env,
-}
-
-impl LaunchField {
-    /// Every field, in the panel's order.
-    pub const ALL: [LaunchField; 4] = [
-        LaunchField::Program,
-        LaunchField::Args,
-        LaunchField::Cwd,
-        LaunchField::Env,
-    ];
-}
-
-/// The text a field shows, and is edited from: lists quoted so that
-/// [`with_field`] reads them back as they were.
-///
-/// ```
-/// use flambe_app::launch::{LaunchField, field_text, spec};
-///
-/// let launch = spec("/bin/demo", &["two words", "-v"], None, &["LANG=C"]).unwrap();
-/// assert_eq!(field_text(&launch, LaunchField::Args), "'two words' -v");
-/// assert_eq!(field_text(&launch, LaunchField::Env), "LANG=C");
-/// assert_eq!(field_text(&launch, LaunchField::Cwd), "");
-/// ```
-pub fn field_text(spec: &acquisition::LaunchSpec, field: LaunchField) -> String {
-    match field {
-        LaunchField::Program => spec.program.to_string(),
-        LaunchField::Args => quoted(spec.args.iter().map(|arg| &**arg)),
-        LaunchField::Cwd => spec.cwd.as_deref().unwrap_or_default().to_string(),
-        LaunchField::Env => {
-            let pairs: Vec<String> = spec.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
-            quoted(pairs.iter().map(String::as_str))
-        }
-    }
-}
-
 /// `spec` with `field` set from `text`, as typed into the panel.
 ///
 /// ```
-/// use flambe_app::launch::{LaunchField, spec, with_field};
+/// use flambe_app::launch::{spec, with_field};
+/// use flambe_core::launch::LaunchField;
 ///
 /// let launch = spec("/bin/demo", &[] as &[&str], None, &[] as &[&str]).unwrap();
 /// let launch = with_field(&launch, LaunchField::Args, "'two words' -v").unwrap();
 /// assert_eq!(launch.args.iter().map(|a| &**a).collect::<Vec<_>>(), ["two words", "-v"]);
 /// ```
 pub fn with_field(
-    spec: &acquisition::LaunchSpec,
+    spec: &core::LaunchSpec,
     field: LaunchField,
     text: &str,
-) -> Result<acquisition::LaunchSpec, Arc<str>> {
+) -> Result<core::LaunchSpec, Arc<str>> {
     let mut program = spec.program.to_string();
     let mut args: Vec<String> = spec.args.iter().map(|arg| arg.to_string()).collect();
     let mut cwd = spec.cwd.as_deref().map(str::to_string);
@@ -135,22 +81,6 @@ pub fn with_field(
 /// `text` split as a shell would split it, or why it cannot be.
 fn split(text: &str, what: &str) -> Result<Vec<String>, Arc<str>> {
     shlex::split(text).ok_or_else(|| format!("the {what} have an unclosed quote").into())
-}
-
-/// Words quoted where a shell would need them, joined by spaces.
-fn quoted<'a>(words: impl Iterator<Item = &'a str>) -> String {
-    words.map(quote).collect::<Vec<_>>().join(" ")
-}
-
-/// A word as a shell would need it typed: as it is, unless it is empty or
-/// holds a character a shell gives a meaning.
-fn quote(word: &str) -> std::borrow::Cow<'_, str> {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "-_=+.,/:@%^".contains(c);
-    if !word.is_empty() && word.chars().all(plain) {
-        return word.into();
-    }
-    // NOTE: only a NUL makes quoting fail, and a launch config never holds one.
-    shlex::try_quote(word).unwrap_or_default()
 }
 
 #[cfg(test)]

@@ -157,7 +157,7 @@ impl Eq for Capture {}
 /// remote control (`flambe-remote`). A capture's events run to tens of megabytes
 /// a second, so what goes on the wire is what the header shows: identity,
 /// size and health. Anything that wants the events exports a capture instead
-/// (see [`crate::gecko`]).
+/// (see `flambe-acquisition`'s `gecko`).
 impl serde::Serialize for Capture {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         #[derive(serde::Serialize)]
@@ -307,46 +307,9 @@ impl Capture {
     /// How `func` was reached in this capture, most common stack first. Empty
     /// until the capture freezes. See [`crate::callers`].
     ///
-    /// ```
-    /// use flambe_acquisition::FunctionSpec;
-    /// use flambe_acquisition::testing::{BASE, Scripted, session_with};
-    ///
-    /// let enter = |timestamp, stack| Scripted::EnterFrom { probe: 0, thread: 259, timestamp, stack };
-    /// let script = vec![
-    ///     // Stack 1 is two callers, out to the thread's entry. Stack 2 is one
-    ///     // more, nested in a call made from stack 1. Stack 3 never arrives.
-    ///     Scripted::Stack { id: 1, parent: 0, thread: 259, frames: vec![BASE + 0x210, BASE + 0x310] },
-    ///     Scripted::Stack { id: 2, parent: 1, thread: 259, frames: vec![BASE + 0x410] },
-    ///     enter(1_000, 1), Scripted::Exit(0, 259, 1_100),
-    ///     enter(2_000, 1), Scripted::Exit(0, 259, 2_100),
-    ///     enter(3_000, 2), Scripted::Exit(0, 259, 3_100),
-    ///     enter(4_000, 3), Scripted::Exit(0, 259, 4_100),
-    /// ];
-    /// let mut session = session_with(script, 0);
-    /// session.instrument(&FunctionSpec::Address(BASE + 0x100))?;
-    /// session.start_capture()?;
-    /// let capture = session.freeze()?;
-    ///
-    /// let func = capture.meta().instrumented[0];
-    /// let callers: Vec<_> = capture
-    ///     .callers(func)
-    ///     .iter()
-    ///     .map(|caller| {
-    ///         let frames = caller.stack.map(|stack| {
-    ///             capture.stack_frames(stack).map(|f| capture.function_name(f)).collect::<Vec<_>>()
-    ///         });
-    ///         (frames, caller.calls)
-    ///     })
-    ///     .collect();
-    /// // The module has no symbols, so a frame is named by where it is:
-    /// // a byte before its return address, which is inside the call.
-    /// assert_eq!(callers, [
-    ///     (Some(vec!["fake+0x20f", "fake+0x30f"]), 2),
-    ///     (Some(vec!["fake+0x40f", "fake+0x20f", "fake+0x30f"]), 1),
-    ///     (None, 1),
-    /// ]);
-    /// # Ok::<_, Box<dyn std::error::Error>>(())
-    /// ```
+    /// The session fills them in as the capture freezes, so they are tested
+    /// over a scripted session in `flambe-acquisition`'s
+    /// `tests/session_model.rs`.
     pub fn callers(&self, func: FuncId) -> &[Caller] {
         self.callers.of(func)
     }

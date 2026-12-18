@@ -8,12 +8,11 @@ use std::cell::Cell;
 use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
 
-use flambe_acquisition as acquisition;
-use flambe_app as app;
+use flambe_core as core;
 use flambe_tui as tui;
 
-use acquisition::testing::Scripted;
-use app::Model;
+use core::testing::Scripted;
+use tui::State;
 use tui::component::NoAction;
 use tui::timeline::Timeline;
 use tui::{Component, Mounted};
@@ -34,13 +33,13 @@ fn counts() -> (usize, usize) {
 struct Counted<const CACHED: bool>;
 
 impl<const CACHED: bool> Component for Counted<CACHED> {
-    type Props = (app::Phase, Option<usize>);
+    type Props = (core::Phase, Option<usize>);
     type Action = NoAction;
     type View = ();
-    type Key = app::Phase;
+    type Key = core::Phase;
     const CACHED: bool = CACHED;
 
-    fn key(props: &Self::Props) -> app::Phase {
+    fn key(props: &Self::Props) -> core::Phase {
         props.0
     }
 
@@ -96,7 +95,7 @@ const AREA: Rect = Rect::new(0, 0, 40, 4);
 fn a_cached_base_is_drawn_again_only_when_its_key_or_area_changes() {
     use uniflow::Write;
 
-    let (state, mounted) = mount::<Counted<true>>((app::Phase::Detached, None));
+    let (state, mounted) = mount::<Counted<true>>((core::Phase::Detached, None));
     let mut terminal = terminal();
     let (renders, overlays) = counts();
     let at = |n: (usize, usize)| (n.0 - renders, n.1 - overlays);
@@ -111,14 +110,14 @@ fn a_cached_base_is_drawn_again_only_when_its_key_or_area_changes() {
     assert_eq!(first, again, "the replayed base is what was drawn");
 
     // A change outside the key: the overlay shows it over the kept base.
-    state.set((app::Phase::Detached, Some(5)));
+    state.set((core::Phase::Detached, Some(5)));
     let moved = draw(&mut terminal, &mounted, AREA);
     assert_eq!(at(counts()), (1, 3));
     assert!(row(&moved, 0).starts_with("Detached"), "{moved:?}");
     assert!(row(&moved, 1).starts_with("Some(5)"), "{moved:?}");
 
     // The key changes.
-    state.set((app::Phase::Idle, Some(5)));
+    state.set((core::Phase::Idle, Some(5)));
     let idle = draw(&mut terminal, &mounted, AREA);
     assert_eq!(at(counts()).0, 2);
     assert!(row(&idle, 0).starts_with("Idle"), "{idle:?}");
@@ -130,7 +129,7 @@ fn a_cached_base_is_drawn_again_only_when_its_key_or_area_changes() {
 
 #[test]
 fn an_uncached_base_is_drawn_every_time() {
-    let (_state, mounted) = mount::<Counted<false>>((app::Phase::Detached, None));
+    let (_state, mounted) = mount::<Counted<false>>((core::Phase::Detached, None));
     let mut terminal = terminal();
     let (renders, _) = counts();
     for _ in 0..3 {
@@ -140,11 +139,11 @@ fn an_uncached_base_is_drawn_every_time() {
 }
 
 /// Frozen, with thread 259 calling 0x20 three times.
-fn called() -> Model {
+fn called() -> State {
     let mut script = vec![Scripted::ThreadState {
         thread: 259,
         timestamp: 1_000_000_000,
-        state: acquisition::RunState::Running,
+        state: core::RunState::Running,
     }];
     for i in 0..3 {
         let at = 1_100_000_000 + i * 500_000_000;
@@ -154,38 +153,32 @@ fn called() -> Model {
     script.push(Scripted::ThreadState {
         thread: 259,
         timestamp: 2_999_000_000,
-        state: acquisition::RunState::Running,
+        state: core::RunState::Running,
     });
     recorded_with(&[0x20], script, 0, true)
 }
 
-fn select(model: &Model, index: usize) -> Model {
-    let call = acquisition::CallRef {
-        thread: acquisition::ThreadId(259),
+fn select(model: &State, index: usize) -> State {
+    let call = core::CallRef {
+        thread: core::ThreadId(259),
         depth: 0,
         index,
     };
-    apply(
-        model.clone(),
-        [app::Action::SelectCall {
-            call: Some(call),
-            viewport: None,
-        }],
-    )
+    apply(model.clone(), [support::select(call, None)])
 }
 
 #[test]
 fn the_selection_and_the_focus_are_outside_the_timelines_key() {
     let model = called();
-    let key = |m: &Model| Timeline::key(&support::props::timeline(m));
+    let key = |m: &State| Timeline::key(&support::props::timeline(m));
     let selected = select(&model, 1);
-    assert!(selected.selected.is_some());
+    assert!(selected.app.selected.is_some());
     assert_eq!(key(&model), key(&selected));
     assert_eq!(
         key(&model),
         key(&apply(
             model.clone(),
-            [app::Action::Focus(app::Pane::Timeline)]
+            [support::focus(tui::model::Pane::Timeline)]
         ))
     );
 }
@@ -199,7 +192,7 @@ fn a_call_selected_over_the_kept_timeline_draws_what_a_fresh_draw_does() {
     let (state, mounted) = mount::<Timeline>(Default::default());
     let mut terminal = ratatui::Terminal::new(TestBackend::new(60, 16)).unwrap();
     let area = Rect::new(0, 0, 60, 16);
-    let model = apply(called(), [app::Action::Focus(app::Pane::Timeline)]);
+    let model = apply(called(), [support::focus(tui::model::Pane::Timeline)]);
     state.set(support::props::timeline(&model));
     draw(&mut terminal, &mounted, area);
 

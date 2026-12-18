@@ -5,7 +5,6 @@ mod support;
 use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::style::Modifier;
 
-use flambe_app as app;
 use flambe_tui as tui;
 
 use tui::Component;
@@ -63,7 +62,7 @@ fn the_tab_shown_is_bold_and_the_others_dim() {
 #[test]
 fn the_tab_shown_is_in_the_focus_colour_while_it_has_the_keys() {
     let bar = drawn(&Props {
-        shown: app::Tab::CallStack,
+        shown: tui::model::Tab::CallStack,
         focused: true,
     });
     assert_eq!(style_of(&bar, "[C] Call stack").fg, Some(FOCUS));
@@ -80,13 +79,13 @@ fn it_takes_no_keys_not_even_the_ones_it_names() {
 #[test]
 fn mounted_it_follows_its_props_and_sends_nothing() {
     let ui = Harness::<TabBar>::new(Props {
-        shown: app::Tab::Launch,
+        shown: tui::model::Tab::Launch,
         focused: true,
     });
     assert_eq!(style_of(&ui.draw(56, 1), "[P] Launch").fg, Some(FOCUS));
 
     ui.set(Props {
-        shown: app::Tab::Symbols,
+        shown: tui::model::Tab::Symbols,
         focused: true,
     });
     let bar = ui.draw(56, 1);

@@ -2,20 +2,21 @@
 //! directory and extra environment (launch mode, issue #15).
 //!
 //! It shares the side column's tab area with the symbol browser and the
-//! call-stack tab. Its fields are the model's launch config; what is being
-//! typed into one is the model's too, so remote control sees it and can type.
+//! call-stack tab. Its fields are the application's launch config; what is
+//! being typed into one is the TUI's own state, held in the store too, so
+//! remote control sees it and can type.
 
 use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::text::{Line, Span};
 
-use flambe_acquisition as acquisition;
-use flambe_app as app;
+use flambe_core as core;
 
-use app::launch::{LaunchField, field_text};
+use core::launch::{LaunchField, field_text};
 
 use crate::{
+    Intent, Request,
     component::{Component, one_line},
     timeline::FOCUS,
 };
@@ -42,7 +43,7 @@ pub enum Run {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Props {
-    pub launch: acquisition::LaunchSpec,
+    pub launch: core::LaunchSpec,
     pub field: LaunchField,
     /// The selected field's text while it is being typed into.
     pub draft: Option<Arc<str>>,
@@ -60,18 +61,18 @@ pub enum LaunchAction {
     Copy(Arc<str>),
 }
 
-impl From<LaunchAction> for app::Intent {
-    fn from(action: LaunchAction) -> app::Intent {
+impl From<LaunchAction> for Request {
+    fn from(action: LaunchAction) -> Request {
         match action {
-            LaunchAction::Select(field) => app::Intent::SelectLaunchField { field },
-            LaunchAction::Edit(field) => app::Intent::EditLaunch { field },
-            LaunchAction::Draft(text) => app::Intent::SetLaunchDraft {
+            LaunchAction::Select(field) => Request::Tui(Intent::SelectLaunchField { field }),
+            LaunchAction::Edit(field) => Request::Tui(Intent::EditLaunch { field }),
+            LaunchAction::Draft(text) => Request::Tui(Intent::SetLaunchDraft {
                 text: text.to_string(),
-            },
-            LaunchAction::Finish { keep } => app::Intent::FinishLaunchEdit { keep },
-            LaunchAction::Copy(text) => app::Intent::Copy {
+            }),
+            LaunchAction::Finish { keep } => Request::Tui(Intent::FinishLaunchEdit { keep }),
+            LaunchAction::Copy(text) => Request::App(core::Intent::Copy {
                 text: text.to_string(),
-            },
+            }),
         }
     }
 }
@@ -86,7 +87,8 @@ impl Component for LaunchPanel {
 
     /// While a field is being typed into, every plain key is text. Otherwise
     /// `jk` (or the arrows) select a field, `enter` (or `e`) edits it and `y`
-    /// copies it.
+    /// copies it. Not editing while a process is attached: what to launch
+    /// cannot change under it, and the hint says so.
     fn on_key(props: &Props, _: &(), key: crossterm::event::KeyEvent) -> Option<LaunchAction> {
         if let Some(draft) = &props.draft {
             return edit(draft, key);
@@ -97,7 +99,9 @@ impl Component for LaunchPanel {
         match key.code {
             KeyCode::Char('j') | KeyCode::Down => Some(LaunchAction::Select(next(props.field, 1))),
             KeyCode::Char('k') | KeyCode::Up => Some(LaunchAction::Select(next(props.field, -1))),
-            KeyCode::Enter | KeyCode::Char('e') => Some(LaunchAction::Edit(props.field)),
+            KeyCode::Enter | KeyCode::Char('e') if editable(props.run) => {
+                Some(LaunchAction::Edit(props.field))
+            }
             KeyCode::Char('y') => {
                 let text = field_text(&props.launch, props.field);
                 (!text.is_empty()).then(|| LaunchAction::Copy(text.into()))
@@ -138,15 +142,21 @@ impl Component for LaunchPanel {
 
 /// Where the launch config's program is: from the phase, whether a program
 /// is set, and whether the target is one Flambé launched.
-pub fn run(phase: app::Phase, program: bool, launched: bool) -> Run {
+pub fn run(phase: core::Phase, program: bool, launched: bool) -> Run {
     match phase {
-        app::Phase::Launching => Run::Launching,
-        app::Phase::Exited { .. } => Run::Exited,
-        app::Phase::Detached if !program => Run::NoProgram,
-        app::Phase::Detached => Run::Ready,
+        core::Phase::Launching => Run::Launching,
+        core::Phase::Exited { .. } => Run::Exited,
+        core::Phase::Detached if !program => Run::NoProgram,
+        core::Phase::Detached => Run::Ready,
         _ if launched => Run::Running,
         _ => Run::Attached,
     }
+}
+
+/// Whether the fields can be edited: only with no process attached, launched
+/// or not.
+pub fn editable(run: Run) -> bool {
+    matches!(run, Run::NoProgram | Run::Ready | Run::Exited)
 }
 
 /// The field `step` places from `field`, going round.
@@ -237,9 +247,9 @@ fn hint(run: Run) -> Line<'static> {
         Run::NoProgram => " Choose a program: enter on program, type its path.",
         Run::Ready => " Space runs it, tracing the functions marked x.",
         Run::Launching => " Launching…",
-        Run::Running => " Running. X kills it; space freezes the capture.",
+        Run::Running => " Running, fields locked. X kills it; space freezes the capture.",
         Run::Exited => " It exited. Space runs it again, with the same functions.",
-        Run::Attached => " Attached to a process: detach to launch one.",
+        Run::Attached => " Attached to a process: detach to edit or launch.",
     };
     Line::from(text).dim()
 }

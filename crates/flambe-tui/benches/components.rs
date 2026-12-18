@@ -18,12 +18,11 @@ use std::sync::Arc;
 use criterion::{Criterion, criterion_group, criterion_main};
 use ratatui::backend::TestBackend;
 
-use flambe_acquisition as acquisition;
-use flambe_app as app;
+use flambe_core as core;
 use flambe_tui as tui;
 
-use acquisition::testing::Scripted;
-use app::Action;
+use core::testing::Scripted;
+use tui::State;
 use tui::browser::SymbolBrowser;
 use tui::callstack::CallStackTab;
 use tui::inspector::Inspector;
@@ -75,13 +74,13 @@ fn change<C: Component>(c: &mut Criterion, name: &str, size: (u16, u16), a: C::P
 
 /// Frozen over two seconds of two threads, each calling the first function
 /// 500 times and the second inside each of those: 2,000 calls in all.
-fn frozen() -> app::Model {
+fn frozen() -> State {
     let mut script = Vec::new();
     for thread in [259, 515] {
         script.push(Scripted::ThreadState {
             thread,
             timestamp: 0,
-            state: acquisition::RunState::Running,
+            state: core::RunState::Running,
         });
         for i in 0..500 {
             let at = 1_000_000 + i * 4_000_000;
@@ -93,29 +92,29 @@ fn frozen() -> app::Model {
         script.push(Scripted::ThreadState {
             thread,
             timestamp: 2_000_000_000,
-            state: acquisition::RunState::Running,
+            state: core::RunState::Running,
         });
     }
     support::recorded_with(&[0x20, 0x40], script, 0, true)
 }
 
 /// `model` with the `index`th call of thread 259 selected.
-fn selecting(model: &app::Model, index: usize) -> app::Model {
+fn selecting(model: &State, index: usize) -> State {
     apply(
         model.clone(),
-        [Action::SelectCall {
-            call: Some(acquisition::CallRef {
-                thread: acquisition::ThreadId(259),
+        [support::select(
+            core::CallRef {
+                thread: core::ThreadId(259),
                 depth: 0,
                 index,
-            }),
-            viewport: None,
-        }],
+            },
+            None,
+        )],
     )
 }
 
 /// A recording, and the same recording a poll later.
-fn polled() -> (app::Model, app::Model) {
+fn polled() -> (State, State) {
     support::recording_and_polled()
 }
 
@@ -123,20 +122,21 @@ fn polled() -> (app::Model, app::Model) {
 /// selected.
 fn browsing(count: u64, selected: u64) -> tui::browser::Props {
     let entries = (0..count)
-        .map(|i| acquisition::FunctionEntry {
+        .map(|i| core::FunctionEntry {
             name: format!("demo::module_{}::function_{i}", i % 97).into(),
             address: 0x1000 + i * 0x10,
         })
         .collect();
-    let list = acquisition::FunctionList::new("demo".into(), entries);
-    let browser = app::Browser {
+    let list = core::FunctionList::new("demo".into(), entries);
+    let browser = core::browser::Browser {
         selected: Some(0x1000 + selected * 0x10),
-        ..app::Browser::default()
+        ..core::browser::Browser::default()
     };
     tui::browser::props(
         &browser,
+        false,
         true,
-        &app::Functions::Loaded(list),
+        &core::Functions::Loaded(list),
         rpds::HashTrieMapSync::new_sync(),
     )
 }
@@ -153,12 +153,12 @@ fn floor(c: &mut Criterion) {
 }
 
 fn components(c: &mut Criterion) {
-    let frozen = apply(frozen(), [Action::Focus(app::Pane::Timeline)]);
+    let frozen = apply(frozen(), [support::focus(tui::model::Pane::Timeline)]);
     let first = selecting(&frozen, 10);
     let second = selecting(&frozen, 11);
     let zoomed = apply(
         first.clone(),
-        [Action::SetViewport(app::viewport::Viewport::At {
+        [support::viewport(core::viewport::Viewport::At {
             start: std::time::Duration::from_millis(100),
             per_column: std::time::Duration::from_millis(2),
         })],
@@ -199,14 +199,17 @@ fn components(c: &mut Criterion) {
         "keybar/focus",
         LINE,
         props::keys(&frozen),
-        props::keys(&apply(frozen.clone(), [Action::Focus(app::Pane::Browser)])),
+        props::keys(&apply(
+            frozen.clone(),
+            [support::focus(tui::model::Pane::Browser)],
+        )),
     );
     change::<NoticeLine>(
         c,
         "notice/a new notice",
         LINE,
-        Some(app::Notice::warning("could not instrument 2 functions")),
-        Some(app::Notice::info("Copied demo::module_3::function_3")),
+        Some(core::Notice::warning("could not instrument 2 functions")),
+        Some(core::Notice::info("Copied demo::module_3::function_3")),
     );
 
     change::<TabBar>(
@@ -214,11 +217,11 @@ fn components(c: &mut Criterion) {
         "tabbar/show another tab",
         (SIDE.0, 1),
         tui::tabbar::Props {
-            shown: app::Tab::Symbols,
+            shown: tui::model::Tab::Symbols,
             focused: true,
         },
         tui::tabbar::Props {
-            shown: app::Tab::CallStack,
+            shown: tui::model::Tab::CallStack,
             focused: true,
         },
     );
@@ -232,39 +235,47 @@ fn components(c: &mut Criterion) {
     );
 
     let stack = apply(
-        apply(first.clone(), [Action::Focus(app::Pane::CallStack)]),
-        [Action::SelectFrame {
-            frame: Some(app::FrameRef { stack: 0, frame: 0 }),
+        apply(first.clone(), [support::focus(tui::model::Pane::CallStack)]),
+        [tui::Request::App(core::Intent::SelectFrame {
+            stack: 0,
+            frame: 0,
             extend: false,
-        }],
+        })],
     );
     change::<CallStackTab>(
         c,
         "callstack/select a frame",
         SIDE,
-        props::call_stack(&apply(first.clone(), [Action::Focus(app::Pane::CallStack)])),
+        props::call_stack(&apply(
+            first.clone(),
+            [support::focus(tui::model::Pane::CallStack)],
+        )),
         props::call_stack(&stack),
     );
 
     let launch = apply(
-        app::Model::new(app::ModelInner {
-            launch: app::launch::spec(
+        support::state(core::Model::new(core::ModelInner {
+            launch: support::spec(
                 "/Users/me/dev/app/target/release/app",
                 &["--threads", "8", "--input", "big file.wav"],
                 None,
                 &["RUST_LOG=info"],
             )
             .expect("a config"),
-            ..app::ModelInner::default()
-        }),
+            ..core::ModelInner::default()
+        })),
         [
-            Action::Focus(app::Pane::Launch),
-            Action::EditLaunch(app::launch::LaunchField::Args),
+            support::focus(tui::model::Pane::Launch),
+            tui::Request::Tui(tui::Intent::EditLaunch {
+                field: core::launch::LaunchField::Args,
+            }),
         ],
     );
     let typed = apply(
         launch.clone(),
-        [Action::SetLaunchDraft("--threads 8 -".into())],
+        [tui::Intent::SetLaunchDraft {
+            text: "--threads 8 -".into(),
+        }],
     );
     change::<LaunchPanel>(
         c,
@@ -279,11 +290,11 @@ fn components(c: &mut Criterion) {
 fn composites(c: &mut Criterion) {
     use uniflow::Write;
 
-    let frozen = apply(frozen(), [Action::Focus(app::Pane::Browser)]);
+    let frozen = apply(frozen(), [support::focus(tui::model::Pane::Browser)]);
     let listing = |selected| {
         let mut props = props::shell(&frozen);
         props.tab = Arc::new(tui::tab::Props {
-            shown: app::Tab::Symbols,
+            shown: tui::model::Tab::Symbols,
             browser: Arc::new(browsing(100_000, selected)),
             ..tui::tab::Props::clone(&props.tab)
         });

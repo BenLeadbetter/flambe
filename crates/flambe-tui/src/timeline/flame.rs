@@ -15,7 +15,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::text::Line;
 
-use flambe_acquisition as acquisition;
+use flambe_core as core;
 
 use crate::timeline::{Placed, Props, label};
 
@@ -34,7 +34,7 @@ const PALETTE: [u8; 8] = [208, 172, 214, 166, 178, 202, 136, 220];
 /// functions with distinct ids but the same name: by name, the chart shows
 /// them as the one function they read as. And an id is the capture's own, so
 /// a colour by id could change from one capture to the next.
-pub fn color_of(capture: &acquisition::Capture, func: acquisition::FuncId) -> Color {
+pub fn color_of(capture: &core::Capture, func: core::FuncId) -> Color {
     let index = fnv1a(capture.function_name(func).as_bytes()) as usize % PALETTE.len();
     Color::Indexed(PALETTE[index])
 }
@@ -57,14 +57,14 @@ pub fn draw(
     area: Rect,
     track: Rect,
     props: &Props,
-    scale: Option<acquisition::TimeScale>,
+    scale: Option<core::TimeScale>,
 ) -> Vec<Placed> {
     use ratatui::style::Stylize;
 
     let chart = match (&props.capture, scale) {
         (Some(capture), Some(scale)) if props.attached() && !capture.calls().is_empty() => Some((
             capture,
-            acquisition::FlameChart::build(capture, &acquisition::Window::all(), scale),
+            core::FlameChart::build(capture, &core::Window::all(), scale),
         )),
         _ => None,
     };
@@ -131,8 +131,8 @@ fn bands(
     buffer: &mut ratatui::buffer::Buffer,
     area: Rect,
     track: Rect,
-    capture: &acquisition::Capture,
-    chart: &acquisition::FlameChart,
+    capture: &core::Capture,
+    chart: &core::FlameChart,
 ) -> Vec<Placed> {
     // A column is kept between a label and the track.
     let width = track.x.saturating_sub(area.x).saturating_sub(1);
@@ -187,13 +187,13 @@ fn spans(
     buffer: &mut ratatui::buffer::Buffer,
     track: Rect,
     y: u16,
-    capture: &acquisition::Capture,
-    spans: &rpds::VectorSync<acquisition::Span>,
+    capture: &core::Capture,
+    spans: &rpds::VectorSync<core::Span>,
 ) {
     let x = |column: u16| track.x + column;
     let fits = |column: u16| column < track.width;
     for span in spans {
-        if let acquisition::Span::Dense { from, to, .. } = *span {
+        if let core::Span::Dense { from, to, .. } = *span {
             for column in (from..=to).filter(|&c| fits(c)) {
                 buffer[(x(column), y)].set_symbol(DENSE).set_style(
                     Style::default()
@@ -204,7 +204,7 @@ fn spans(
         }
     }
     for span in spans {
-        let acquisition::Span::Call {
+        let core::Span::Call {
             func,
             from,
             to,
@@ -230,8 +230,8 @@ fn spans(
 /// on its first row, and on the last row shown, how many depths are `hidden`
 /// below it.
 fn gutter_text(
-    capture: &acquisition::Capture,
-    thread: acquisition::ThreadId,
+    capture: &core::Capture,
+    thread: core::ThreadId,
     width: u16,
     d: usize,
     hidden: Option<u16>,
@@ -256,11 +256,11 @@ fn gutter_text(
 /// An end the capture did not see is `‹` or `›`. An end the view cuts off has
 /// no bracket: the name runs to the edge, as the call runs on past it.
 fn call_glyphs(
-    capture: &acquisition::Capture,
-    func: acquisition::FuncId,
+    capture: &core::Capture,
+    func: core::FuncId,
     width: usize,
-    open: acquisition::Open,
-    clipped: acquisition::Open,
+    open: core::Open,
+    clipped: core::Open,
 ) -> Vec<char> {
     let end = |open: bool, clipped: bool, glyph| match (open, clipped) {
         (true, _) => Some(if glyph == '[' { '‹' } else { '›' }),

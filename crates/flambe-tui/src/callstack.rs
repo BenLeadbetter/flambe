@@ -12,11 +12,12 @@
 use crossterm::event::KeyCode;
 use ratatui::text::Line;
 
-use flambe_app as app;
+use flambe_core as core;
 
-use app::{CallStack, FrameRef, Intent};
+use core::callstack::{CallStack, FrameRef};
 
 use crate::{
+    Request,
     browser::{Batch, Mark, toggle_batch},
     component::Component,
     timeline::FOCUS,
@@ -28,7 +29,7 @@ pub struct CallStackTab;
 pub struct Props {
     /// How the selected call was reached, or `None` with no call selected.
     pub stack: Option<CallStack>,
-    pub instrumented: rpds::HashTrieMapSync<app::Function, app::Probe>,
+    pub instrumented: rpds::HashTrieMapSync<core::model::Function, core::Probe>,
     /// The keys come here.
     pub focused: bool,
 }
@@ -42,7 +43,7 @@ impl Props {
 
     /// A frame's place in the instrumented set, with its address, or `None` if
     /// it cannot be instrumented.
-    fn mark(&self, frame: &app::callstack::Frame) -> Option<(u64, Mark)> {
+    fn mark(&self, frame: &core::callstack::Frame) -> Option<(u64, Mark)> {
         let function = frame.function.as_ref()?;
         Some((frame.address?, Mark::of(&self.instrumented, function)))
     }
@@ -67,25 +68,28 @@ pub enum CallStackAction {
     UninstrumentAll(Vec<u64>),
 }
 
-impl From<CallStackAction> for Intent {
-    fn from(action: CallStackAction) -> Intent {
-        match action {
-            CallStackAction::Select(Some(FrameRef { stack, frame })) => Intent::SelectFrame {
+impl From<CallStackAction> for Request {
+    fn from(action: CallStackAction) -> Request {
+        let intent = match action {
+            CallStackAction::Select(Some(FrameRef { stack, frame })) => core::Intent::SelectFrame {
                 stack,
                 frame,
                 extend: false,
             },
-            CallStackAction::Extend(FrameRef { stack, frame }) => Intent::SelectFrame {
+            CallStackAction::Extend(FrameRef { stack, frame }) => core::Intent::SelectFrame {
                 stack,
                 frame,
                 extend: true,
             },
-            CallStackAction::Select(None) => Intent::ClearFrame,
-            CallStackAction::Instrument(address) => Intent::Instrument { address },
-            CallStackAction::Uninstrument(address) => Intent::Uninstrument { address },
-            CallStackAction::InstrumentAll(addresses) => Intent::InstrumentAll { addresses },
-            CallStackAction::UninstrumentAll(addresses) => Intent::UninstrumentAll { addresses },
-        }
+            CallStackAction::Select(None) => core::Intent::ClearFrame,
+            CallStackAction::Instrument(address) => core::Intent::Instrument { address },
+            CallStackAction::Uninstrument(address) => core::Intent::Uninstrument { address },
+            CallStackAction::InstrumentAll(addresses) => core::Intent::InstrumentAll { addresses },
+            CallStackAction::UninstrumentAll(addresses) => {
+                core::Intent::UninstrumentAll { addresses }
+            }
+        };
+        Request::App(intent)
     }
 }
 
@@ -236,7 +240,7 @@ fn toggle_stack(props: &Props) -> Option<CallStackAction> {
 /// as by recursion or by two stacks, is counted once.
 fn toggle_frames<'a>(
     props: &Props,
-    frames: impl Iterator<Item = &'a app::callstack::Frame>,
+    frames: impl Iterator<Item = &'a core::callstack::Frame>,
 ) -> Option<CallStackAction> {
     let mut functions: Vec<(u64, Mark)> = Vec::new();
     for (address, mark) in frames.filter_map(|f| props.mark(f)) {
@@ -267,7 +271,7 @@ fn summary_line(stack: &CallStack) -> Line<'static> {
 /// One line of the list.
 enum Row<'a> {
     /// A stack's header.
-    Way(&'a app::callstack::Way),
+    Way(&'a core::callstack::Way),
     Frame(FrameRef),
 }
 
@@ -382,7 +386,7 @@ fn shaded_frame_line(
 
 /// A stack's header: its calls, their share of all of them, and whether the
 /// selected call is one.
-fn way_line(way: &app::callstack::Way, total: u64) -> Line<'static> {
+fn way_line(way: &core::callstack::Way, total: u64) -> Line<'static> {
     use ratatui::style::Stylize;
 
     let share = match way.calls * 100 / total.max(1) {

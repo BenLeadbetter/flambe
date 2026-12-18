@@ -9,8 +9,9 @@
 //!   composite such as the [`Tab`](crate::tab::Tab) mounts each child on a zoom
 //!   of its own;
 //! * **its own actions going up**, through a [`Context`](uniflow::Context) of
-//!   [`Intent`](flambe_app::Intent)s. A component action becomes an intent, never
-//!   an arbitrary [`Action`](flambe_app::Action), so a component can ask for
+//!   [`Request`]s: an application [`Intent`](flambe_core::Intent) or one of
+//!   the TUI's own [`Intent`](crate::Intent)s. A component action becomes a
+//!   request, never an arbitrary store action, so a component can ask for
 //!   nothing a remote client cannot, and never sees the store.
 //!
 //! Everything a component decides is a pure function of its props: which
@@ -32,7 +33,7 @@ use std::sync::Arc;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
-use flambe_app as app;
+use crate::Request;
 
 /// A piece of the UI.
 ///
@@ -42,7 +43,7 @@ pub trait Component {
     /// What the component draws, selected from the model.
     type Props: uniflow::Value;
     /// What the component can ask for.
-    type Action: Into<app::Intent> + Send + 'static;
+    type Action: Into<Request> + Send + 'static;
     /// Layout remembered from the last draw, such as how wide the lanes were.
     ///
     /// NOTE: layout, not model state. It is what turns "one column right" into
@@ -113,8 +114,8 @@ pub fn one_line(text: &str) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoAction {}
 
-impl From<NoAction> for app::Intent {
-    fn from(never: NoAction) -> app::Intent {
+impl From<NoAction> for Request {
+    fn from(never: NoAction) -> Request {
         match never {}
     }
 }
@@ -141,10 +142,7 @@ struct Drawn<K> {
 impl<C: Component, D: uniflow::Deps> Mounted<C, D> {
     /// Mount the component on `props`, dispatching what it asks for into
     /// `context` as intents.
-    pub fn new(
-        props: uniflow::Reader<C::Props>,
-        context: &uniflow::Context<app::Intent, D>,
-    ) -> Self {
+    pub fn new(props: uniflow::Reader<C::Props>, context: &uniflow::Context<Request, D>) -> Self {
         Self::shared(props.map(Arc::new), context)
     }
 
@@ -153,7 +151,7 @@ impl<C: Component, D: uniflow::Deps> Mounted<C, D> {
     /// child's copies a reference per child.
     pub fn shared(
         props: uniflow::Reader<Arc<C::Props>>,
-        context: &uniflow::Context<app::Intent, D>,
+        context: &uniflow::Context<Request, D>,
     ) -> Self {
         Mounted {
             props,

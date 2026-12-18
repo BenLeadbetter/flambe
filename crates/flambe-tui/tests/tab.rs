@@ -7,30 +7,31 @@ use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyModifiers};
 
-use flambe_app as app;
+use flambe_core as core;
 use flambe_tui as tui;
 
-use app::launch::LaunchField;
-use app::{Action, Intent};
+use core::launch::LaunchField;
+use tui::Request;
+use tui::State;
 use tui::tab::{Props, Tab};
 
 use support::harness::Sent;
 use support::{buffer, press, row, text};
 
 /// The tab area's props for `model`, read once.
-fn props(model: &app::Model) -> Props {
+fn props(model: &State) -> Props {
     support::props::tab(model)
 }
 
 /// A program set to launch, with `pane` focused and `tab` shown.
-fn model(pane: app::Pane) -> app::Model {
-    let launch = app::launch::spec("/bin/demo", &["-v"], None, &[] as &[&str]).unwrap();
+fn model(pane: tui::model::Pane) -> State {
+    let launch = support::spec("/bin/demo", &["-v"], None, &[] as &[&str]).unwrap();
     support::apply(
-        app::Model::new(app::ModelInner {
+        support::state(core::Model::new(core::ModelInner {
             launch,
-            ..app::ModelInner::default()
-        }),
-        [Action::Focus(pane)],
+            ..core::ModelInner::default()
+        })),
+        [support::focus(pane)],
     )
 }
 
@@ -48,8 +49,8 @@ fn drawn(tab: &Tab) -> ratatui::buffer::Buffer {
 
 #[test]
 fn its_props_are_which_child_is_shown_and_each_childs() {
-    let props = props(&model(app::Pane::Launch));
-    assert_eq!(props.shown, app::Tab::Launch);
+    let props = props(&model(tui::model::Pane::Launch));
+    assert_eq!(props.shown, tui::model::Tab::Launch);
     assert!(props.launch.focused);
     assert_eq!(&*props.launch.launch.program, "/bin/demo");
     assert!(!props.browser.focused);
@@ -60,18 +61,18 @@ fn its_props_are_which_child_is_shown_and_each_childs() {
 fn it_draws_the_child_shown_and_follows_its_props() {
     use uniflow::Write;
 
-    let (state, _sent, tab) = mounted(props(&model(app::Pane::Launch)));
+    let (state, _sent, tab) = mounted(props(&model(tui::model::Pane::Launch)));
     let launch = drawn(&tab);
     assert!(row(&launch, 1).contains("┌ Launch"), "{}", text(&launch));
 
-    state.set(Arc::new(props(&model(app::Pane::Browser))));
+    state.set(Arc::new(props(&model(tui::model::Pane::Browser))));
     let symbols = drawn(&tab);
     assert!(row(&symbols, 1).contains("┌ Symbols"), "{}", text(&symbols));
 }
 
 #[test]
 fn the_tab_bar_over_the_child_lists_every_tab() {
-    let (_state, _sent, tab) = mounted(props(&model(app::Pane::CallStack)));
+    let (_state, _sent, tab) = mounted(props(&model(tui::model::Pane::CallStack)));
     let drawn = drawn(&tab);
     let bar = row(&drawn, 0);
     for title in ["[P] Launch", "[B] Symbols", "[C] Call stack"] {
@@ -90,7 +91,7 @@ fn the_tab_bar_highlights_the_tab_shown_in_the_focus_colour_while_it_has_the_key
         let x = bar[..bar.find(title).expect(title)].chars().count();
         buffer[(x as u16, 0)].style()
     };
-    let (state, _sent, tab) = mounted(props(&model(app::Pane::CallStack)));
+    let (state, _sent, tab) = mounted(props(&model(tui::model::Pane::CallStack)));
     let focused = drawn(&tab);
     assert_eq!(
         at(&focused, "[C] Call stack").fg,
@@ -98,8 +99,8 @@ fn the_tab_bar_highlights_the_tab_shown_in_the_focus_colour_while_it_has_the_key
     );
 
     let timeline = support::apply(
-        model(app::Pane::CallStack),
-        [Action::Focus(app::Pane::Timeline)],
+        model(tui::model::Pane::CallStack),
+        [support::focus(tui::model::Pane::Timeline)],
     );
     state.set(Arc::new(props(&timeline)));
     let unfocused = drawn(&tab);
@@ -114,7 +115,11 @@ fn the_tab_bar_highlights_the_tab_shown_in_the_focus_colour_while_it_has_the_key
 
 #[test]
 fn the_screen_draws_what_the_mounted_tab_does() {
-    for pane in [app::Pane::Launch, app::Pane::Browser, app::Pane::CallStack] {
+    for pane in [
+        tui::model::Pane::Launch,
+        tui::model::Pane::Browser,
+        tui::model::Pane::CallStack,
+    ] {
         let props = props(&model(pane));
         let (_state, _sent, tab) = mounted(props.clone());
         let fresh = buffer(60, 10, |f, area| tui::tab::draw(f, &props, area));
@@ -126,19 +131,21 @@ fn the_screen_draws_what_the_mounted_tab_does() {
 fn keys_reach_the_focused_child_and_a_field_being_typed_into_first() {
     use uniflow::Write;
 
-    let (state, sent, tab) = mounted(props(&model(app::Pane::Launch)));
+    let (state, sent, tab) = mounted(props(&model(tui::model::Pane::Launch)));
     assert!(tab.handle_key(press(KeyCode::Char('j'), KeyModifiers::NONE)));
     assert_eq!(
         sent.take(),
-        [Intent::SelectLaunchField {
+        [Request::Tui(tui::Intent::SelectLaunchField {
             field: LaunchField::Args
-        }]
+        })]
     );
 
     // While a field is typed into, `j` is text, not the next field.
     let editing = support::apply(
-        model(app::Pane::Launch),
-        [Action::EditLaunch(LaunchField::Program)],
+        model(tui::model::Pane::Launch),
+        [Request::Tui(tui::Intent::EditLaunch {
+            field: LaunchField::Program,
+        })],
     );
     state.set(Arc::new(props(&editing)));
     assert!(tab.handle_key(press(KeyCode::Char('j'), KeyModifiers::NONE)));
@@ -146,17 +153,17 @@ fn keys_reach_the_focused_child_and_a_field_being_typed_into_first() {
     assert_eq!(
         sent.take(),
         [
-            Intent::SetLaunchDraft {
+            Request::Tui(tui::Intent::SetLaunchDraft {
                 text: "/bin/demoj".into()
-            },
-            Intent::SetLaunchDraft {
+            }),
+            Request::Tui(tui::Intent::SetLaunchDraft {
                 text: "/bin/demox".into()
-            }
+            })
         ]
     );
 
     // With the focus elsewhere and nothing typed into, the tab takes nothing.
-    state.set(Arc::new(props(&model(app::Pane::Timeline))));
+    state.set(Arc::new(props(&model(tui::model::Pane::Timeline))));
     assert!(!tab.handle_key(press(KeyCode::Char('j'), KeyModifiers::NONE)));
     assert!(!tab.handle_paste("x"));
     assert!(sent.take().is_empty());
@@ -167,7 +174,7 @@ fn a_child_is_told_only_of_changes_to_its_own_props() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use uniflow::{Read, Write};
 
-    let state = uniflow::State::new(props(&model(app::Pane::Launch)));
+    let state = uniflow::State::new(props(&model(tui::model::Pane::Launch)));
     let browser = state.reader().zoom(uniflow::field!(Props, browser));
     let changes = Arc::new(AtomicUsize::new(0));
     let counted = changes.clone();
@@ -181,7 +188,7 @@ fn a_child_is_told_only_of_changes_to_its_own_props() {
     state.set(moved);
     assert_eq!(changes.load(Ordering::Relaxed), 0);
 
-    state.set(props(&model(app::Pane::Browser)));
+    state.set(props(&model(tui::model::Pane::Browser)));
     assert_eq!(
         changes.load(Ordering::Relaxed),
         1,

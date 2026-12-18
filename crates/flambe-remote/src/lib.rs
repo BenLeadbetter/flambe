@@ -1,8 +1,14 @@
 //! Remote control of a running Flambé.
 //!
 //! A second source of intents next to the keyboard, and a second reader of the
-//! model next to the TUI. It adds no new path into the reducer: everything it
-//! dispatches is an [`Intent`](flambe_app::Intent), exactly what a keypress can produce.
+//! store's state next to the TUI. It adds no new path into the reducer:
+//! everything it dispatches is an intent, exactly what a keypress can produce.
+//!
+//! This crate knows neither the state nor the intents: a [`Server`] serves any
+//! state that serialises and takes any intent that deserialises. The binary
+//! serves the TUI's `State` (the application's model and the TUI's own,
+//! side by side) and takes its `Request`s (an application intent or a TUI
+//! one), so a client drives Flambé exactly as a user at its terminal would.
 //!
 //! # The wire is derived, never maintained
 //!
@@ -11,8 +17,8 @@
 //!
 //! | `op`     | sends                  | replies                          |
 //! | -------- | ---------------------- | -------------------------------- |
-//! | `intent` | an [`Intent`](flambe_app::Intent)          | `null`                           |
-//! | `state`  |                        | the [`Model`](flambe_app::Model), serialised        |
+//! | `intent` | an intent              | `null`                           |
+//! | `state`  |                        | the state, serialised            |
 //! | `screen` | `width`, `height`      | a [`Screen`]: what a user sees   |
 //!
 //! A failure replies `{"error":"…"}`, and the connection stays open. Talking to
@@ -21,6 +27,7 @@
 //! ```
 //! # use std::{sync::Arc, time::Duration};
 //! # use flambe_app::{Acquisition, Action, Deps, store};
+//! # use flambe_core::Intent;
 //! # use flambe_acquisition::testing::session_with;
 //! # use flambe_remote::{Client, Screen, Server};
 //! # use serde_json::json;
@@ -31,7 +38,8 @@
 //! # let store = store(Deps::new(Acquisition::spawn(connect)?));
 //! # let render = Arc::new(|_: &_, _, _| Screen { text: String::new() });
 //! # let path = std::env::temp_dir().join(format!("fl-doc-wire-{}.sock", std::process::id()));
-//! # let _server = Server::bind(&path, store.reader(), store.context().map(Action::from), render)?;
+//! # let intents = store.context().map(Action::from);
+//! # let _server = Server::bind::<_, Intent, _>(&path, store.reader(), intents, render)?;
 //! let mut client = Client::connect(&path, Duration::from_secs(5)).await?;
 //!
 //! let reply = client.raw(r#"{"op":"intent","intent":"ToggleRecording"}"#).await?;
@@ -59,8 +67,8 @@
 //! # }
 //! ```
 //!
-//! `Intent` and `Model` derive their serde forms, so a new key binding or a new
-//! model field reaches remote clients with no change here. The flip side is
+//! The intents and the state derive their serde forms, so a new key binding or
+//! a new model field reaches remote clients with no change here. The flip side is
 //! that the format is **not a stable API**: it changes whenever the model does.
 //! It is for tests and agents in step with this repository.
 //!
@@ -70,18 +78,16 @@
 mod client;
 mod server;
 
-use flambe_app as app;
-
 pub use client::Client;
 pub use server::{Server, default_socket_path};
 
 use std::sync::Arc;
 
-/// One request line.
+/// One request line, carrying an intent of type `I`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
-pub enum Request {
-    Intent { intent: app::Intent },
+pub enum Request<I> {
+    Intent { intent: I },
     State,
     Screen { width: u16, height: u16 },
 }
@@ -93,6 +99,6 @@ pub struct Screen {
     pub text: String,
 }
 
-/// Draws a model at a size. The binary supplies it from `flambe-tui`, which
+/// Draws a state `S` at a size. The binary supplies it from `flambe-tui`, which
 /// this crate does not depend on.
-pub type Renderer = Arc<dyn Fn(&app::Model, u16, u16) -> Screen + Send + Sync>;
+pub type Renderer<S> = Arc<dyn Fn(&S, u16, u16) -> Screen + Send + Sync>;

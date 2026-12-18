@@ -14,16 +14,20 @@ use std::time::{Duration, Instant};
 use std::sync::Arc;
 
 use flambe_acquisition as acquisition;
+use flambe_core as core;
 
 use crate::{
-    acquisition::Placed,
-    acquisition::{Acquisition, Ended, Failure, Launched},
+    acquisition::{Acquisition, Ended, Failure, Launched, Placed},
     action::{Action, Op},
-    browser::{self, Shown},
-    callstack::{CallStack, FrameRef},
+    browser,
     deps::{Deps, FilterScans, FunctionSource},
-    launch::{self, LaunchField},
-    model::{Function, Functions, Model, ModelInner, Notice, Pane, Phase, Probe, Tab, Target},
+    launch,
+};
+use core::{
+    browser::Shown,
+    callstack::{CallStack, FrameRef},
+    launch::LaunchField,
+    model::{Function, Functions, Model, ModelInner, Notice, Phase, Probe, Target},
     viewport::{self, Viewport},
 };
 
@@ -52,23 +56,23 @@ pub enum Command {
     /// Launch `spec`'s program with `functions` on it, recording, and watch
     /// for it to end.
     Launch {
-        spec: acquisition::LaunchSpec,
+        spec: core::LaunchSpec,
         functions: Vec<Function>,
     },
     /// Kill the program Flambé launched, freezing what it recorded.
     Kill,
     /// Find the functions `filter` shows, searching those `within` lists.
-    /// `scan` is the answer's ticket: see [`crate::Browser::scan`].
+    /// `scan` is the answer's ticket: see [`Browser::scan`](flambe_core::browser::Browser::scan).
     Filter {
         scan: u64,
-        functions: acquisition::FunctionList,
+        functions: core::FunctionList,
         filter: Arc<str>,
         within: Shown,
     },
     /// Instrument these functions, in order: one, or a batch.
     Instrument(Vec<Function>),
     /// Remove these probes, each with its function, in order.
-    Uninstrument(Vec<(Function, acquisition::ProbeId)>),
+    Uninstrument(Vec<(Function, core::ProbeId)>),
     /// Put this text on the system clipboard.
     Copy(Arc<str>),
 }
@@ -104,21 +108,7 @@ pub fn reduce(model: Model, action: Action) -> (Model, Option<Command>) {
             session_ended(&mut model, message, capture, why);
             None
         }
-        Action::SelectLaunchField(field) => {
-            model.launch_panel.field = field;
-            None
-        }
-        Action::EditLaunch(field) => {
-            edit_launch(&mut model, field);
-            None
-        }
-        Action::SetLaunchDraft(text) => {
-            if model.launch_panel.draft.is_some() {
-                model.launch_panel.draft = Some(text);
-            }
-            None
-        }
-        Action::FinishLaunchEdit { keep } => finish_launch_edit(&mut model, keep),
+        Action::SetLaunchField { field, text } => set_launch_field(&mut model, field, &text),
         Action::Launch => launch(&mut model),
         Action::Launched(launched) => launch_done(&mut model, launched),
         Action::Kill => kill(&mut model),
@@ -128,10 +118,6 @@ pub fn reduce(model: Model, action: Action) -> (Model, Option<Command>) {
         }
         Action::ProbesPlaced(placed) => {
             probes_placed(&mut model, &placed);
-            None
-        }
-        Action::Focus(pane) => {
-            focus(&mut model, pane);
             None
         }
         Action::Copy(text) => (!text.is_empty()).then_some(Command::Copy(text)),
@@ -210,10 +196,6 @@ pub fn reduce(model: Model, action: Action) -> (Model, Option<Command>) {
             }
             None
         }
-        Action::EditFilter(on) => {
-            edit_filter(&mut model, on);
-            None
-        }
         Action::SelectFunction { address, extend } => {
             select_function(&mut model, address, extend);
             None
@@ -266,23 +248,23 @@ fn attach(model: &mut ModelInner, pid: u32) -> Option<Command> {
 
 /// Take a new launch config. With nothing attached, a new program's functions
 /// are read from disk, and the set, chosen in the last program, is emptied.
-fn set_launch(
-    model: &mut ModelInner,
-    spec: Result<acquisition::LaunchSpec, Arc<str>>,
-) -> Option<Command> {
+/// A config that cannot be taken is refused, saying why.
+fn set_launch(model: &mut ModelInner, spec: Result<core::LaunchSpec, Arc<str>>) -> Option<Command> {
     let spec = match spec {
+        Ok(_) if !model.phase.is_unattached() => {
+            refuse_launch(
+                model,
+                "a process is attached: stop it before setting what to launch",
+            );
+            return None;
+        }
         Ok(spec) => spec,
         Err(message) => {
-            model.notice = Some(Notice::warning(message));
+            refuse_launch(model, message);
             return None;
         }
     };
-    if !model.phase.is_unattached() {
-        model.notice = Some(Notice::warning(
-            "a process is attached: stop it before setting what to launch",
-        ));
-        return None;
-    }
+    model.launch_refused = None;
     let new_program = spec.program != model.launch.program;
     model.launch = spec;
     if !new_program {
@@ -291,6 +273,14 @@ fn set_launch(
     model.instrumented = Default::default();
     model.functions = Functions::Loading;
     Some(Command::ReadProgram(Arc::clone(&model.launch.program)))
+}
+
+/// Leave the launch config as it is, and say why, in the notice line and to
+/// whoever sent the change.
+fn refuse_launch(model: &mut ModelInner, why: impl Into<Arc<str>>) {
+    let why = why.into();
+    model.notice = Some(Notice::warning(Arc::clone(&why)));
+    model.launch_refused = Some(why);
 }
 
 /// The attach went through: read the target's functions, or let go at once if
@@ -408,7 +398,7 @@ fn kill(model: &mut ModelInner) -> Option<Command> {
 }
 
 /// The launched program was killed: it has exited, with what it recorded.
-fn killed(model: &mut ModelInner, capture: Option<Arc<acquisition::Capture>>) {
+fn killed(model: &mut ModelInner, capture: Option<Arc<core::Capture>>) {
     if model.phase != Phase::Killing {
         return;
     }
@@ -418,7 +408,7 @@ fn killed(model: &mut ModelInner, capture: Option<Arc<acquisition::Capture>>) {
 
 /// A program Flambé launched has ended: keep its capture, and its set and
 /// functions for running it again. Returns its pid.
-fn program_ended(model: &mut ModelInner, capture: Option<Arc<acquisition::Capture>>) -> u32 {
+fn program_ended(model: &mut ModelInner, capture: Option<Arc<core::Capture>>) -> u32 {
     let pid = model.target.take().map_or(0, |target| target.pid);
     let mut chosen = rpds::HashTrieMapSync::new_sync();
     for (function, probe) in model.instrumented.iter() {
@@ -438,7 +428,7 @@ fn program_ended(model: &mut ModelInner, capture: Option<Arc<acquisition::Captur
 
 /// Recording began: drop the last capture and what was selected in it, follow
 /// the new one, and poll it.
-fn recording_started(model: &mut ModelInner, id: acquisition::CaptureId) -> Option<Command> {
+fn recording_started(model: &mut ModelInner, id: core::CaptureId) -> Option<Command> {
     if model.phase != Phase::Starting {
         return None;
     }
@@ -448,7 +438,7 @@ fn recording_started(model: &mut ModelInner, id: acquisition::CaptureId) -> Opti
 
 /// Record capture `id`: drop the last capture and what was selected in it,
 /// and follow the new one.
-fn begin_recording(model: &mut ModelInner, id: acquisition::CaptureId) {
+fn begin_recording(model: &mut ModelInner, id: core::CaptureId) {
     model.phase = Phase::Recording { capture: id };
     model.capture = None;
     model.selected = None;
@@ -464,7 +454,7 @@ fn begin_recording(model: &mut ModelInner, id: acquisition::CaptureId) {
 ///
 /// A poll that finished just as the user froze can land after
 /// `CaptureFrozen`, and must not replace the frozen capture.
-fn capture_advanced(model: &mut ModelInner, capture: Arc<acquisition::Capture>) {
+fn capture_advanced(model: &mut ModelInner, capture: Arc<core::Capture>) {
     let current = match model.phase {
         Phase::Recording { capture: id } => capture.id() == id,
         _ => false,
@@ -516,7 +506,7 @@ fn acquisition_failed(model: &mut ModelInner, op: Op, message: Arc<str>) -> Opti
 fn session_ended(
     model: &mut ModelInner,
     message: Arc<str>,
-    capture: Option<Arc<acquisition::Capture>>,
+    capture: Option<Arc<core::Capture>>,
     why: Ended,
 ) {
     if model.launched() {
@@ -539,53 +529,11 @@ fn session_ended(
     }
 }
 
-/// Move the keys to `pane`, and show the tab it lives in.
-fn focus(model: &mut ModelInner, pane: Pane) {
-    model.focus = pane;
-    match pane {
-        Pane::Browser => model.tab = Tab::Symbols,
-        Pane::CallStack => model.tab = Tab::CallStack,
-        Pane::Launch => model.tab = Tab::Launch,
-        Pane::Timeline => {}
-    }
-    // Text being typed keeps every key, so it stops when its pane loses
-    // them.
-    if pane != Pane::Browser {
-        model.browser.editing = false;
-    }
-    if pane != Pane::Launch {
-        model.launch_panel.draft = None;
-    }
-}
-
-/// Start typing into a field of the launch panel, which comes forward.
-fn edit_launch(model: &mut ModelInner, field: LaunchField) {
-    if !model.phase.is_unattached() {
-        model.notice = Some(Notice::warning(
-            "a process is attached: stop it before changing what to launch",
-        ));
-        return;
-    }
-    focus(model, Pane::Launch);
-    model.launch_panel.field = field;
-    model.launch_panel.draft = Some(launch::field_text(&model.launch, field).into());
-}
-
-/// Stop typing into the launch panel. Text that the field cannot take stays,
-/// to be put right, and says why.
-fn finish_launch_edit(model: &mut ModelInner, keep: bool) -> Option<Command> {
-    let draft = model.launch_panel.draft.take()?;
-    if !keep {
-        return None;
-    }
-    match launch::with_field(&model.launch, model.launch_panel.field, &draft) {
-        Ok(spec) => set_launch(model, Ok(spec)),
-        Err(message) => {
-            model.launch_panel.draft = Some(draft);
-            model.notice = Some(Notice::warning(message));
-            None
-        }
-    }
+/// Set `field` of the launch config from `text`, as typed. Text that the
+/// field cannot take leaves the config as it was, and says why.
+fn set_launch_field(model: &mut ModelInner, field: LaunchField, text: &str) -> Option<Command> {
+    let spec = launch::with_field(&model.launch, field, text);
+    set_launch(model, spec)
 }
 
 /// Select `frame` in the selected call's stack, or none, extending the range
@@ -612,7 +560,7 @@ fn select_frame(model: &mut ModelInner, frame: Option<FrameRef>, extend: bool) {
 /// of them.
 fn functions_loaded(
     model: &mut ModelInner,
-    result: Result<acquisition::FunctionList, Arc<str>>,
+    result: Result<core::FunctionList, Arc<str>>,
 ) -> Option<Command> {
     // A read that finishes after a detach is about a target we no longer have.
     if model.functions != Functions::Loading {
@@ -626,15 +574,6 @@ fn functions_loaded(
     // nothing of this list yet.
     show(model, Shown::All, "".into(), false);
     filter(model)
-}
-
-/// Start or stop typing into the filter. Starting brings the browser forward.
-fn edit_filter(model: &mut ModelInner, on: bool) {
-    model.browser.editing = on;
-    if on {
-        model.focus = Pane::Browser;
-        model.tab = Tab::Symbols;
-    }
 }
 
 /// Select the function at `address`, extending the range from where the
@@ -663,8 +602,8 @@ fn instrumented(model: &mut ModelInner, function: Function, placed: Placed) {
 }
 
 /// Waiting probes went on as their module loaded.
-fn probes_placed(model: &mut ModelInner, placed: &[(acquisition::ProbeId, u64)]) {
-    let waiting: Vec<(Function, acquisition::ProbeId)> = model
+fn probes_placed(model: &mut ModelInner, placed: &[(core::ProbeId, u64)]) {
+    let waiting: Vec<(Function, core::ProbeId)> = model
         .instrumented
         .iter()
         .filter_map(|(function, probe)| match probe {
@@ -692,7 +631,7 @@ fn instrument_failed(model: &mut ModelInner, function: Function, message: Arc<st
 fn uninstrument_failed(
     model: &mut ModelInner,
     function: Function,
-    probe: acquisition::ProbeId,
+    probe: core::ProbeId,
     message: Arc<str>,
 ) {
     if model.instrumented.get(&function) == Some(&Probe::Removing(probe)) {
@@ -705,17 +644,17 @@ fn uninstrument_failed(
 ///
 /// Only in a frozen capture. While recording, the capture is replaced every
 /// poll, and a depth can shift under a call that was running when recording
-/// began (see `flambe_acquisition::callindex`, "Levels").
+/// began (see `flambe_core::callindex`, "Levels").
 ///
 /// Returns whether the selection is now `call`.
-fn select_call(model: &mut ModelInner, call: Option<acquisition::CallRef>) -> bool {
+fn select_call(model: &mut ModelInner, call: Option<core::CallRef>) -> bool {
     let Some(call) = call else {
         model.selected = None;
         model.call_stack = None;
         return true;
     };
     let frozen = model.capture.as_ref().filter(|c| c.is_frozen());
-    let Some(stack) = frozen.and_then(|c| CallStack::new(c, call)) else {
+    let Some(stack) = frozen.and_then(|c| CallStack::build(c, call)) else {
         return false;
     };
     // Selecting the call already selected keeps the frame selected in
@@ -742,7 +681,6 @@ fn forget_target(model: &mut ModelInner) {
     model.instrumented = Default::default();
     model.browser.selected = None;
     model.browser.anchor = None;
-    model.browser.editing = false;
     model.browser.shown = Shown::All;
     model.browser.shown_for = Arc::clone(&model.browser.filter);
     model.browser.shown_only_instrumented = model.browser.only_instrumented;
@@ -872,7 +810,7 @@ fn reselect(model: &mut ModelInner) {
 /// The addresses in `functions` of the instrumented set's functions in its
 /// module.
 fn listed_addresses(
-    functions: &acquisition::FunctionList,
+    functions: &core::FunctionList,
     set: &rpds::HashTrieMapSync<Function, Probe>,
 ) -> Vec<u64> {
     set.keys().filter_map(|f| f.address_in(functions)).collect()
@@ -1073,7 +1011,7 @@ pub fn effect(command: Command) -> uniflow::Effect<Action, Deps> {
 async fn run_launched(
     context: &uniflow::Context<Action, Deps>,
     acquisition: &Acquisition,
-    spec: acquisition::LaunchSpec,
+    spec: core::LaunchSpec,
     functions: Vec<Function>,
 ) {
     match acquisition.launch(spec, functions).await {
@@ -1130,7 +1068,7 @@ async fn instrument_each(
 async fn uninstrument_each(
     context: &uniflow::Context<Action, Deps>,
     acquisition: &Acquisition,
-    probes: Vec<(Function, acquisition::ProbeId)>,
+    probes: Vec<(Function, core::ProbeId)>,
 ) {
     for (function, probe) in probes {
         context.dispatch(match acquisition.uninstrument(probe).await {
@@ -1149,7 +1087,7 @@ async fn uninstrument_each(
 async fn load_functions(
     acquisition: &Acquisition,
     read: FunctionSource,
-) -> Result<acquisition::FunctionList, Arc<str>> {
+) -> Result<core::FunctionList, Arc<str>> {
     let module = acquisition
         .main_module()
         .await
@@ -1182,7 +1120,7 @@ async fn load_functions(
 async fn read_program(
     read: FunctionSource,
     program: Arc<str>,
-) -> Result<acquisition::FunctionList, Arc<str>> {
+) -> Result<core::FunctionList, Arc<str>> {
     let began = Instant::now();
     let result = tokio::task::spawn_blocking(move || {
         let module = program_module(&program)?;
@@ -1232,7 +1170,7 @@ const ROWS_PER_THREAD: usize = 4 * browser::SCAN_STEP;
 async fn scan(
     context: uniflow::Context<Action, Deps>,
     ticket: u64,
-    functions: acquisition::FunctionList,
+    functions: core::FunctionList,
     filter: Arc<str>,
     within: Shown,
 ) {
@@ -1261,7 +1199,7 @@ fn scan_on_every_core(
     context: &uniflow::Context<Action, Deps>,
     scans: &FilterScans,
     ticket: u64,
-    functions: &acquisition::FunctionList,
+    functions: &core::FunctionList,
     filter: &Arc<str>,
     within: &Shown,
 ) -> Option<usize> {

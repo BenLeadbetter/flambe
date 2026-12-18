@@ -1,59 +1,83 @@
-//! Shared test scaffolding: fixture models built by the real reducer over the
-//! scripted backend, and each component's props of them ([`props`]); drawing
-//! into ratatui's `TestBackend`; and a [`harness`] that mounts a component on
-//! props the test holds.
+//! Shared test scaffolding: fixture states over `flambe_core::testing`'s
+//! captures, run through the TUI's real reducer wrapped around a stand-in for
+//! the application's ([`app`]); each component's props of them ([`props`]);
+//! drawing into ratatui's `TestBackend`; and a [`harness`] that mounts a
+//! component on props the test holds.
 //!
 //! A component is tested at its boundary only: it is given props and its
-//! intents are checked. The reducer here only makes realistic fixtures (a
+//! intents are checked. The reducers here only make realistic fixtures (a
 //! capture, a call stack, a filter's answer) to take props from.
 #![allow(dead_code)]
 
+pub mod app;
 pub mod harness;
 pub mod props;
 
 use crossterm::event::KeyEvent;
-use std::ops::ControlFlow;
 
-use flambe_acquisition as acquisition;
-use flambe_app as app;
+use flambe_core as core;
+use flambe_tui as tui;
 
-use app::Action;
+use core::testing::Scripted;
+use tui::{Request, State};
 
-/// Run `actions` through the real reducer. A filter's scan, which the store
-/// runs as an effect, is run here on the spot, so the model comes back with
-/// its answer in.
-pub fn apply(model: app::Model, actions: impl IntoIterator<Item = Action>) -> app::Model {
-    actions.into_iter().fold(model, |model, action| {
-        let (model, command) = app::reduce(model, action);
-        let Some(app::Command::Filter {
-            scan: ticket,
-            functions,
-            filter,
-            within,
-        }) = command
-        else {
-            return model;
-        };
-        let on = |_: &[u32]| ControlFlow::Continue(());
-        let shown =
-            app::browser::scan(&functions, &filter, &within, on).expect("nothing stops the scan");
-        let filtered = Action::Filtered {
-            scan: ticket,
-            filter,
-            shown,
-            complete: true,
-        };
-        app::reduce(model, filtered).0
+/// Run `requests` through the TUI's reducer, wrapped around the stand-in for
+/// the application's ([`app::reduce`]), as the store would.
+pub fn apply<R: Into<Request>>(state: State, requests: impl IntoIterator<Item = R>) -> State {
+    let (reducer, _) = tui::store::wrap(app::reduce, core::Model::default());
+    requests.into_iter().fold(state, |state, request| {
+        let action = tui::store::Action::<core::Intent>::from(request.into());
+        reducer(state, action).0
     })
 }
 
-/// Run `script` through a recording, as the store would, and return the model
-/// with it recording (`freeze` false) or frozen.
-pub fn recorded(
-    script: Vec<acquisition::testing::Scripted>,
-    dropped: u64,
-    freeze: bool,
-) -> app::Model {
+/// Move the keys to `pane`.
+pub fn focus(pane: tui::model::Pane) -> Request {
+    Request::Tui(tui::Intent::Focus { pane })
+}
+
+/// Show `viewport` in the timeline.
+pub fn viewport(viewport: core::viewport::Viewport) -> Request {
+    Request::App(core::Intent::SetViewport { viewport })
+}
+
+/// Select `call`, moving the timeline to `viewport` if there is one.
+pub fn select(call: core::CallRef, viewport: Option<core::viewport::Viewport>) -> Request {
+    Request::App(core::Intent::SelectCall {
+        thread: call.thread.0,
+        depth: call.depth,
+        index: call.index,
+        viewport,
+    })
+}
+
+/// A launch config, as the application makes one from the CLI's arguments:
+/// `env` is `NAME=VALUE` pairs.
+pub fn spec(
+    program: &str,
+    args: &[impl AsRef<str>],
+    cwd: Option<&str>,
+    env: &[impl AsRef<str>],
+) -> Result<core::LaunchSpec, std::sync::Arc<str>> {
+    let mut spec = core::LaunchSpec::new(program, args);
+    spec.cwd = cwd.map(std::sync::Arc::from);
+    for pair in env {
+        let (name, value) = pair.as_ref().split_once('=').ok_or("not NAME=VALUE")?;
+        spec = spec.with_env(name, value);
+    }
+    Ok(spec)
+}
+
+/// `app`, with the TUI's model as it starts.
+pub fn state(app: core::Model) -> State {
+    State {
+        app,
+        tui: tui::Model::default(),
+    }
+}
+
+/// A recording of `script` (`freeze` false) or its frozen capture.
+pub fn recorded(script: Vec<Scripted>, dropped: u64, freeze: bool) -> State {
     recorded_with(&[], script, dropped, freeze)
 }
 
@@ -62,37 +86,12 @@ pub fn recorded(
 /// of the first.
 pub fn recorded_with(
     functions: &[u64],
-    script: Vec<acquisition::testing::Scripted>,
+    script: Vec<Scripted>,
     dropped: u64,
     freeze: bool,
-) -> app::Model {
-    let mut session = acquisition::testing::session_with(script, dropped);
-    for &offset in functions {
-        session
-            .instrument(&acquisition::FunctionSpec::Address(
-                acquisition::testing::BASE + offset,
-            ))
-            .unwrap();
-    }
-    let target = app::Target {
-        pid: session.pid(),
-        backend: session.backend_info().clone(),
-        kind: app::TargetKind::Attached,
-    };
-    let id = session.start_capture().unwrap();
-    let snapshot = session.poll().unwrap();
-    let mut actions = vec![
-        Action::Attach(session.pid()),
-        Action::Attached(target),
-        Action::ToggleRecording,
-        Action::RecordingStarted(id),
-        Action::CaptureAdvanced(snapshot),
-    ];
-    if freeze {
-        actions.push(Action::ToggleRecording);
-        actions.push(Action::CaptureFrozen(session.freeze().unwrap()));
-    }
-    apply(app::Model::default(), actions)
+) -> State {
+    let capture = core::testing::capture(functions, &script, dropped, freeze);
+    state(core::testing::recording(capture))
 }
 
 /// Draw with `f` into a `width` × `height` buffer.
@@ -134,78 +133,79 @@ pub fn with_kind(mut key: KeyEvent, kind: crossterm::event::KeyEventKind) -> Key
 
 /// A recording, and the same recording a poll later: only its capture has
 /// moved on, by a thread state.
-pub fn recording_and_polled() -> (app::Model, app::Model) {
+pub fn recording_and_polled() -> (State, State) {
     let recording = recorded(vec![], 0, false);
     let later = recorded(
-        vec![acquisition::testing::Scripted::ThreadState {
+        vec![Scripted::ThreadState {
             thread: 259,
             timestamp: 1_000_000,
-            state: acquisition::RunState::Running,
+            state: core::RunState::Running,
         }],
         0,
         false,
     );
-    assert_ne!(recording.capture, later.capture, "the poll moved it on");
-    let polled = app::Model::new(app::ModelInner {
-        capture: later.capture.clone(),
-        ..app::ModelInner::clone(&recording)
-    });
+    assert_ne!(
+        recording.app.capture, later.app.capture,
+        "the poll moved it on"
+    );
+    let mut polled = recording.clone();
+    std::sync::Arc::make_mut(&mut polled.app).capture = later.app.capture.clone();
     (recording, polled)
 }
 
-/// `model` after the reducer has run `intents`, as the store would: the next
-/// fixture, when a test follows a component's intents to the props they lead
-/// to.
-pub fn then(model: app::Model, intents: impl IntoIterator<Item = app::Intent>) -> app::Model {
-    apply(model, intents.into_iter().map(Action::from))
+/// `state` after the reducers have run `requests`, as the store would: the
+/// next fixture, when a test follows a component's intents to the props they
+/// lead to.
+pub fn then(state: State, requests: impl IntoIterator<Item = Request>) -> State {
+    apply(state, requests)
 }
 
-/// The intents `ui` sent since the last call, followed: `model` becomes what
-/// the reducer makes of them, and `ui` is set to `props` of it. For a test
+/// The intents `ui` sent since the last call, followed: `state` becomes what
+/// the reducers make of them, and `ui` is set to `props` of it. For a test
 /// that walks a component through several steps, each depending on the last.
 pub fn follow<C: flambe_tui::Component>(
     ui: &harness::Harness<C>,
-    model: &mut app::Model,
-    props: fn(&app::Model) -> C::Props,
-) -> Vec<app::Intent> {
+    state: &mut State,
+    props: fn(&State) -> C::Props,
+) -> Vec<Request> {
     let sent = ui.sent();
-    *model = then(model.clone(), sent.clone());
-    ui.set(props(model));
+    *state = then(state.clone(), sent.clone());
+    ui.set(props(state));
     sent
 }
 
 /// A [`harness::Harness`] that follows its component's intents through the
-/// reducer, for a test that walks it through many steps: [`Driven::settle`]
-/// is [`follow`] on the model it keeps.
+/// reducers, for a test that walks it through many steps: [`Driven::settle`]
+/// is [`follow`] on the state it keeps.
 pub struct Driven<C: flambe_tui::Component> {
     ui: harness::Harness<C>,
-    model: std::cell::RefCell<app::Model>,
-    props: fn(&app::Model) -> C::Props,
+    state: std::cell::RefCell<State>,
+    props: fn(&State) -> C::Props,
 }
 
 impl<C: flambe_tui::Component> Driven<C> {
-    pub fn new(model: app::Model, props: fn(&app::Model) -> C::Props) -> Driven<C> {
+    pub fn new(state: State, props: fn(&State) -> C::Props) -> Driven<C> {
         Driven {
-            ui: harness::Harness::new(props(&model)),
-            model: std::cell::RefCell::new(model),
+            ui: harness::Harness::new(props(&state)),
+            state: std::cell::RefCell::new(state),
             props,
         }
     }
 
     /// The intents sent since the last call, and the props they lead to set.
-    pub fn settle(&self) -> Vec<app::Intent> {
-        follow(&self.ui, &mut self.model.borrow_mut(), self.props)
+    pub fn settle(&self) -> Vec<Request> {
+        follow(&self.ui, &mut self.state.borrow_mut(), self.props)
     }
 
-    /// Change the model by `actions`, and the props with it.
-    pub fn apply(&self, actions: impl IntoIterator<Item = Action>) {
-        let model = apply(self.model.borrow().clone(), actions);
-        self.ui.set((self.props)(&model));
-        *self.model.borrow_mut() = model;
+    /// Change the state by `requests`, and the props with it.
+    pub fn apply<R: Into<Request>>(&self, requests: impl IntoIterator<Item = R>) {
+        let state = apply(self.state.borrow().clone(), requests);
+        self.ui.set((self.props)(&state));
+        *self.state.borrow_mut() = state;
     }
 
-    pub fn model(&self) -> app::Model {
-        self.model.borrow().clone()
+    pub fn state(&self) -> State {
+        self.state.borrow().clone()
     }
 }
 

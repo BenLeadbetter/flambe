@@ -8,24 +8,26 @@ use std::sync::Arc;
 use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::style::Modifier;
 
-use flambe_acquisition as acquisition;
-use flambe_app as app;
+use flambe_core as core;
 use flambe_tui as tui;
 
-use acquisition::ProbeId;
-use app::{Action, Intent, Probe};
+use core::Intent;
+use core::ProbeId;
+use core::model::Probe;
 use tui::Component;
+use tui::Request;
+use tui::State;
 use tui::browser::{BrowserAction, Mark, Props, Row, Rows, Status, SymbolBrowser, View};
 
 use support::harness::Harness;
 use support::{buffer, press, row, text};
 
-fn functions() -> acquisition::FunctionList {
-    let entry = |name: &str, address| acquisition::FunctionEntry {
+fn functions() -> core::FunctionList {
+    let entry = |name: &str, address| core::FunctionEntry {
         name: name.into(),
         address,
     };
-    acquisition::FunctionList::new(
+    core::FunctionList::new(
         "demo".into(),
         vec![
             entry("render_frame", 0x10),
@@ -35,32 +37,27 @@ fn functions() -> acquisition::FunctionList {
     )
 }
 
-/// A model with [`functions`] loaded, filtered and marked, as the reducer
+/// A state with [`functions`] loaded, filtered and marked, as the reducer
 /// leaves it once the filter's scan has answered.
-fn model(filter: &str, selected: Option<u64>, probes: &[(u64, Probe)]) -> app::Model {
-    let loading = app::Model::new(app::ModelInner {
-        functions: app::Functions::Loading,
-        ..app::ModelInner::default()
-    });
+fn model(filter: &str, selected: Option<u64>, probes: &[(u64, Probe)]) -> State {
+    let listed = support::app::listed(core::Model::default(), functions());
     let mut model = support::apply(
-        loading,
-        [
-            Action::FunctionsLoaded(Ok(functions())),
-            Action::SetFilter(filter.into()),
-        ],
+        support::state(listed),
+        [Intent::SetFilter {
+            text: filter.into(),
+        }],
     );
-    std::sync::Arc::make_mut(&mut model).browser.selected = selected;
+    let app = std::sync::Arc::make_mut(&mut model.app);
+    app.browser.selected = selected;
     for &(address, probe) in probes {
-        std::sync::Arc::make_mut(&mut model)
-            .instrumented
-            .insert_mut(demo(address), probe);
+        app.instrumented.insert_mut(demo(address), probe);
     }
     model
 }
 
 /// The function at `address` in the `demo` module, whose list is read at 0.
-fn demo(address: u64) -> app::Function {
-    app::Function {
+fn demo(address: u64) -> core::model::Function {
+    core::model::Function {
         module: "demo".into(),
         offset: address,
     }
@@ -80,7 +77,7 @@ fn marked(names: &[&str], selected: Option<u64>, probes: &[(u64, Probe)]) -> Pro
     let entries = names
         .iter()
         .enumerate()
-        .map(|(i, name)| acquisition::FunctionEntry {
+        .map(|(i, name)| core::FunctionEntry {
             name: (*name).into(),
             address: i as u64 + 1,
         });
@@ -93,8 +90,8 @@ fn marked(names: &[&str], selected: Option<u64>, probes: &[(u64, Probe)]) -> Pro
         module: Some("demo".into()),
         total: names.len(),
         rows: Rows::new(
-            acquisition::FunctionList::new("demo".into(), entries.collect()),
-            app::browser::Shown::All,
+            core::FunctionList::new("demo".into(), entries.collect()),
+            core::browser::Shown::All,
             instrumented,
         ),
         selected,
@@ -205,16 +202,16 @@ fn rows_are_built_only_as_asked_for() {
 #[test]
 fn the_status_follows_the_functions() {
     let status = |functions| {
-        support::props::browser(&app::Model::new(app::ModelInner {
+        support::props::browser(&support::state(core::Model::new(core::ModelInner {
             functions,
-            ..app::ModelInner::default()
-        }))
+            ..core::ModelInner::default()
+        })))
         .status
     };
-    assert_eq!(status(app::Functions::NotLoaded), Status::NotAttached);
-    assert_eq!(status(app::Functions::Loading), Status::Loading);
+    assert_eq!(status(core::Functions::NotLoaded), Status::NotAttached);
+    assert_eq!(status(core::Functions::Loading), Status::Loading);
     assert_eq!(
-        status(app::Functions::Failed("gone".into())),
+        status(core::Functions::Failed("gone".into())),
         Status::Failed("gone".into())
     );
 }
@@ -222,8 +219,10 @@ fn the_status_follows_the_functions() {
 #[test]
 fn a_filter_whose_scan_has_not_answered_is_pending_over_the_old_rows() {
     let settled = model("update", Some(0x20), &[]);
-    // The reducer alone, so the scan it asks for never answers.
-    let (waiting, _) = app::reduce(settled.clone(), Action::SetFilter("update_n".into()));
+    // The filter as the reducer leaves it before the scan it asks for has
+    // answered.
+    let mut waiting = settled.clone();
+    std::sync::Arc::make_mut(&mut waiting.app).browser.filter = "update_n".into();
     let props = support::props::browser(&waiting);
     assert!(props.pending);
     assert_eq!(&*props.filter, "update_n");
@@ -231,9 +230,9 @@ fn a_filter_whose_scan_has_not_answered_is_pending_over_the_old_rows() {
 }
 
 /// [`model`], listing only the instrumented set, as the reducer leaves it.
-fn only_instrumented(filter: &str, probes: &[(u64, Probe)]) -> app::Model {
+fn only_instrumented(filter: &str, probes: &[(u64, Probe)]) -> State {
     let model = model(filter, None, probes);
-    support::apply(model, [Action::FilterInstrumented(true)])
+    support::apply(model, [Intent::FilterInstrumented { on: true }])
 }
 
 #[test]
@@ -417,13 +416,13 @@ fn the_range_is_the_rows_from_the_anchor_to_the_selection_in_order() {
     };
     assert_eq!(unlisted.range(), None, "an anchor that is not listed");
 
-    let props = support::props::browser(&app::Model::new(app::ModelInner {
-        browser: app::Browser {
+    let props = support::props::browser(&support::state(core::Model::new(core::ModelInner {
+        browser: core::browser::Browser {
             anchor: Some(0x10),
-            ..model("", Some(0x30), &[]).browser.clone()
+            ..model("", Some(0x30), &[]).app.browser.clone()
         },
-        ..app::ModelInner::clone(&model("", Some(0x30), &[]))
-    }));
+        ..core::ModelInner::clone(&model("", Some(0x30), &[]).app)
+    })));
     assert_eq!(props.anchor, Some(0x10), "selected from the model");
     assert_eq!(props.range(), Some(0..=1));
 }
@@ -543,46 +542,46 @@ fn keys_it_does_not_own_pass_through() {
 #[test]
 fn its_actions_are_intents_that_name_their_function() {
     assert_eq!(
-        Intent::from(BrowserAction::Select {
+        Request::from(BrowserAction::Select {
             address: 7,
             extend: true
         }),
-        Intent::SelectFunction {
+        Request::App(Intent::SelectFunction {
             address: 7,
             extend: true
-        }
+        })
     );
     assert_eq!(
-        Intent::from(BrowserAction::Instrument(7)),
-        Intent::Instrument { address: 7 }
+        Request::from(BrowserAction::Instrument(7)),
+        Request::App(Intent::Instrument { address: 7 })
     );
     assert_eq!(
-        Intent::from(BrowserAction::Uninstrument(7)),
-        Intent::Uninstrument { address: 7 }
+        Request::from(BrowserAction::Uninstrument(7)),
+        Request::App(Intent::Uninstrument { address: 7 })
     );
     assert_eq!(
-        Intent::from(BrowserAction::InstrumentAll(vec![7, 8])),
-        Intent::InstrumentAll {
+        Request::from(BrowserAction::InstrumentAll(vec![7, 8])),
+        Request::App(Intent::InstrumentAll {
             addresses: vec![7, 8]
-        }
+        })
     );
     assert_eq!(
-        Intent::from(BrowserAction::UninstrumentAll(vec![7, 8])),
-        Intent::UninstrumentAll {
+        Request::from(BrowserAction::UninstrumentAll(vec![7, 8])),
+        Request::App(Intent::UninstrumentAll {
             addresses: vec![7, 8]
-        }
+        })
     );
     assert_eq!(
-        Intent::from(BrowserAction::SetFilter("x".into())),
-        Intent::SetFilter { text: "x".into() }
+        Request::from(BrowserAction::SetFilter("x".into())),
+        Request::App(Intent::SetFilter { text: "x".into() })
     );
     assert_eq!(
-        Intent::from(BrowserAction::EditFilter(true)),
-        Intent::EditFilter { on: true }
+        Request::from(BrowserAction::EditFilter(true)),
+        Request::Tui(tui::Intent::EditFilter { on: true })
     );
     assert_eq!(
-        Intent::from(BrowserAction::FilterInstrumented(true)),
-        Intent::FilterInstrumented { on: true }
+        Request::from(BrowserAction::FilterInstrumented(true)),
+        Request::App(Intent::FilterInstrumented { on: true })
     );
 }
 
@@ -755,10 +754,10 @@ fn mounted_a_page_key_reads_the_last_draw_and_typing_filters_the_list() {
     assert!(ui.press(KeyCode::PageDown));
     assert_eq!(
         support::follow(&ui, &mut model, support::props::browser),
-        [Intent::SelectFunction {
+        [Request::App(Intent::SelectFunction {
             address: 0x20,
             extend: false
-        }]
+        })]
     );
     assert_eq!(ui.props().selected_index(), Some(2));
 
@@ -767,7 +766,7 @@ fn mounted_a_page_key_reads_the_last_draw_and_typing_filters_the_list() {
     assert!(ui.press(KeyCode::Char('n')));
     assert_eq!(
         support::follow(&ui, &mut model, support::props::browser),
-        [Intent::SetFilter { text: "n".into() }]
+        [Request::App(Intent::SetFilter { text: "n".into() })]
     );
     // The scan has answered: three names hold an `n`, and the selection
     // stayed where it was.
@@ -786,7 +785,7 @@ fn mounted_a_page_key_reads_the_last_draw_and_typing_filters_the_list() {
 #[test]
 fn mounted_a_range_is_extended_toggled_as_one_batch_and_dropped_by_a_filter() {
     let mut start = model("", Some(0x10), &[]);
-    std::sync::Arc::make_mut(&mut start).phase = app::Phase::Idle;
+    std::sync::Arc::make_mut(&mut start.app).phase = core::Phase::Idle;
     let mut model = start;
     let ui = Harness::<SymbolBrowser>::new(support::props::browser(&model));
     ui.draw(40, 8);
@@ -794,20 +793,25 @@ fn mounted_a_range_is_extended_toggled_as_one_batch_and_dropped_by_a_filter() {
         assert!(ui.press(KeyCode::Char('J')));
         support::follow(&ui, &mut model, support::props::browser);
     }
-    assert_eq!(model.clone().browser.anchor, Some(0x10));
+    assert_eq!(model.app.browser.anchor, Some(0x10));
     assert_eq!(ui.props().range(), Some(0..=2));
 
     assert!(ui.press(KeyCode::Char('i')));
     assert_eq!(
         support::follow(&ui, &mut model, support::props::browser),
-        [Intent::InstrumentAll {
+        [Request::App(Intent::InstrumentAll {
             addresses: vec![0x10, 0x30, 0x20]
-        }],
+        })],
         "list order: render_frame, update_nodes, update_scene"
     );
 
     // The filter changes underneath, and the range goes with it.
-    model = support::apply(model.clone(), [Action::SetFilter("update".into())]);
+    model = support::apply(
+        model.clone(),
+        [Request::App(Intent::SetFilter {
+            text: "update".into(),
+        })],
+    );
     ui.set(support::props::browser(&model));
     assert_eq!(ui.props().anchor, None);
     assert_eq!(ui.props().range(), None);
@@ -831,10 +835,10 @@ fn y_copies_the_selected_functions_name() {
         "while editing, y is text"
     );
     assert_eq!(
-        Intent::from(BrowserAction::Copy("beta".into())),
-        Intent::Copy {
+        Request::from(BrowserAction::Copy("beta".into())),
+        Request::App(Intent::Copy {
             text: "beta".into()
-        }
+        })
     );
 }
 

@@ -23,9 +23,11 @@ use std::sync::Arc;
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use flambe_acquisition::testing::{BASE, Scripted, session_with};
 use flambe_acquisition::{
-    Capture, FlameChart, FunctionEntry, FunctionList, FunctionSpec, Lanes, Module, ModuleMap,
-    RunState, Session, SymbolIndex, TimeScale, Window, calls, function_stats, gecko, intervals,
-    read_functions,
+    FunctionSpec, Module, ModuleMap, Session, SymbolIndex, gecko, read_functions,
+};
+use flambe_core::{
+    Capture, FlameChart, FunctionEntry, FunctionList, Lanes, RunState, TimeScale, Window, calls,
+    function_stats, intervals,
 };
 
 /// Instrumented functions, so probes `0..PROBES`.

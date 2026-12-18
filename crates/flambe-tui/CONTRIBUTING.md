@@ -4,11 +4,14 @@ How to add a UI component, test it and benchmark it. Why the rules are what they
 is in the [README](README.md); the repository-wide Rust guidelines are in the root
 [CONTRIBUTING.md](../../CONTRIBUTING.md).
 
-A component's whole boundary is **props in, intents out**. It is mounted on a
-`uniflow::Reader` of its props, and it sends `flambe_app::Intent`s into the context it
-is given. It never sees the model, the reducer, the store, a session or a backend, and
-nothing in this crate does: the binary selects the props from the model
-(`crates/flambe/src/select.rs`) and maps the intents onto the store's actions.
+A component's whole boundary is **props in, requests out**. It is mounted on a
+`uniflow::Reader` of its props, and it sends [`Request`](src/intent.rs)s (an application
+`flambe_core::Intent`, or one of the TUI's own [`Intent`](src/intent.rs)s) into the
+context it is given. It never sees the model, the reducer, the store, a session or a
+backend: the binary selects the props from the store's state
+(`crates/flambe/src/select.rs`) and maps the requests onto the store's actions. The
+crate depends on `flambe-core` and on nothing else of ours, tests and benchmarks
+included.
 
 ## Writing a component
 
@@ -20,11 +23,14 @@ of its own under `src/`:
    list that grows with the target (functions, calls) is an index, as the browser's
    `Rows` is, and rows are built only at the draw, for what is on screen.
 2. **`Action`**: its own enum of what it can ask for, and
-   `impl From<Action> for app::Intent`. An action names its target: resolve the
+   `impl From<Action> for Request`. An action names its target: resolve the
    selected row against the props in `on_key` and send `Instrument { address }`, never
    "toggle the selected row". A component that asks for nothing uses `NoAction`.
 3. **`View`**: layout the last draw learned that a key needs (how many rows fit, how
-   many columns the lanes took). Never model state. `()` if it needs none.
+   many columns the lanes took). Never model state. `()` if it needs none. State that
+   outlives a draw and only the TUI cares about (which pane has the keys, text being
+   typed) goes in the TUI's [`Model`](src/model.rs), changed by a TUI `Intent` in
+   [`store`](src/store.rs), and reaches the component as props like any other.
 4. **`on_key`** (and **`on_paste`** if it takes text): the action a key means, a pure
    function of the props and the view.
 5. **`render`**: draws the props into an area. Pure apart from the frame; it may write
@@ -38,7 +44,7 @@ of its own under `src/`:
 ### Composites
 
 A composite (`Shell`, `Tab`) is a struct, not a `Component`. It is built from a reader of
-its props and a `Context<Intent>`, and only composes:
+its props and a `Context<Request>`, and only composes:
 
 - its props hold each child's props in an `Arc` (unless they are as small as one), and
   it mounts each child with `Mounted::shared(props.zoom(field), context)`;
@@ -54,15 +60,15 @@ its props and a `Context<Intent>`, and only composes:
    where it comes in the key order.
 3. Add its selector to the binary's `crates/flambe/src/select.rs`: zoom the `Parts` it
    reads, narrow each to what it shows of it (`.map(|t| t.is_some())`), and compose with
-   `uniflow::with`. Never `model.map(..)` of the whole model.
+   `uniflow::with`. Never `state.map(..)` of the whole state.
 4. Test the selector there, beside the others: a change to a part it shows reaches its
    props, and one it does not show does not (`changes`). This is where what is
-   selected is tested; the component's own tests never see the model.
+   selected is tested; the component's own tests never see the store.
 
 ## Testing a component
 
 Each component has `tests/<component>.rs`. The component is tested entirely at its
-boundary: give it props, check the intents it sends and what it draws.
+boundary: give it props, check the requests it sends and what it draws.
 
 ### Pure, from props
 
@@ -72,42 +78,54 @@ Most tests need no mounting at all:
   pane has the focus), and every props-dependent case.
 - **`render`**: drawn into ratatui's `TestBackend` with `draw_props` (both layers), and
   asserted on text, colour and modifiers (`support::buffer`, `row`, `text`).
-- **`From<Action> for Intent`**: each action to the intent it becomes.
+- **`From<Action> for Request`**: each action to the request it becomes.
 
 ### Mounted, on the `Harness`
 
 [`Harness<C>`](tests/support/harness.rs) mounts the component exactly as its parent
 does: on a reader of props held in a `uniflow::State`, with a context that records the
-intents it sends. Use it for what only a mounted component shows: a key that reads the
-layout of the last draw, the props changing underneath it, and the intents a key sends.
+requests it sends. Use it for what only a mounted component shows: a key that reads the
+layout of the last draw, the props changing underneath it, and the requests a key sends.
 
 ```rust
 let ui = Harness::<LaunchPanel>::new(props(LaunchField::Program, None));
 ui.draw(60, 9);
 assert!(ui.press(KeyCode::Char('j')));
-assert_eq!(ui.sent(), [Intent::SelectLaunchField { field: LaunchField::Args }]);
-ui.set(props(LaunchField::Args, None)); // the props that intent leads to
+assert_eq!(ui.sent(), [Request::Tui(tui::Intent::SelectLaunchField { field: LaunchField::Args })]);
+ui.set(props(LaunchField::Args, None)); // the props that request leads to
 assert!(ui.press(KeyCode::Enter));
-assert_eq!(ui.sent(), [Intent::EditLaunch { field: LaunchField::Args }]);
+assert_eq!(ui.sent(), [Request::Tui(tui::Intent::EditLaunch { field: LaunchField::Args })]);
 ```
 
-Assert on **intents**, never on the store's actions or on a model: there is neither on
+Assert on **requests**, never on the store's actions or on a model: there is neither on
 this side of the boundary.
 
 ### Fixtures
 
 Props can be written out by hand, and for small components should be. Realistic ones (a
-capture, a call stack, a filter's answer) are easier to take from a model the real
-reducer built over the scripted backend:
+capture, a call stack, a filter's answer) are easier to take from a fixture state:
 
-- `support::recorded`, `recorded_with` and `apply` build fixture models;
-- `support::props::<component>(&model)` takes a component's props from one. These are
-  fixtures, plain copies of the model's parts, and not the binary's selectors.
+- `support::recorded` and `recorded_with` build a `tui::State` over a capture of a
+  script, written by `flambe_core::testing` as a session over the scripted backend
+  would record it (`flambe-acquisition`'s `tests/fixtures.rs` holds the two to each
+  other). `support::apply` runs requests through the TUI's real reducer, wrapped
+  around [`support::app`](tests/support/app.rs): a stand-in for the application's
+  reducer that does what `flambe-app` does with the few intents tests follow
+  (selecting a call or a frame, the viewport, the filter, instrumenting). Anything else
+  it leaves alone. The binary's `src/composed.rs` checks it against the real reducer for
+  every intent it handles, so a change to `flambe-app` that it no longer matches fails
+  there;
+- `support::props::<component>(&state)` takes a component's props from one. These are
+  fixtures, plain copies of the state's parts, and not the binary's selectors.
 
 A test that walks a component through several steps, each depending on the last, can
-follow its intents to the next props: `support::follow(&ui, &mut model, props)` runs the
-intents sent through the reducer and sets the props of the result, and
-`support::Driven<C>` is a `Harness` that keeps its model and does so on `settle()`.
+follow its requests to the next props: `support::follow(&ui, &mut state, props)` runs the
+requests sent through those reducers and sets the props of the result, and
+`support::Driven<C>` is a `Harness` that keeps its state and does so on `settle()`. If a
+step needs an intent `support::app` does not handle, write the next props by hand, or add
+the intent there as `flambe-app` does it: never depend on `flambe-app`.
+
+The TUI's own reducer is tested in `tests/store.rs`, against a fake application.
 
 Composites are tested the same way, in `tests/shell.rs` and `tests/tab.rs`, on a
 `uniflow::State` of their props and the recording context `support::harness::Sent`.
@@ -148,7 +166,7 @@ just bench-tui -- --baseline before
 
 ## Before you finish
 
-- [ ] The component's `tests/<component>.rs`: `on_key`, `render`, the intents, and a
+- [ ] The component's `tests/<component>.rs`: `on_key`, `render`, the requests, and a
       mounted case on the `Harness`.
 - [ ] Its selector in `crates/flambe/src/select.rs`, with what it reacts to and what
       it must not.

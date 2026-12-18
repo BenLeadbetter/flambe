@@ -8,11 +8,12 @@
 use std::time::Duration;
 
 use flambe_acquisition as acquisition;
+use flambe_core as core;
 
-use acquisition::backend::{Backend, FunctionSpec, ProbeId};
-use acquisition::{
-    Capture, EventKind, ProbeCost, Session, ThreadId, Window, capture::function_stats,
-};
+use acquisition::Session;
+use acquisition::backend::{Backend, FunctionSpec};
+use core::backend::ProbeId;
+use core::{Capture, EventKind, ProbeCost, ThreadId, Window, capture::function_stats};
 
 mod support;
 
@@ -283,4 +284,123 @@ fn a_launched_session_resumes_once() {
     session.resume().unwrap();
     assert!(session.resume().is_err(), "it runs already");
     assert!(session.alive().unwrap_err().ends_session(), "it has exited");
+}
+
+#[test]
+fn a_capture_knows_how_each_function_was_reached() {
+    let enter = |timestamp, stack| Scripted::EnterFrom {
+        probe: 0,
+        thread: 259,
+        timestamp,
+        stack,
+    };
+    let script = vec![
+        // Stack 1 is two callers, out to the thread's entry. Stack 2 is one
+        // more, nested in a call made from stack 1. Stack 3 never arrives.
+        Scripted::Stack {
+            id: 1,
+            parent: 0,
+            thread: 259,
+            frames: vec![BASE + 0x210, BASE + 0x310],
+        },
+        Scripted::Stack {
+            id: 2,
+            parent: 1,
+            thread: 259,
+            frames: vec![BASE + 0x410],
+        },
+        enter(1_000, 1),
+        Scripted::Exit(0, 259, 1_100),
+        enter(2_000, 1),
+        Scripted::Exit(0, 259, 2_100),
+        enter(3_000, 2),
+        Scripted::Exit(0, 259, 3_100),
+        enter(4_000, 3),
+        Scripted::Exit(0, 259, 4_100),
+    ];
+    let mut session = session_with(script, 0);
+    session
+        .instrument(&FunctionSpec::Address(BASE + 0x100))
+        .unwrap();
+    session.start_capture().unwrap();
+    let capture = session.freeze().unwrap();
+
+    let func = capture.meta().instrumented[0];
+    let callers: Vec<_> = capture
+        .callers(func)
+        .iter()
+        .map(|caller| {
+            let frames = caller.stack.map(|stack| {
+                capture
+                    .stack_frames(stack)
+                    .map(|f| capture.function_name(f))
+                    .collect::<Vec<_>>()
+            });
+            (frames, caller.calls)
+        })
+        .collect();
+    // The module has no symbols, so a frame is named by where it is:
+    // a byte before its return address, which is inside the call.
+    assert_eq!(
+        callers,
+        [
+            (Some(vec!["fake+0x20f", "fake+0x30f"]), 2),
+            (Some(vec!["fake+0x40f", "fake+0x20f", "fake+0x30f"]), 1),
+            (None, 1),
+        ]
+    );
+}
+
+#[test]
+fn a_calls_stack_is_every_way_its_function_was_reached() {
+    let enter = |timestamp, stack| Scripted::EnterFrom {
+        probe: 0,
+        thread: 259,
+        timestamp,
+        stack,
+    };
+    let script = vec![
+        Scripted::Stack {
+            id: 1,
+            parent: 0,
+            thread: 259,
+            frames: vec![BASE + 0x210, BASE + 0x310],
+        },
+        enter(1_000, 1),
+        Scripted::Exit(0, 259, 1_100),
+        enter(2_000, 1),
+        Scripted::Exit(0, 259, 2_100),
+        // Stack 2 never arrives.
+        enter(3_000, 2),
+        Scripted::Exit(0, 259, 3_100),
+    ];
+    let mut session = session_with(script, 0);
+    session
+        .instrument(&FunctionSpec::Address(BASE + 0x100))
+        .unwrap();
+    session.start_capture().unwrap();
+    let capture = session.freeze().unwrap();
+
+    let last = core::CallRef {
+        thread: ThreadId(259),
+        depth: 0,
+        index: 2,
+    };
+    let stack = core::callstack::CallStack::build(&capture, last).unwrap();
+    assert_eq!(stack.ways.len(), 2);
+    let names: Vec<_> = stack.ways[0]
+        .frames
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|f| &*f.name)
+        .collect();
+    assert_eq!(names, ["fake+0x20f", "fake+0x30f"]);
+    assert_eq!(stack.ways[0].calls, 2);
+    assert!(!stack.ways[0].this_call);
+    assert_eq!(stack.ways[1].frames, None, "not captured");
+    assert!(
+        stack.ways[1].this_call,
+        "the selected call's stack never arrived"
+    );
 }
