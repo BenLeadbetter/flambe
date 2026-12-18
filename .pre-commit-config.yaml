@@ -6,6 +6,14 @@
 # not one: git already strips it from messages, and a fixer that reports a change
 # aborts the commit.
 default_stages: [pre-commit]
+# pre-commit.ci (https://pre-commit.ci) runs the commit-time hooks on every pull
+# request and pushes any fixes back to its branch.
+# NOTE: the commit messages are conventional, because release-plz and git-cliff
+# read them; pre-commit.ci's own defaults are not.
+ci:
+  autofix_commit_msg: "style: apply pre-commit fixes"
+  autoupdate_commit_msg: "chore: update pre-commit hooks"
+  autoupdate_schedule: monthly
 repos:
 - repo: https://github.com/pre-commit/pre-commit-hooks
   rev: v6.0.0
