@@ -789,6 +789,15 @@ async fn record(
 /// quits it cleanly, so its own goes too.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_helpers_directory_is_named_for_flambe_and_goes_with_it() {
+    // NOTE: as root frida-core makes its directories under /private/var/root,
+    // not under XDG_CACHE_HOME, so the test's own cache would never be used.
+    // CI runs the tests as root, since Frida cannot attach unprivileged on the
+    // hosted runner.
+    // SAFETY: `geteuid` has no preconditions and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("SKIPPED: as root frida-core ignores XDG_CACHE_HOME");
+        return;
+    }
     let (_target, pid) = start_demo_target(&[]);
     let cache = Cache::isolated("sweep");
     // NOTE: macOS's pids stop at 99998, so no Flambé is running as 99999.

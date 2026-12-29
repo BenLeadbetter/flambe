@@ -43,5 +43,6 @@ flambe-core = { workspace = true }
 flambe-tui = { workspace = true }
 flambe-acquisition = { workspace = true, features = ["testing"] }
 flambe-remote = { workspace = true }
+libc = "0.2"
 tokio = { workspace = true }
 serde_json = { workspace = true }

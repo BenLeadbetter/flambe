@@ -852,6 +852,7 @@ dependencies = [
  "flambe-remote",
  "flambe-tui",
  "futures",
+ "libc",
  "ratatui",
  "rmcp",
  "rpds",

@@ -165,9 +165,11 @@ fn an_agent_records_and_freezes_a_live_process_over_mcp() {
     let model: Value =
         serde_json::from_str(&session.call("wait_for", json!({"phase": "Idle"}))).unwrap();
     assert_eq!(model["capture"]["frozen"], true, "{model}");
-    // Two busy threads polled at 1 kHz for at least 300 ms.
+    // Two busy threads polled for at least 300 ms, so the poller ran. 1 kHz
+    // would give 600 or more, but a 1 ms sleep lasts about 4 ms on the hosted
+    // CI runner, a VM, so it polls at about 240 Hz there.
     assert!(
-        model["capture"]["counts"]["thread_switches"].as_u64() > Some(300),
+        model["capture"]["counts"]["thread_switches"].as_u64() > Some(100),
         "{model}"
     );
 
